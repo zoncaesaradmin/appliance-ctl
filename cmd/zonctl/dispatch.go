@@ -605,6 +605,8 @@ func runInstall(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 		BootstrapBlobRestorePath:        bootstrapBlobRestorePath,
 		BootstrapRecoverySetID:          bootstrapRecoverySetID,
 		ControlPlaneDatabaseDataDir:     hostdirs.ControlPlaneDatabaseDataDir,
+		GeoSnapshot:                     geoSnapshotConfig(opts),
+		GeoSnapshotCredentialsPath:      opts.geoSnapshotCredentialsFile,
 	}
 	imagePullRegistry, err := resolveImagePullRegistry(opts, nil)
 	if err != nil {

@@ -334,6 +334,46 @@ func TestInjectTLSSecretNameRejectsInvalidName(t *testing.T) {
 	}
 }
 
+func TestInjectGeoSnapshotConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := productconfig.InjectGeoSnapshotConfig(path, productconfig.GeoSnapshotConfig{
+		Enabled: true, Endpoint: "https://s3.example.com/", Bucket: "/zones/", Region: "ap-south-1", Prefix: "/geo/zones/", CredentialsSecret: "geo-snapshot-credentials",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{"enabled: true", "endpoint: https://s3.example.com", "bucket: zones", "region: ap-south-1", "prefix: geo/zones", "credentialsSecretName: geo-snapshot-credentials"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("Geo snapshot values missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestInjectGeoSnapshotConfigDisabledIsNoOp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "values.yaml")
+	original := "{}\n"
+	if err := os.WriteFile(path, []byte(original), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := productconfig.InjectGeoSnapshotConfig(path, productconfig.GeoSnapshotConfig{CredentialsSecret: "geo-snapshot-credentials"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != original {
+		t.Fatalf("disabled Geo snapshot config changed values: %s", data)
+	}
+}
+
 func TestPrepareDNSValuesFile_DigestPinAndLocalZone(t *testing.T) {
 	path, cleanup, err := productconfig.PrepareDNSValuesFile(t.TempDir(), corednsImage, "appliance.internal", "192.0.2.10", "1.1.1.1")
 	if err != nil {

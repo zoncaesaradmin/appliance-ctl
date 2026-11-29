@@ -106,6 +106,12 @@ type cliOptions struct {
 	channelIntegrationRuntimeFile string
 	cloudflareTunnelTokenFile     string
 	authServiceOTPDeliveryMode    string
+	geoSnapshotEnabled            bool
+	geoSnapshotEndpoint           string
+	geoSnapshotBucket             string
+	geoSnapshotRegion             string
+	geoSnapshotPrefix             string
+	geoSnapshotCredentialsFile    string
 }
 
 type commandSpec struct {
@@ -248,6 +254,12 @@ func run(args []string) int {
 	channelIntegrationRuntimeFile := fs.String("channel-integration-runtime-file", "", "protected JSON runtime descriptor for the channel-integrations capability")
 	cloudflareTunnelTokenFile := fs.String("cloudflare-tunnel-token-file", "", "protected Cloudflare Tunnel token file for local LAN installs; omit for cloud installs")
 	authServiceOTPDeliveryMode := fs.String("auth-service-otp-delivery-mode", "", "Auth Service OTP delivery mode: event (default) or local (development/test only)")
+	geoSnapshotEnabled := fs.Bool("geo-snapshot-enabled", false, "enable operator-directed Geo-Zone S3 snapshots")
+	geoSnapshotEndpoint := fs.String("geo-snapshot-endpoint", "", "S3-compatible endpoint for Geo-Zone snapshots")
+	geoSnapshotBucket := fs.String("geo-snapshot-bucket", "", "S3 bucket for Geo-Zone snapshots")
+	geoSnapshotRegion := fs.String("geo-snapshot-region", "", "S3 signing region for Geo-Zone snapshots")
+	geoSnapshotPrefix := fs.String("geo-snapshot-prefix", "", "object prefix for Geo-Zone snapshots (default geo/zones)")
+	geoSnapshotCredentialsFile := fs.String("geo-snapshot-credentials-file", "", "protected JSON file containing accessKey and secretKey for Geo-Zone snapshots")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -314,6 +326,12 @@ func run(args []string) int {
 		channelIntegrationRuntimeFile: *channelIntegrationRuntimeFile,
 		cloudflareTunnelTokenFile:     *cloudflareTunnelTokenFile,
 		authServiceOTPDeliveryMode:    *authServiceOTPDeliveryMode,
+		geoSnapshotEnabled:            *geoSnapshotEnabled,
+		geoSnapshotEndpoint:           *geoSnapshotEndpoint,
+		geoSnapshotBucket:             *geoSnapshotBucket,
+		geoSnapshotRegion:             *geoSnapshotRegion,
+		geoSnapshotPrefix:             *geoSnapshotPrefix,
+		geoSnapshotCredentialsFile:    *geoSnapshotCredentialsFile,
 	}
 
 	logger := newLogger(redact.New(), opts.output)
@@ -338,6 +356,17 @@ func installTLSSANs(opts cliOptions) []string {
 		extra = append([]string{san}, extra...)
 	}
 	return effectiveTLSSANs(opts.nodeName, fqdn, extra...)
+}
+
+func geoSnapshotConfig(opts cliOptions) productconfig.GeoSnapshotConfig {
+	return productconfig.GeoSnapshotConfig{
+		Enabled:           opts.geoSnapshotEnabled,
+		Endpoint:          opts.geoSnapshotEndpoint,
+		Bucket:            opts.geoSnapshotBucket,
+		Region:            opts.geoSnapshotRegion,
+		Prefix:            opts.geoSnapshotPrefix,
+		CredentialsSecret: "geo-snapshot-credentials",
+	}
 }
 
 func effectiveTLSSANs(nodeName, fqdn string, extra ...string) []string {

@@ -134,6 +134,10 @@ type Options struct {
 	// ChannelIntegrationRuntimePath is an operator-provided protected JSON
 	// descriptor mounted into the optional channel integration pod.
 	ChannelIntegrationRuntimePath string
+	// GeoSnapshot contains target-specific S3 settings. Its credentials are
+	// supplied through a protected JSON descriptor and never stored in values.
+	GeoSnapshot                productconfig.GeoSnapshotConfig
+	GeoSnapshotCredentialsPath string
 	// AuthServiceOTPDeliveryMode overrides the production-default event
 	// delivery mode for development/test installs. Empty selects event.
 	AuthServiceOTPDeliveryMode string
@@ -535,6 +539,9 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	}
 	if err := productconfig.InjectPlacementNodeName(preparedValuesPath, opts.NodeName); err != nil {
 		return nil, checks, fmt.Errorf("install: %w", err)
+	}
+	if err := productconfig.InjectGeoSnapshotConfig(preparedValuesPath, opts.GeoSnapshot); err != nil {
+		return nil, checks, fmt.Errorf("install: configure Geo snapshot: %w", err)
 	}
 	registryValuesPath := ""
 	cleanupRegistryValues := func() {}
@@ -1481,9 +1488,31 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		rollbacks = append(rollbacks, dbReplica.Cleanup)
 	}
+	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
+		if !resolved.GeoEnabled {
+			return nil, checks, failInstall(fmt.Errorf("install: Geo snapshot configuration requires the geo-zone profile"), cleanupOnFailure())
+		}
+		if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, helm.PrivilegedNamespaceLabels()); err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: prepare Geo namespace: %w", err), cleanupOnFailure())
+		}
+	}
 	if err := helm.EnsureHelmNamespaceOwnership(ctx, o.HelmRun, opts.KubeconfigPath,
 		productconfig.GeoNamespace, rolloutsets.AceAppsReleaseName, opts.ChartNamespace); err != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: prepare Geo namespace ownership: %w", err), cleanupOnFailure())
+	}
+	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
+		var snapshotSecret helm.PreparedRelease
+		var snapshotErr error
+		if strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
+			snapshotSecret, snapshotErr = helm.EnsureGeoSnapshotCredentialsFromFile(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret, opts.GeoSnapshotCredentialsPath)
+		} else {
+			snapshotSecret, snapshotErr = helm.EnsureSecretPresent(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret, "accessKey")
+		}
+		checks = append(checks, snapshotSecret.Checks...)
+		if snapshotErr != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: Geo snapshot credentials: %w", snapshotErr), cleanupOnFailure(snapshotSecret.Cleanup))
+		}
+		rollbacks = append(rollbacks, snapshotSecret.Cleanup)
 	}
 
 	set2Result = applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, aceAppsRelease)

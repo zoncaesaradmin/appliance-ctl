@@ -55,6 +55,8 @@ func runClusterServerStage(ctx context.Context, opts cliOptions, logger *slog.Lo
 			ClusterInit:                 opts.clusterInit,
 			ForceAdopt:                  opts.forceAdopt,
 			ImagePullRegistry:           registry,
+			GeoSnapshot:                 geoSnapshotConfig(opts),
+			GeoSnapshotCredentialsPath:  opts.geoSnapshotCredentialsFile,
 		},
 		EnrollmentPath:      opts.enrollmentFile,
 		SignerFingerprint:   opts.clusterSignerFingerprint,
@@ -141,6 +143,8 @@ func runClusterFinalize(ctx context.Context, opts cliOptions, txnID string, logg
 		TransactionID:                 txnID,
 		BootstrapMode:                 install.BootstrapFresh,
 		ImagePullRegistry:             registry,
+		GeoSnapshot:                   geoSnapshotConfig(opts),
+		GeoSnapshotCredentialsPath:    opts.geoSnapshotCredentialsFile,
 	}
 	installed, checks, err := install.NewOrchestrator().FinalizeEmbeddedEtcd(ctx, source, finalOpts)
 	if err != nil {

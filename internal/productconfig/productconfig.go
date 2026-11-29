@@ -959,6 +959,70 @@ func InjectImagePullSecrets(valuesPath, secretName string) error {
 	return nil
 }
 
+// GeoSnapshotConfig is the install-time, non-secret S3 target configuration.
+// Credentials are provisioned separately from a protected descriptor file.
+type GeoSnapshotConfig struct {
+	Enabled           bool
+	Endpoint          string
+	Bucket            string
+	Region            string
+	Prefix            string
+	CredentialsSecret string
+}
+
+// InjectGeoSnapshotConfig overlays the operator's target-specific Geo
+// snapshot settings onto the prepared values file. These values intentionally
+// do not belong in the signed bundle because the same bundle may be installed
+// against different S3 accounts or buckets.
+func InjectGeoSnapshotConfig(valuesPath string, config GeoSnapshotConfig) error {
+	if !config.Enabled && strings.TrimSpace(config.Endpoint) == "" && strings.TrimSpace(config.Bucket) == "" && strings.TrimSpace(config.Region) == "" && strings.TrimSpace(config.Prefix) == "" {
+		return nil
+	}
+	if strings.TrimSpace(config.Endpoint) == "" || strings.TrimSpace(config.Bucket) == "" || strings.TrimSpace(config.Region) == "" || strings.TrimSpace(config.CredentialsSecret) == "" {
+		return fmt.Errorf("product config: Geo snapshot requires enabled, endpoint, bucket, region, and credentials Secret")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(config.Endpoint), "http://") && !strings.HasPrefix(strings.TrimSpace(config.Endpoint), "https://") {
+		return fmt.Errorf("product config: Geo snapshot endpoint must be an absolute http(s) URL")
+	}
+	data, err := os.ReadFile(valuesPath)
+	if err != nil {
+		return fmt.Errorf("product config: read values for Geo snapshot: %w", err)
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal(data, &values); err != nil {
+		return fmt.Errorf("product config: parse values for Geo snapshot: %w", err)
+	}
+	if values == nil {
+		values = map[string]any{}
+	}
+	geo, _ := values["geo"].(map[string]any)
+	if geo == nil {
+		geo = map[string]any{}
+	}
+	snapshot, _ := geo["snapshot"].(map[string]any)
+	if snapshot == nil {
+		snapshot = map[string]any{}
+	}
+	snapshot["enabled"] = true
+	snapshot["endpoint"] = strings.TrimRight(strings.TrimSpace(config.Endpoint), "/")
+	snapshot["bucket"] = strings.Trim(strings.TrimSpace(config.Bucket), "/")
+	snapshot["region"] = strings.TrimSpace(config.Region)
+	if strings.TrimSpace(config.Prefix) != "" {
+		snapshot["prefix"] = strings.Trim(strings.TrimSpace(config.Prefix), "/")
+	}
+	snapshot["credentialsSecretName"] = strings.TrimSpace(config.CredentialsSecret)
+	geo["snapshot"] = snapshot
+	values["geo"] = geo
+	rendered, err := yaml.Marshal(values)
+	if err != nil {
+		return fmt.Errorf("product config: render Geo snapshot values: %w", err)
+	}
+	if err := os.WriteFile(valuesPath, rendered, 0o600); err != nil {
+		return fmt.Errorf("product config: write Geo snapshot values: %w", err)
+	}
+	return nil
+}
+
 // InjectTLSSecretName rewrites the prepared control-plane values so every
 // Traefik ingress uses the same installer-provided TLS Secret. Empty names
 // retain the chart default (appliance-tls).

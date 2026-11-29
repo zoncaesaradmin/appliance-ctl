@@ -431,6 +431,99 @@ func EnsureSecretFromFile(ctx context.Context, run cli.Runner, kubeconfig, names
 	return prepared, nil
 }
 
+// EnsureGeoSnapshotCredentialsFromFile installs the two S3 credentials from a
+// protected JSON descriptor. The descriptor is read locally and the secret
+// values are passed to kubectl only through temporary files, never as command
+// arguments or log text. Existing credentials are preserved on reruns.
+func EnsureGeoSnapshotCredentialsFromFile(ctx context.Context, run cli.Runner, kubeconfig, namespace, secretName, path string) (PreparedRelease, error) {
+	prepared := PreparedRelease{}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return prepared, fmt.Errorf("helm: Geo snapshot credentials file %s is missing or not regular", path)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return prepared, fmt.Errorf("helm: Geo snapshot credentials file %s must not be group/world accessible", path)
+	}
+	if strings.TrimSpace(namespace) == "" || strings.TrimSpace(secretName) == "" {
+		return prepared, fmt.Errorf("helm: Geo snapshot credentials namespace and Secret name are required")
+	}
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		return prepared, fmt.Errorf("helm: read Geo snapshot credentials: %w", err)
+	}
+	var credentials struct {
+		AccessKey string `json:"accessKey"`
+		SecretKey string `json:"secretKey"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&credentials); err != nil || strings.TrimSpace(credentials.AccessKey) == "" || strings.TrimSpace(credentials.SecretKey) == "" {
+		if err == nil {
+			err = errors.New("accessKey and secretKey are required")
+		}
+		return prepared, fmt.Errorf("helm: invalid Geo snapshot credentials descriptor: %w", err)
+	}
+	existing, existingErr := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "get", "secret", secretName, "-o", "json")
+	if existingErr == nil {
+		var secret secretJSON
+		if err := json.Unmarshal([]byte(existing), &secret); err != nil {
+			return prepared, fmt.Errorf("helm: parse Geo snapshot credentials Secret %s: %w", secretName, err)
+		}
+		if strings.TrimSpace(secret.Data["accessKey"]) == "" || strings.TrimSpace(secret.Data["secretKey"]) == "" {
+			return prepared, fmt.Errorf("helm: Geo snapshot credentials Secret %s is missing accessKey or secretKey", secretName)
+		}
+		prepared.Checks = append(prepared.Checks, evidence.Check{ID: "chart-prereq-secret-" + evidence.SanitizeIDSegment(secretName), Category: "chart", Status: evidence.StatusPass, Message: "Geo snapshot credentials Secret already exists", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+		return prepared, nil
+	}
+
+	accessFile, err := os.CreateTemp("", "zon-geo-snapshot-access-")
+	if err != nil {
+		return prepared, fmt.Errorf("helm: stage Geo snapshot access key: %w", err)
+	}
+	accessPath := accessFile.Name()
+	defer os.Remove(accessPath)
+	secretFile, err := os.CreateTemp("", "zon-geo-snapshot-secret-")
+	if err != nil {
+		accessFile.Close()
+		return prepared, fmt.Errorf("helm: stage Geo snapshot secret key: %w", err)
+	}
+	secretPath := secretFile.Name()
+	defer os.Remove(secretPath)
+	if err := accessFile.Chmod(0o600); err != nil {
+		accessFile.Close()
+		secretFile.Close()
+		return prepared, fmt.Errorf("helm: protect Geo snapshot access key: %w", err)
+	}
+	if err := secretFile.Chmod(0o600); err != nil {
+		accessFile.Close()
+		secretFile.Close()
+		return prepared, fmt.Errorf("helm: protect Geo snapshot secret key: %w", err)
+	}
+	if _, err := accessFile.WriteString(strings.TrimSpace(credentials.AccessKey)); err != nil {
+		accessFile.Close()
+		secretFile.Close()
+		return prepared, fmt.Errorf("helm: stage Geo snapshot access key: %w", err)
+	}
+	if _, err := secretFile.WriteString(strings.TrimSpace(credentials.SecretKey)); err != nil {
+		accessFile.Close()
+		secretFile.Close()
+		return prepared, fmt.Errorf("helm: stage Geo snapshot secret key: %w", err)
+	}
+	if err := accessFile.Close(); err != nil {
+		secretFile.Close()
+		return prepared, fmt.Errorf("helm: close Geo snapshot access key: %w", err)
+	}
+	if err := secretFile.Close(); err != nil {
+		return prepared, fmt.Errorf("helm: close Geo snapshot secret key: %w", err)
+	}
+	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "create", "secret", "generic", secretName, "--from-file=accessKey="+accessPath, "--from-file=secretKey="+secretPath); err != nil {
+		return prepared, fmt.Errorf("helm: create Geo snapshot credentials Secret %s/%s: %w", namespace, secretName, err)
+	}
+	prepared.cleanups = append(prepared.cleanups, func() error { return deleteSecret(ctx, run, kubeconfig, namespace, secretName) })
+	prepared.Checks = append(prepared.Checks, evidence.Check{ID: "chart-prereq-secret-" + evidence.SanitizeIDSegment(secretName), Category: "chart", Status: evidence.StatusPass, Message: "created Geo snapshot credentials Secret", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+	return prepared, nil
+}
+
 // EnsureSecretPresent verifies that a protected operator-provided Secret is
 // already available. Upgrade paths may intentionally omit the source file so
 // an existing runtime descriptor is preserved; a newly enabled capability

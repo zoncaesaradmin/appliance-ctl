@@ -117,6 +117,8 @@ func runUpgrade(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 		TLSKeyPath:                    opts.tlsKeyFile,
 		TLSSecretName:                 opts.tlsSecretName,
 		ChannelIntegrationRuntimePath: opts.channelIntegrationRuntimeFile,
+		GeoSnapshot:                   geoSnapshotConfig(opts),
+		GeoSnapshotCredentialsPath:    opts.geoSnapshotCredentialsFile,
 		AuthServiceOTPDeliveryMode:    opts.authServiceOTPDeliveryMode,
 		MetadataBundlesDir:            hostdirs.MetadataBundlesDir,
 		NodeName:                      opts.nodeName,

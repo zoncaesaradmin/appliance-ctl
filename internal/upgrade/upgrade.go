@@ -28,6 +28,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/nvidia"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/recoveryset"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/rolloutsets"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/runtimeconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/zonctlhost"
@@ -65,6 +66,10 @@ type Options struct {
 	TLSKeyPath                    string
 	TLSSecretName                 string
 	ChannelIntegrationRuntimePath string
+	// GeoSnapshot contains target-specific S3 settings. Its credentials are
+	// supplied through a protected JSON descriptor and never stored in values.
+	GeoSnapshot                productconfig.GeoSnapshotConfig
+	GeoSnapshotCredentialsPath string
 	// AuthServiceOTPDeliveryMode overrides the production-default event
 	// delivery mode for development/test upgrades. Empty selects event.
 	AuthServiceOTPDeliveryMode string
@@ -366,6 +371,9 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 	if err := productconfig.InjectPlacementNodeName(preparedValuesPath, opts.NodeName); err != nil {
 		return nil, checks, fmt.Errorf("upgrade: %w", err)
+	}
+	if err := productconfig.InjectGeoSnapshotConfig(preparedValuesPath, opts.GeoSnapshot); err != nil {
+		return nil, checks, fmt.Errorf("upgrade: configure Geo snapshot: %w", err)
 	}
 	registryValuesPath := ""
 	cleanupRegistryValues := func() {}
@@ -1220,6 +1228,40 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
+	}
+	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
+		if !resolved.GeoEnabled {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: Geo snapshot configuration requires the geo-zone profile"), rollback)
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+		if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, helm.PrivilegedNamespaceLabels()); err != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare Geo namespace: %w", err), rollback)
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+		if err := helm.EnsureHelmNamespaceOwnership(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, rolloutsets.AceAppsReleaseName, opts.ChartNamespace); err != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare Geo namespace ownership: %w", err), rollback)
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+		var snapshotSecret helm.PreparedRelease
+		var snapshotErr error
+		if strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
+			snapshotSecret, snapshotErr = helm.EnsureGeoSnapshotCredentialsFromFile(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret, opts.GeoSnapshotCredentialsPath)
+		} else {
+			snapshotSecret, snapshotErr = helm.EnsureSecretPresent(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret, "accessKey")
+		}
+		checks = append(checks, snapshotSecret.Checks...)
+		if snapshotErr != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: Geo snapshot credentials: %w", snapshotErr), func() []evidence.Check {
+				_ = snapshotSecret.Cleanup()
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+		defer snapshotSecret.Cleanup()
 	}
 	chartCheck, err := applier.InstallOrUpgrade(ctx, coordinatedChart(helm.ChartRelease{
 		Name:       opts.ChartReleaseName,
