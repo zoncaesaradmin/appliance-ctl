@@ -99,23 +99,23 @@ func (a *Applier) InstallOrUpgrade(ctx context.Context, rel ChartRelease) (evide
 }
 
 func rolloutSetArgs(releaseName string) []string {
-\tenabled := map[string]bool{
-\t\t"aceInfra":   releaseName == "appliance-ace-infra",
-\t\t"aceSystem":  releaseName == "appliance",
-\t\t"aceAppCore": releaseName == "appliance-ace-app-core",
-\t\t"aceApps":    releaseName == "appliance-ace-apps",
-\t\t"dnsSupport": releaseName == "appliance-dns-support",
-\t}
-\targs := make([]string, 0, len(enabled)*2+2)
-\tfor _, key := range []string{"aceInfra", "aceSystem", "aceAppCore", "aceApps", "dnsSupport"} {
-\t\targs = append(args, "--set", fmt.Sprintf("rollout.%s.enabled=%t", key, enabled[key]))
-\t}
-\t// The control-plane slice needs Geo's internal token, while the workload
-\t// slice owns the Geo namespace and workloads. All other slices must keep
-\t// Geo disabled explicitly.
-\tgeoEnabled := releaseName == "appliance" || releaseName == "appliance-ace-apps"
-\targs = append(args, "--set", fmt.Sprintf("geo.enabled=%t", geoEnabled))
-\treturn args
+	enabled := map[string]bool{
+		"aceInfra":   releaseName == "appliance-ace-infra",
+		"aceSystem":  releaseName == "appliance",
+		"aceAppCore": releaseName == "appliance-ace-app-core",
+		"aceApps":    releaseName == "appliance-ace-apps",
+		"dnsSupport": releaseName == "appliance-dns-support",
+	}
+	args := make([]string, 0, len(enabled)*2+2)
+	for _, key := range []string{"aceInfra", "aceSystem", "aceAppCore", "aceApps", "dnsSupport"} {
+		args = append(args, "--set", fmt.Sprintf("rollout.%s.enabled=%t", key, enabled[key]))
+	}
+	// The control-plane slice needs Geo's internal token, while the workload
+	// slice owns the Geo namespace and workloads. All other slices must keep
+	// Geo disabled explicitly.
+	geoEnabled := releaseName == "appliance" || releaseName == "appliance-ace-apps"
+	args = append(args, "--set", fmt.Sprintf("geo.enabled=%t", geoEnabled))
+	return args
 }
 
 // Rollback undoes a failed InstallOrUpgrade. A release that never

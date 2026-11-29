@@ -155,18 +155,18 @@ func TestInstallOrUpgrade_UsesUpgradeInstall(t *testing.T) {
 	if !strings.Contains(call, "--reset-values") {
 		t.Errorf("expected complete signed values to replace stale release values, got: %s", call)
 	}
-\tfor _, want := range []string{
-\t\t"--set rollout.aceInfra.enabled=false",
-\t\t"--set rollout.aceSystem.enabled=true",
-\t\t"--set rollout.aceAppCore.enabled=false",
-\t\t"--set rollout.aceApps.enabled=false",
-\t\t"--set rollout.dnsSupport.enabled=false",
-\t\t"--set geo.enabled=true",
-\t} {
-\t\tif !strings.Contains(call, want) {
-\t\t\tt.Errorf("expected ownership pin %q, got: %s", want, call)
-\t\t}
-\t}
+	for _, want := range []string{
+		"--set rollout.aceInfra.enabled=false",
+		"--set rollout.aceSystem.enabled=true",
+		"--set rollout.aceAppCore.enabled=false",
+		"--set rollout.aceApps.enabled=false",
+		"--set rollout.dnsSupport.enabled=false",
+		"--set geo.enabled=true",
+	} {
+		if !strings.Contains(call, want) {
+			t.Errorf("expected ownership pin %q, got: %s", want, call)
+		}
+	}
 	if strings.Contains(call, "--create-namespace") {
 		t.Errorf("expected namespace handling outside Helm, got: %s", call)
 	}
