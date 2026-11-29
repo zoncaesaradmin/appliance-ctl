@@ -44,21 +44,28 @@ func TestRestoreBootstrapPostgresCopiesThenRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls []string
+	var copied string
 	err := restoreBootstrapPostgres(context.Background(), func(_ context.Context, name string, args ...string) (string, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		return "", nil
+	}, func(_ context.Context, source, name string, args ...string) error {
+		copied = source + " -> " + name + " " + strings.Join(args, " ")
+		return nil
 	}, "/kube", "ace-infra", dump)
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(calls, "\n")
-	if !strings.Contains(joined, "cp "+dump+" platform-postgres-0:/tmp/recovery-set.dump -c postgres") || !strings.Contains(joined, "pg_restore --no-owner --no-acl") {
+	if !strings.Contains(joined, "pg_restore --no-owner --no-acl") {
 		t.Fatalf("expected protected copy and restore, got:\n%s", joined)
+	}
+	if !strings.Contains(copied, dump+" -> kubectl --kubeconfig /kube --namespace ace-infra exec -i platform-postgres-0 -c postgres") || !strings.Contains(copied, "cat > /tmp/recovery-set.dump") {
+		t.Fatalf("expected streamed protected copy, got: %s", copied)
 	}
 }
 
 func TestRestoreBootstrapPostgresRefusesMissingArtifact(t *testing.T) {
-	if err := restoreBootstrapPostgres(context.Background(), nil, "/kube", "ace-infra", filepath.Join(t.TempDir(), "missing")); err == nil {
+	if err := restoreBootstrapPostgres(context.Background(), nil, nil, "/kube", "ace-infra", filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("missing artifact accepted")
 	}
 }

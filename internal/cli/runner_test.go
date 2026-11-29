@@ -21,3 +21,13 @@ func TestExecToFileStreamsToProtectedAtomicDestination(t *testing.T) {
 		t.Fatalf("mode = %v, %v; want 0600", info.Mode(), err)
 	}
 }
+
+func TestExecFileInputStreamsProtectedSource(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "database.dump")
+	if err := os.WriteFile(source, []byte("recovery-set"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecFileInput(context.Background(), source, "sh", "-ec", "test \"$(cat)\" = recovery-set"); err != nil {
+		t.Fatal(err)
+	}
+}

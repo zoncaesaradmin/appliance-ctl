@@ -248,12 +248,15 @@ func createBootstrapConfigurationSecret(ctx context.Context, run cli.Runner, kub
 // StatefulSet is already ready, but no control-plane process has connected to
 // it yet, so restoring a logical dump cannot race schema migration or normal
 // configuration reconciliation.
-func restoreBootstrapPostgres(ctx context.Context, run cli.Runner, kubeconfig, namespace, dumpPath string) error {
+func restoreBootstrapPostgres(ctx context.Context, run cli.Runner, copyFile cli.FileInputRunner, kubeconfig, namespace, dumpPath string) error {
 	if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("install: recovery-set database artifact is missing or invalid")
 	}
 	const pod = "platform-postgres-0"
-	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "cp", dumpPath, pod+":/tmp/recovery-set.dump", "-c", "postgres"); err != nil {
+	if copyFile == nil {
+		copyFile = cli.ExecFileInput
+	}
+	if err := copyFile(ctx, dumpPath, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "exec", "-i", pod, "-c", "postgres", "--", "sh", "-ec", "cat > /tmp/recovery-set.dump"); err != nil {
 		return fmt.Errorf("install: copy recovery-set database artifact: %w", err)
 	}
 	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "exec", pod, "-c", "postgres", "--", "sh", "-ec", "pg_restore --no-owner --no-acl -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" /tmp/recovery-set.dump && rm -f /tmp/recovery-set.dump"); err != nil {
@@ -316,6 +319,7 @@ type Orchestrator struct {
 	K3s        k3s.Ops
 	ImagesRun  cli.Runner
 	HelmRun    cli.Runner
+	FileInput  cli.FileInputRunner
 	ClusterRun cli.Runner // kubectl calls used to inspect an existing cluster before adopting it
 	DetectHost func(host.Options) (host.Facts, error)
 	// LocalAddresses is a read-only interface probe for the embedded-etcd
@@ -353,7 +357,7 @@ type Orchestrator struct {
 // and host-detection adapters.
 func NewOrchestrator() *Orchestrator {
 	return &Orchestrator{
-		K3s: k3s.DefaultOps(), ImagesRun: cli.Exec, HelmRun: cli.Exec, ClusterRun: cli.Exec, DetectHost: host.Detect,
+		K3s: k3s.DefaultOps(), ImagesRun: cli.Exec, HelmRun: cli.Exec, FileInput: cli.ExecFileInput, ClusterRun: cli.Exec, DetectHost: host.Detect,
 		EnsureOwnedDir: func(path string, uid, gid int, perm os.FileMode) error {
 			return hostdirs.EnsureOwnedDir(path, uid, gid, perm, os.Chown)
 		},
@@ -1295,7 +1299,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		rollbacks = append(rollbacks, databaseReplica.Cleanup)
 		if bootstrapMode == BootstrapRestoreRecoverySet {
-			if err := restoreBootstrapPostgres(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, opts.BootstrapDatabaseRestorePath); err != nil {
+			if err := restoreBootstrapPostgres(ctx, o.HelmRun, o.FileInput, opts.KubeconfigPath, productconfig.InfrastructureNamespace, opts.BootstrapDatabaseRestorePath); err != nil {
 				return nil, checks, failInstall(err, cleanupOnFailure())
 			}
 			checks = append(checks, evidence.Check{ID: "recovery-set-database-restored", Category: "backup-restore", Status: evidence.StatusPass, Message: "verified PostgreSQL logical artifact restored before control-plane deployment", Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true})

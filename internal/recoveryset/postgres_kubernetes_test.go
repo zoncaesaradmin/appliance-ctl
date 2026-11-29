@@ -39,6 +39,7 @@ func TestKubernetesPostgresExporterStreamsCustomDump(t *testing.T) {
 func TestKubernetesPostgresExporterVerifiesInDisposablePod(t *testing.T) {
 	var calls []string
 	var applied []byte
+	var copied string
 	e := KubernetesPostgresExporter{Kubeconfig: "/kube", Namespace: "ace-infra", Image: "registry.local/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Apply: func(_ context.Context, input []byte, name string, args ...string) (string, error) {
 		applied = append([]byte(nil), input...)
 		calls = append(calls, name+" "+strings.Join(args, " "))
@@ -46,16 +47,22 @@ func TestKubernetesPostgresExporterVerifiesInDisposablePod(t *testing.T) {
 	}, Run: func(_ context.Context, name string, args ...string) (string, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		return "", nil
+	}, Copy: func(_ context.Context, source, name string, args ...string) error {
+		copied = source + " -> " + name + " " + strings.Join(args, " ")
+		return nil
 	}}
 	a := DatabaseArtifact{Engine: "postgres", Format: "custom", Path: "/tmp/database.dump", SHA256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
 	if err := e.VerifyRestore(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(calls, "\n")
-	for _, want := range []string{"apply -f -", "cp /tmp/database.dump", "pg_restore --list", "delete pod recovery-verify-bbbbbbbbbbbb"} {
+	for _, want := range []string{"apply -f -", "pg_restore --list", "delete pod recovery-verify-bbbbbbbbbbbb"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("calls missing %q:\n%s", want, joined)
 		}
+	}
+	if !strings.Contains(copied, "exec -i recovery-verify-bbbbbbbbbbbb") || !strings.Contains(copied, "cat > /tmp/database.dump") {
+		t.Fatalf("unexpected streamed copy: %s", copied)
 	}
 	for _, want := range []string{"runAsNonRoot", "runAsUser", "RuntimeDefault", "memory", "256Mi"} {
 		if !strings.Contains(string(applied), want) {

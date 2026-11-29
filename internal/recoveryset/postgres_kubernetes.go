@@ -17,6 +17,7 @@ type KubernetesPostgresExporter struct {
 	Kubeconfig, Namespace, StatefulSet string
 	Image                              string
 	Stream                             func(context.Context, string, string, ...string) error
+	Copy                               cli.FileInputRunner
 	Run                                cli.Runner
 	Apply                              cli.InputRunner
 }
@@ -49,6 +50,9 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 	}
 	if e.Apply == nil {
 		e.Apply = cli.ExecInput
+	}
+	if e.Copy == nil {
+		e.Copy = cli.ExecFileInput
 	}
 	if e.Kubeconfig == "" || e.Namespace == "" || !strings.HasPrefix(e.Image, "registry.local/postgres@sha256:") {
 		return fmt.Errorf("recovery set: Kubernetes PostgreSQL verifier is incomplete")
@@ -88,7 +92,10 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 	if _, err := e.Run(waitCtx, "kubectl", append(base, "wait", "--for=condition=Ready", "pod/"+name, "--timeout=90s")...); err != nil {
 		return fmt.Errorf("recovery set: wait for isolated PostgreSQL verifier: %w", err)
 	}
-	if _, err := e.Run(ctx, "kubectl", append(base, "cp", artifact.Path, name+":/tmp/database.dump", "-c", "postgres")...); err != nil {
+	// Stream over exec stdin instead of kubectl cp's tar/SPDY path. The latter
+	// can reset the K3s API stream even when the verifier pod is Ready.
+	copyArgs := append(base, "exec", "-i", name, "-c", "postgres", "--", "sh", "-ec", "cat > /tmp/database.dump")
+	if err := e.Copy(ctx, artifact.Path, "kubectl", copyArgs...); err != nil {
 		return fmt.Errorf("recovery set: copy logical dump to verifier: %w", err)
 	}
 	if _, err := e.Run(ctx, "kubectl", append(base, "exec", name, "-c", "postgres", "--", "sh", "-ec", "pg_restore --list /tmp/database.dump >/dev/null && pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/database.dump")...); err != nil {

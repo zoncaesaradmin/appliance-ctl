@@ -23,6 +23,11 @@ type Runner func(ctx context.Context, name string, args ...string) (string, erro
 // protected input such as a credential file on stdin.
 type InputRunner func(ctx context.Context, stdin []byte, name string, args ...string) (string, error)
 
+// FileInputRunner streams a protected local file to a command's stdin without
+// buffering the artifact in memory. It is used for large recovery artifacts
+// that must cross a kubectl exec stream.
+type FileInputRunner func(ctx context.Context, source, name string, args ...string) error
+
 // Exec is the default, real Runner: it runs the named binary via
 // exec.CommandContext. On success it returns stdout only so kubectl/helm
 // warnings on stderr cannot corrupt machine-parsed payloads (Secret data,
@@ -65,6 +70,28 @@ func ExecToFile(ctx context.Context, destination, name string, args ...string) e
 		return err
 	}
 	return os.Rename(tmpName, destination)
+}
+
+// ExecFileInput streams source to the command's stdin and keeps command
+// output out of the data path. The source is opened only for the duration of
+// the command and is never included in an error message.
+func ExecFileInput(ctx context.Context, source, name string, args ...string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = input
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+		return fmt.Errorf("cli: %s %s: %w: %s", name, strings.Join(args, " "), err, detail)
+	}
+	return nil
 }
 
 // ExecInput is the stdin-aware counterpart to Exec. The provided stdin
