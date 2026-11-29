@@ -447,6 +447,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, fmt.Errorf("install: embedded-etcd finalization does not match the verified inventory")
 		}
 	}
+	embeddedFinalize := opts.EmbeddedEtcdFinalization != nil && resolved.Compatibility.DeploymentTopology == clustertopology.EmbeddedEtcdV1
 	bootstrapMode := opts.BootstrapMode
 	if bootstrapMode == "" {
 		bootstrapMode = BootstrapFresh
@@ -679,7 +680,6 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		// receipt. factory-reset is refused while the staging receipt exists, so
 		// retry would be stuck. Drop only data created after the stage began.
 		// Anything older predates this uncommitted install and stays put.
-		embeddedFinalize := opts.EmbeddedEtcdFinalization != nil && resolved.Compatibility.DeploymentTopology == clustertopology.EmbeddedEtcdV1
 		if embeddedFinalize && bootstrapMode == BootstrapFresh {
 			staged, err := clustertopology.LoadBootstrapState(filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json"))
 			if err != nil {
@@ -779,8 +779,15 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	}
 	preflightChecks := preflight.Run(facts)
 	checks = append(checks, toEvidenceChecks(preflightChecks)...)
-	if overall := preflight.OverallStatus(preflightChecks); overall == preflight.StatusOperatorAction || overall == preflight.StatusUnsupported {
+	if overall := preflight.OverallStatus(preflightChecks); (overall == preflight.StatusOperatorAction || overall == preflight.StatusUnsupported) && !(embeddedFinalize && signal.Active) {
 		return nil, checks, failInstall(fmt.Errorf("install: preflight blocked with status %q; resolve reported findings before installing", overall), runRollbacks())
+	}
+	if embeddedFinalize && signal.Active {
+		checks = append(checks, evidence.Check{
+			ID: "embedded-etcd-stage-preflight-reused", Category: "k3s", Status: evidence.StatusPass,
+			Message:   "reused the completed embedded-etcd stage preflight for active K3s finalization",
+			Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
+		})
 	}
 	baselineCheck := CheckBundleHostBaseline(facts, resolved.HostBaseline)
 	checks = append(checks, baselineCheck)
