@@ -112,9 +112,17 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 	for attempt := 1; attempt <= verifierCopyAttempts; attempt++ {
 		copyErr = e.Copy(ctx, artifact.Path, "kubectl", copyArgs...)
 		if copyErr == nil {
-			break
+			// kubectl can report a successful exec after the apiserver has
+			// accepted the stream but before any bytes reach the container.
+			// Verify the remote file before attempting pg_restore so an empty
+			// stream is retried instead of being treated as a corrupt backup.
+			if _, verifyErr := e.Run(ctx, "kubectl", append(base, "exec", name, "-c", "postgres", "--", "sh", "-ec", "test -s /tmp/database.dump")...); verifyErr == nil {
+				break
+			} else {
+				copyErr = fmt.Errorf("recovery set: verifier dump is empty: %w", verifyErr)
+			}
 		}
-		if !retryableVerifierStreamError(copyErr) || attempt == verifierCopyAttempts {
+		if (!retryableVerifierStreamError(copyErr) && !strings.Contains(copyErr.Error(), "verifier dump is empty")) || attempt == verifierCopyAttempts {
 			return fmt.Errorf("recovery set: copy logical dump to verifier: %w", copyErr)
 		}
 		// The initial readiness gate above establishes the pod/container.  A
