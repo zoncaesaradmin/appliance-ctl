@@ -498,7 +498,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		if err := recoveryset.VerifyFiles(checkpointDir, manifest); err != nil {
 			return nil, checks, fmt.Errorf("upgrade: verify PostgreSQL checkpoint files: %w", err)
 		}
-		checks = append(checks, evidence.Check{ID: "upgrade-postgres-checkpoint", Category: "backup", Status: evidence.StatusPass, Message: "verified PostgreSQL logical checkpoint created before coordinated workload upgrade", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+		checks = append(checks, evidence.Check{ID: "upgrade-postgres-checkpoint", Category: "backup-restore", Status: evidence.StatusPass, Message: "verified PostgreSQL logical checkpoint created before coordinated workload upgrade", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 	}
 	failUpgrade := func(primary error, cleanup func() []evidence.Check) ([]evidence.Check, error) {
 		if opts.PreserveFailedState {

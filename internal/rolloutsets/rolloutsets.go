@@ -8,31 +8,35 @@ const (
 )
 
 func AceSystemOverlay() map[string]any {
-	return rolloutOverlay(false, true, false, false, false)
+	return rolloutOverlay(false, true, false, false, false, false)
 }
 
 func AceInfraOverlay() map[string]any {
-	overlay := rolloutOverlay(true, false, false, false, false)
+	overlay := rolloutOverlay(true, false, false, false, false, false)
 	overlay["infraNamespace"] = map[string]any{"create": false, "name": "ace-infra"}
 	return overlay
 }
 
 func AceAppCoreOverlay() map[string]any {
-	overlay := rolloutOverlay(false, false, true, false, false)
+	overlay := rolloutOverlay(false, false, true, false, false, false)
 	overlay["appCoreNamespace"] = map[string]any{"create": false, "name": "ace-app-core"}
 	return overlay
 }
 
 func AceAppsOverlay() map[string]any {
-	return rolloutOverlay(false, false, false, true, false)
+	return rolloutOverlay(false, false, false, true, false, true)
 }
 
 func DNSSupportOverlay() map[string]any {
-	return rolloutOverlay(false, false, false, false, true)
+	return rolloutOverlay(false, false, false, false, true, false)
 }
 
-func rolloutOverlay(aceInfra, aceSystem, aceAppCore, aceApps, dnsSupport bool) map[string]any {
+func rolloutOverlay(aceInfra, aceSystem, aceAppCore, aceApps, dnsSupport, geoEnabled bool) map[string]any {
 	return map[string]any{
+		// Geo is owned by the dedicated ace-apps rollout. Keep this explicit in
+		// every slice so a stale chart default cannot make ace-system (or any
+		// other release) claim the ace-app-geo Namespace.
+		"geo": map[string]any{"enabled": geoEnabled},
 		"rollout": map[string]any{
 			"aceInfra":   map[string]any{"enabled": aceInfra},
 			"aceSystem":  map[string]any{"enabled": aceSystem},
