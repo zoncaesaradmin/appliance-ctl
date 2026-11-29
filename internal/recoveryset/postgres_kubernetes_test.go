@@ -109,7 +109,13 @@ func TestRetryableVerifierStreamError(t *testing.T) {
 	if !retryableVerifierStreamError(fmt.Errorf("error reading from error stream: connection reset by peer")) {
 		t.Fatal("connection reset should be retryable")
 	}
+	if !retryableVerifierStreamError(fmt.Errorf("failed to create exec \\\"abc\\\": task 123 not found")) {
+		t.Fatal("lost runtime exec task should be retryable")
+	}
 	if retryableVerifierStreamError(fmt.Errorf("pod does not exist")) {
 		t.Fatal("missing pod should not be classified as a transient stream error")
+	}
+	if retryableVerifierStreamError(fmt.Errorf("container not found")) {
+		t.Fatal("missing container should not be classified as a transient stream error")
 	}
 }

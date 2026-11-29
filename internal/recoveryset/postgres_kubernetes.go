@@ -132,6 +132,13 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 
 func retryableVerifierStreamError(err error) bool {
 	message := strings.ToLower(err.Error())
+	// K3s/containerd can lose the short-lived exec task while the pod remains
+	// Ready.  Keep this narrower than a generic "not found" match so a pod
+	// deletion or missing container still fails closed.
+	if strings.Contains(message, "failed to create exec") &&
+		strings.Contains(message, "task ") && strings.Contains(message, " not found") {
+		return true
+	}
 	for _, marker := range []string{
 		"connection reset by peer",
 		"connection refused",
