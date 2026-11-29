@@ -838,6 +838,10 @@
                 },
                 "backupVerified": {
                   "type": "boolean"
+                },
+                "geoPostgresDataRemoved": {
+                  "type": "boolean",
+                  "description": "Whether factory-reset explicitly removed the Geo-Zone PostgreSQL data directory."
                 }
               }
             }
