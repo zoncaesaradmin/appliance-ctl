@@ -276,7 +276,14 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	preflightChecks := preflight.Run(facts)
 	checks = append(checks, toEvidenceChecks(preflightChecks)...)
 	if overall := preflight.OverallStatus(preflightChecks); overall == preflight.StatusOperatorAction || overall == preflight.StatusUnsupported {
-		return nil, checks, fmt.Errorf("cluster server stage: host preflight blocked with status %q", overall)
+		findings := make([]string, 0, len(preflightChecks))
+		for _, check := range preflightChecks {
+			if check.Status != overall {
+				continue
+			}
+			findings = append(findings, fmt.Sprintf("%s: %s (remediation: %s)", check.ID, check.Message, check.Remediation))
+		}
+		return nil, checks, fmt.Errorf("cluster server stage: host preflight blocked with status %q: %s", overall, strings.Join(findings, "; "))
 	}
 	baseline := CheckBundleHostBaseline(facts, resolved.HostBaseline)
 	checks = append(checks, baseline)
