@@ -1225,6 +1225,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		ChartPath:  resolved.ChartPath,
 		Namespace:  opts.ChartNamespace,
 		ValuesPath: aceSystemValuesPath,
+		GeoEnabled: resolved.GeoEnabled,
 	}
 	aceAppCoreRelease := helm.ChartRelease{
 		Name:       rolloutsets.AceAppCoreReleaseName,
@@ -1237,6 +1238,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		ChartPath:  resolved.ChartPath,
 		Namespace:  opts.ChartNamespace,
 		ValuesPath: aceAppsValuesPath,
+		GeoEnabled: resolved.GeoEnabled,
 	}
 	dnsSupportRelease := helm.ChartRelease{
 		Name:       rolloutsets.DNSSupportReleaseName,

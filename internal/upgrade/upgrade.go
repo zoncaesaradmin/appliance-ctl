@@ -694,6 +694,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		ChartPath:  chartPath,
 		Namespace:  opts.ChartNamespace,
 		ValuesPath: preparedValuesPath,
+		GeoEnabled: resolved.GeoEnabled,
 	})
 	checks = append(checks, prepared.Checks...)
 	if err != nil {
@@ -1225,6 +1226,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		ChartPath:  chartPath,
 		Namespace:  opts.ChartNamespace,
 		ValuesPath: preparedValuesPath,
+		GeoEnabled: resolved.GeoEnabled,
 	}))
 	checks = append(checks, chartCheck)
 	if err != nil {
@@ -1233,6 +1235,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			ChartPath:  chartPath,
 			Namespace:  opts.ChartNamespace,
 			ValuesPath: preparedValuesPath,
+			GeoEnabled: resolved.GeoEnabled,
 		})...)
 		rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", err), func() []evidence.Check {
 			_ = prepared.Cleanup()

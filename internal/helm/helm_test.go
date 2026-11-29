@@ -121,7 +121,22 @@ func sampleRelease(t *testing.T, dir string) helm.ChartRelease {
 	if err := os.WriteFile(valuesPath, []byte("replicaCount: 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return helm.ChartRelease{Name: "appliance", ChartPath: chartPath, Namespace: "appliance", ValuesPath: valuesPath}
+	return helm.ChartRelease{Name: "appliance", ChartPath: chartPath, Namespace: "appliance", ValuesPath: valuesPath, GeoEnabled: true}
+}
+
+func TestInstallOrUpgrade_DisablesGeoForNonGeoProfile(t *testing.T) {
+	dir := t.TempDir()
+	rel := sampleRelease(t, dir)
+	rel.GeoEnabled = false
+	fake := &fakeCLI{}
+	a := &helm.Applier{Run: fake.Run, Kubeconfig: "kubeconfig"}
+	if _, err := a.InstallOrUpgrade(context.Background(), rel); err != nil {
+		t.Fatal(err)
+	}
+	call := joinCall(fake.calls[len(fake.calls)-1])
+	if !strings.Contains(call, "--set geo.enabled=false") {
+		t.Fatalf("expected non-Geo profile to disable Geo in every rollout slice, got: %s", call)
+	}
 }
 
 // Idempotency by construction: the wrapper must always use

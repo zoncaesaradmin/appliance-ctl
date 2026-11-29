@@ -17,6 +17,11 @@ type ChartRelease struct {
 	ChartPath  string
 	Namespace  string
 	ValuesPath string
+	// GeoEnabled is derived from the signed profile catalog. The control-plane
+	// and ace-apps rollout slices both need Geo enabled for a Geo profile, but
+	// an application-core release must never claim Geo merely because it uses
+	// the shared ace-apps chart.
+	GeoEnabled bool
 	// Atomic and Wait are enabled by coordinated day-2 upgrades. The fresh
 	// install path keeps its asynchronous behavior unless callers opt in.
 	Atomic  bool
@@ -77,7 +82,7 @@ func (a *Applier) InstallOrUpgrade(ctx context.Context, rel ChartRelease) (evide
 	// booleans at the highest-precedence Helm layer so a stale release revision
 	// or chart default cannot make one release claim another release's
 	// namespace/resources during an upgrade.
-	args = append(args, rolloutSetArgs(rel.Name)...)
+	args = append(args, rolloutSetArgs(rel.Name, rel.GeoEnabled)...)
 	if rel.Atomic {
 		args = append(args, "--atomic")
 	}
@@ -98,7 +103,7 @@ func (a *Applier) InstallOrUpgrade(ctx context.Context, rel ChartRelease) (evide
 	return check, nil
 }
 
-func rolloutSetArgs(releaseName string) []string {
+func rolloutSetArgs(releaseName string, geoProfileEnabled bool) []string {
 	enabled := map[string]bool{
 		"aceInfra":   releaseName == "appliance-ace-infra",
 		"aceSystem":  releaseName == "appliance",
@@ -113,7 +118,7 @@ func rolloutSetArgs(releaseName string) []string {
 	// The control-plane slice needs Geo's internal token, while the workload
 	// slice owns the Geo namespace and workloads. All other slices must keep
 	// Geo disabled explicitly.
-	geoEnabled := releaseName == "appliance" || releaseName == "appliance-ace-apps"
+	geoEnabled := geoProfileEnabled && (releaseName == "appliance" || releaseName == "appliance-ace-apps")
 	args = append(args, "--set", fmt.Sprintf("geo.enabled=%t", geoEnabled))
 	return args
 }
