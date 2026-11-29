@@ -152,6 +152,9 @@ func TestInstallOrUpgrade_UsesUpgradeInstall(t *testing.T) {
 	if !strings.Contains(call, "upgrade --install") {
 		t.Errorf("expected an idempotent `upgrade --install` invocation, got: %s", call)
 	}
+	if !strings.Contains(call, "--reset-values") {
+		t.Errorf("expected complete signed values to replace stale release values, got: %s", call)
+	}
 	if strings.Contains(call, "--create-namespace") {
 		t.Errorf("expected namespace handling outside Helm, got: %s", call)
 	}

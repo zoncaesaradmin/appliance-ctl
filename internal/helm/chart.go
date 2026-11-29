@@ -64,6 +64,11 @@ func (a *Applier) InstallOrUpgrade(ctx context.Context, rel ChartRelease) (evide
 		"--kubeconfig", a.Kubeconfig,
 		"upgrade", "--install", rel.Name, rel.ChartPath,
 		"--namespace", rel.Namespace,
+		// Every Zon release receives a complete, manifest-derived values file.
+		// Reset stale values from an older release revision so split rollout
+		// ownership (for example ace-apps vs ace-system namespaces) converges
+		// instead of reintroducing resources from the previous release shape.
+		"--reset-values",
 	}
 	if strings.TrimSpace(rel.ValuesPath) != "" {
 		args = append(args, "--values", rel.ValuesPath)

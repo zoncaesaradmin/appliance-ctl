@@ -1230,6 +1230,10 @@ func TestInstall_ReplicatesAppsKeysOnlyAfterAceSystemRelease(t *testing.T) {
 	if replicaIndex <= set0Index {
 		t.Fatalf("expected ace-apps keys replica after ace-system release, got release index %d and replica index %d\ncalls: %v", set0Index, replicaIndex, fcli.calls)
 	}
+	controlPlaneValues := fcli.helmValues[opts.ChartReleaseName]
+	if !strings.Contains(controlPlaneValues, "rollout:\n    aceAppCore:\n        enabled: false") || !strings.Contains(controlPlaneValues, "    aceApps:\n        enabled: false") {
+		t.Fatalf("ace-system rollout must disable ace-apps in its values overlay:\n%s", controlPlaneValues)
+	}
 }
 
 func TestInstall_AppliesApplicationCoreBetweenSystemAndApps(t *testing.T) {

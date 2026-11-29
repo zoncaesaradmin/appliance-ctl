@@ -221,7 +221,7 @@ const (
 )
 
 func createBootstrapConfigurationSecret(ctx context.Context, run cli.Runner, kubeconfig, namespace, name string, payload []byte) (func() error, evidence.Check, error) {
-	check := evidence.Check{ID: "configuration-bootstrap-staged", Category: "configuration", Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true}
+	check := evidence.Check{ID: "configuration-bootstrap-staged", Category: "manifest", Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true}
 	if len(payload) == 0 {
 		return nil, check, errors.New("bootstrap configuration payload is empty")
 	}
@@ -1364,7 +1364,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		if _, err := o.HelmRun(ctx, "kubectl", "--kubeconfig", opts.KubeconfigPath, "--namespace", opts.ChartNamespace, "delete", "secret", bootstrapConfigurationSecret, "--ignore-not-found"); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: remove consumed bootstrap configuration secret: %w", err), cleanupOnFailure())
 		}
-		checks = append(checks, evidence.Check{ID: "configuration-bootstrap-imported", Category: "configuration", Status: evidence.StatusPass, Message: "verified configuration archive was imported during control-plane bootstrap and its temporary payload secret was removed", Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true})
+		checks = append(checks, evidence.Check{ID: "configuration-bootstrap-imported", Category: "manifest", Status: evidence.StatusPass, Message: "verified configuration archive was imported during control-plane bootstrap and its temporary payload secret was removed", Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true})
 	}
 	if resolved.MessageBrokerChartPath != "" {
 		ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, messageBrokerNamespace, "message-broker", "message-broker-ready")
