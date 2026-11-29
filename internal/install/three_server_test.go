@@ -199,8 +199,22 @@ func TestStageThreeServerBootstrapsWithoutClaimingInstallation(t *testing.T) {
 	if _, err := os.Stat(opts.InstalledStatePath); !os.IsNotExist(err) {
 		t.Fatalf("partial cluster wrote InstalledState: %v", err)
 	}
+	detectCalls := 1 // the initial stage above already ran host detection
+	initialDetect := orch.DetectHost
+	orch.DetectHost = func(options host.Options) (host.Facts, error) {
+		detectCalls++
+		if detectCalls > 1 {
+			// A retry must resume the active staged substrate without allowing a
+			// transient host finding to block the already completed stage.
+			return host.Facts{CPUCount: 0}, nil
+		}
+		return initialDetect(options)
+	}
 	if _, _, err := orch.StageEmbeddedEtcd(context.Background(), source, opts); err != nil {
 		t.Fatalf("same-input stage rerun failed: %v", err)
+	}
+	if detectCalls != 1 {
+		t.Fatalf("active staged retry re-ran host preflight: %d calls", detectCalls)
 	}
 	successor := source
 	successor.resolved.ReleaseID = "release-2"

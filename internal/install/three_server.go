@@ -230,6 +230,35 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 			return nil, checks, err
 		}
 	}
+	// A server-ready/joined receipt is the durable result of host preflight,
+	// K3s installation, and image preload. On a retry, re-running host
+	// preflight against an already-active K3s process can report transient
+	// operator-action findings (for example while DNS or time services settle)
+	// even though the staged substrate is healthy and immutable. Validate the
+	// receipt, active service, signed K3s version, and (for peers) CA above,
+	// then resume without re-gating the completed stage.
+	if staged != nil && (staged.Phase == clustertopology.PhaseServerReady || staged.Phase == clustertopology.PhaseJoined || staged.Phase == clustertopology.PhaseFinalized) {
+		if !signal.Active {
+			return nil, checks, errors.New("cluster server stage: recorded server is not active; run cluster repair")
+		}
+		if currentVersion, err := o.K3s.Version(base.K3sBinaryDestPath); err != nil || currentVersion != resolved.Compatibility.K3sVersion {
+			return nil, checks, errors.New("cluster server stage: running K3s version differs from signed release")
+		}
+		if !bootstrap {
+			if err := verifyJoinedServerCA(base.K3sDataDir, enrollment.ClusterCAHash); err != nil {
+				return nil, checks, err
+			}
+		}
+		if renewRelease && staged.Phase != clustertopology.PhaseFinalized && staged.Phase != clustertopology.PhaseJoined {
+			staged.ReleaseID = resolved.ReleaseID
+			staged.BundleVersion = resolved.BundleVersion
+			staged.UpdatedAt = time.Now().UTC()
+			if err := clustertopology.SaveBootstrapState(stagePath, *staged); err != nil {
+				return nil, checks, err
+			}
+		}
+		return staged, checks, nil
+	}
 	detectHost := o.DetectHost
 	if detectHost == nil {
 		detectHost = host.Detect
@@ -283,20 +312,6 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 		if err := clustertopology.SaveBootstrapState(stagePath, *staged); err != nil {
 			return nil, checks, err
 		}
-	}
-	if staged.Phase == clustertopology.PhaseServerReady || staged.Phase == clustertopology.PhaseJoined || staged.Phase == clustertopology.PhaseFinalized {
-		if !signal.Active {
-			return nil, checks, errors.New("cluster server stage: recorded server is not active; run cluster repair")
-		}
-		if currentVersion, err := o.K3s.Version(base.K3sBinaryDestPath); err != nil || currentVersion != resolved.Compatibility.K3sVersion {
-			return nil, checks, errors.New("cluster server stage: running K3s version differs from signed release")
-		}
-		if !bootstrap {
-			if err := verifyJoinedServerCA(base.K3sDataDir, enrollment.ClusterCAHash); err != nil {
-				return nil, checks, err
-			}
-		}
-		return staged, checks, nil
 	}
 	if !bootstrap {
 		if err := writeJoinToken(opts.ServerTokenFilePath, enrollment.K3sToken); err != nil {
