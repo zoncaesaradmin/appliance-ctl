@@ -73,6 +73,11 @@ func (a *Applier) InstallOrUpgrade(ctx context.Context, rel ChartRelease) (evide
 	if strings.TrimSpace(rel.ValuesPath) != "" {
 		args = append(args, "--values", rel.ValuesPath)
 	}
+	// Rollout slices are independent Helm releases. Pin their ownership
+	// booleans at the highest-precedence Helm layer so a stale release revision
+	// or chart default cannot make one release claim another release's
+	// namespace/resources during an upgrade.
+	args = append(args, rolloutSetArgs(rel.Name)...)
 	if rel.Atomic {
 		args = append(args, "--atomic")
 	}
@@ -91,6 +96,26 @@ func (a *Applier) InstallOrUpgrade(ctx context.Context, rel ChartRelease) (evide
 	check.Status = evidence.StatusPass
 	check.Message = fmt.Sprintf("release %s applied from %s", rel.Name, rel.ChartPath)
 	return check, nil
+}
+
+func rolloutSetArgs(releaseName string) []string {
+\tenabled := map[string]bool{
+\t\t"aceInfra":   releaseName == "appliance-ace-infra",
+\t\t"aceSystem":  releaseName == "appliance",
+\t\t"aceAppCore": releaseName == "appliance-ace-app-core",
+\t\t"aceApps":    releaseName == "appliance-ace-apps",
+\t\t"dnsSupport": releaseName == "appliance-dns-support",
+\t}
+\targs := make([]string, 0, len(enabled)*2+2)
+\tfor _, key := range []string{"aceInfra", "aceSystem", "aceAppCore", "aceApps", "dnsSupport"} {
+\t\targs = append(args, "--set", fmt.Sprintf("rollout.%s.enabled=%t", key, enabled[key]))
+\t}
+\t// The control-plane slice needs Geo's internal token, while the workload
+\t// slice owns the Geo namespace and workloads. All other slices must keep
+\t// Geo disabled explicitly.
+\tgeoEnabled := releaseName == "appliance" || releaseName == "appliance-ace-apps"
+\targs = append(args, "--set", fmt.Sprintf("geo.enabled=%t", geoEnabled))
+\treturn args
 }
 
 // Rollback undoes a failed InstallOrUpgrade. A release that never
