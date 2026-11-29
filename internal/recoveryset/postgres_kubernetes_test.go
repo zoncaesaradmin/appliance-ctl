@@ -70,6 +70,11 @@ func TestKubernetesPostgresExporterVerifiesInDisposablePod(t *testing.T) {
 			t.Fatalf("restricted verifier manifest missing %q: %s", want, applied)
 		}
 	}
+	for _, want := range []string{"initContainers", "prepare-storage", "chown -R 70:70", `"runAsUser":0`} {
+		if !strings.Contains(string(applied), want) {
+			t.Fatalf("verifier storage-preparation init container missing %q: %s", want, applied)
+		}
+	}
 	if strings.Contains(string(applied), `"mountPath":"/var/run/postgresql"`) || strings.Contains(string(applied), `"name":"run"`) {
 		t.Fatalf("verifier must use the image-owned PostgreSQL runtime directory: %s", applied)
 	}
