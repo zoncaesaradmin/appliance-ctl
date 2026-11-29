@@ -1027,7 +1027,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			}
 		}
 		imagePullSecrets, imagePullErr := helm.EnsureImagePullSecrets(ctx, o.HelmRun, opts.KubeconfigPath, opts.ImagePullRegistry,
-			productconfig.ProductNamespaces(opts.ChartNamespace)...)
+			productconfig.ProductNamespacesForImagePullPreflight(opts.ChartNamespace)...)
 		checks = append(checks, imagePullSecrets.Checks...)
 		if imagePullErr != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: %w", imagePullErr), runRollbacks())
@@ -1478,6 +1478,10 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, failInstall(fmt.Errorf("install: %w", dbReplicaErr), cleanupOnFailure(dbReplica.Cleanup))
 		}
 		rollbacks = append(rollbacks, dbReplica.Cleanup)
+	}
+	if err := helm.EnsureHelmNamespaceOwnership(ctx, o.HelmRun, opts.KubeconfigPath,
+		productconfig.GeoNamespace, rolloutsets.AceAppsReleaseName, opts.ChartNamespace); err != nil {
+		return nil, checks, failInstall(fmt.Errorf("install: prepare Geo namespace ownership: %w", err), cleanupOnFailure())
 	}
 
 	set2Result = applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, aceAppsRelease)

@@ -509,6 +509,18 @@ func TestInferenceNodeReleaseNameMatchesNodeValues(t *testing.T) {
 	}
 }
 
+func TestProductNamespacesForImagePullPreflightExcludesChartOwnedGeo(t *testing.T) {
+	got := productconfig.ProductNamespacesForImagePullPreflight("ace-system")
+	for _, namespace := range got {
+		if namespace == productconfig.GeoNamespace {
+			t.Fatalf("preflight namespaces must not include chart-owned Geo namespace: %v", got)
+		}
+	}
+	if len(got) != len(productconfig.ProductNamespaces("ace-system"))-1 {
+		t.Fatalf("preflight namespaces = %v; want all product namespaces except Geo", got)
+	}
+}
+
 func TestPrepareInferenceValuesFile_AcceleratedRequiresGPU(t *testing.T) {
 	restore := productconfig.OverrideHostNVIDIACheckForTest(func() bool { return false })
 	defer restore()

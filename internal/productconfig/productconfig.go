@@ -69,6 +69,24 @@ func ProductNamespaces(controlPlaneNS string) []string {
 	}
 }
 
+// ProductNamespacesForImagePullPreflight returns product namespaces that may
+// safely be prepared before Helm applies the split releases. The Geo
+// namespace is intentionally omitted because the ace-apps release owns and
+// creates it; pre-creating it would leave an unowned Namespace that Helm
+// refuses to adopt. The post-chart image-pull reconciliation covers Geo once
+// that release has created it.
+func ProductNamespacesForImagePullPreflight(controlPlaneNS string) []string {
+	namespaces := ProductNamespaces(controlPlaneNS)
+	preflight := make([]string, 0, len(namespaces))
+	for _, namespace := range namespaces {
+		if namespace == GeoNamespace {
+			continue
+		}
+		preflight = append(preflight, namespace)
+	}
+	return preflight
+}
+
 // Capability is the granular unit appliance behavior should actually be
 // gated on, not the profile name itself. A profile is just a named bundle
 // of capabilities; more than one profile can enable the same capability,

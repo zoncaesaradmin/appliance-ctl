@@ -848,7 +848,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			}
 		}
 		imagePullSecrets, imagePullErr := helm.EnsureImagePullSecrets(ctx, o.HelmRun, opts.KubeconfigPath, opts.ImagePullRegistry,
-			productconfig.ProductNamespaces(opts.ChartNamespace)...)
+			productconfig.ProductNamespacesForImagePullPreflight(opts.ChartNamespace)...)
 		checks = append(checks, imagePullSecrets.Checks...)
 		if imagePullErr != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", imagePullErr), func() []evidence.Check {

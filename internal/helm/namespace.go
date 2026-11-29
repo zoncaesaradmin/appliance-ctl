@@ -2,12 +2,20 @@ package helm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
 )
+
+type namespaceHelmMetadata struct {
+	Metadata struct {
+		Labels      map[string]string `json:"labels"`
+		Annotations map[string]string `json:"annotations"`
+	} `json:"metadata"`
+}
 
 const (
 	namespaceReadyTimeout      = 60 * time.Second
@@ -61,6 +69,76 @@ func EnsureNamespace(ctx context.Context, run cli.Runner, kubeconfig, namespace 
 			return err
 		}
 	}
+}
+
+// EnsureHelmNamespaceOwnership adopts an existing namespace for a release
+// only when it contains the harmless leftovers produced by zonctl's previous
+// image-pull-secret preflight. Helm refuses to import an unowned Namespace,
+// while deleting or adopting a namespace with unrelated workloads would be
+// unsafe. Missing namespaces are left for Helm to create.
+func EnsureHelmNamespaceOwnership(ctx context.Context, run cli.Runner, kubeconfig, namespace, releaseName, releaseNamespace string) error {
+	if strings.TrimSpace(namespace) == "" || strings.TrimSpace(releaseName) == "" || strings.TrimSpace(releaseNamespace) == "" {
+		return fmt.Errorf("helm: namespace ownership requires namespace, release name, and release namespace")
+	}
+	out, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "get", "namespace", namespace, "-o", "json")
+	if err != nil {
+		if namespaceNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("helm: inspect namespace %s ownership: %w", namespace, err)
+	}
+	// Test runners and a few older kubectl wrappers may return an empty body
+	// for a successful not-found probe. Treat that as absent; a real kubectl
+	// response is always a JSON object and is decoded below.
+	if strings.TrimSpace(out) == "" {
+		return nil
+	}
+	var metadata namespaceHelmMetadata
+	if err := json.Unmarshal([]byte(out), &metadata); err != nil {
+		return fmt.Errorf("helm: decode namespace %s ownership: %w", namespace, err)
+	}
+	labels := metadata.Metadata.Labels
+	annotations := metadata.Metadata.Annotations
+	managedBy := strings.TrimSpace(labels["app.kubernetes.io/managed-by"])
+	ownerName := strings.TrimSpace(annotations["meta.helm.sh/release-name"])
+	ownerNamespace := strings.TrimSpace(annotations["meta.helm.sh/release-namespace"])
+	if managedBy == "Helm" && ownerName == releaseName && ownerNamespace == releaseNamespace {
+		return nil
+	}
+	if (managedBy != "" && managedBy != "Helm") || (ownerName != "" && ownerName != releaseName) || (ownerNamespace != "" && ownerNamespace != releaseNamespace) {
+		return fmt.Errorf("helm: namespace %s is owned by another manager or release", namespace)
+	}
+
+	resources, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace,
+		"get", "all,pvc,configmap,secret,serviceaccount,role,rolebinding,networkpolicy", "-o", "name")
+	if err != nil {
+		return fmt.Errorf("helm: inspect namespace %s resources before adoption: %w", namespace, err)
+	}
+	for _, resource := range strings.Split(resources, "\n") {
+		resource = strings.TrimSpace(resource)
+		if resource == "" || strings.HasPrefix(resource, "No resources found") || allowedNamespaceAdoptionResource(resource) {
+			continue
+		}
+		return fmt.Errorf("helm: refusing to adopt namespace %s with unrelated resource %s", namespace, resource)
+	}
+	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "label", "namespace", namespace,
+		"app.kubernetes.io/managed-by=Helm", "app.kubernetes.io/part-of=zon-appliance", "--overwrite"); err != nil {
+		return fmt.Errorf("helm: mark namespace %s as Helm-managed: %w", namespace, err)
+	}
+	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "annotate", "namespace", namespace,
+		"meta.helm.sh/release-name="+releaseName,
+		"meta.helm.sh/release-namespace="+releaseNamespace, "--overwrite"); err != nil {
+		return fmt.Errorf("helm: record Helm ownership for namespace %s: %w", namespace, err)
+	}
+	return nil
+}
+
+func allowedNamespaceAdoptionResource(resource string) bool {
+	resource = strings.TrimSpace(resource)
+	return resource == "serviceaccount/default" ||
+		resource == "configmap/kube-root-ca.crt" ||
+		resource == "secret/appliance-image-pull" ||
+		(strings.HasPrefix(resource, "secret/default-token-") && len(resource) > len("secret/default-token-"))
 }
 
 func applyNamespaceLabels(ctx context.Context, run cli.Runner, kubeconfig, namespace string, labels map[string]string) error {
