@@ -10,6 +10,8 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
 )
 
+const verifierCopyAttempts = 3
+
 // KubernetesPostgresExporter runs pg_dump inside the database container, so
 // credentials remain Kubernetes Secret-backed environment variables and never
 // cross the host command line. Its stdout is streamed to the protected path.
@@ -93,13 +95,51 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 		return fmt.Errorf("recovery set: wait for isolated PostgreSQL verifier: %w", err)
 	}
 	// Stream over exec stdin instead of kubectl cp's tar/SPDY path. The latter
-	// can reset the K3s API stream even when the verifier pod is Ready.
+	// can reset the K3s API stream even when the verifier pod is Ready. The
+	// exec stream can still be interrupted by a transient apiserver/K3s reset;
+	// retry the idempotent overwrite while the verifier pod remains isolated.
 	copyArgs := append(base, "exec", "-i", name, "-c", "postgres", "--", "sh", "-ec", "cat > /tmp/database.dump")
-	if err := e.Copy(ctx, artifact.Path, "kubectl", copyArgs...); err != nil {
-		return fmt.Errorf("recovery set: copy logical dump to verifier: %w", err)
+	var copyErr error
+	for attempt := 1; attempt <= verifierCopyAttempts; attempt++ {
+		copyErr = e.Copy(ctx, artifact.Path, "kubectl", copyArgs...)
+		if copyErr == nil {
+			break
+		}
+		if !retryableVerifierStreamError(copyErr) || attempt == verifierCopyAttempts {
+			return fmt.Errorf("recovery set: copy logical dump to verifier: %w", copyErr)
+		}
+		waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
+		_, waitErr := e.Run(waitCtx, "kubectl", append(base, "wait", "--for=condition=Ready", "pod/"+name, "--timeout=30s")...)
+		waitCancel()
+		if waitErr != nil {
+			return fmt.Errorf("recovery set: verifier was not ready after copy stream reset: %w", waitErr)
+		}
+		timer := time.NewTimer(time.Duration(attempt) * 250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("recovery set: copy logical dump to verifier: %w", ctx.Err())
+		case <-timer.C:
+		}
 	}
 	if _, err := e.Run(ctx, "kubectl", append(base, "exec", name, "-c", "postgres", "--", "sh", "-ec", "pg_restore --list /tmp/database.dump >/dev/null && pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/database.dump")...); err != nil {
 		return fmt.Errorf("recovery set: restore logical dump in verifier: %w", err)
 	}
 	return nil
+}
+
+func retryableVerifierStreamError(err error) bool {
+	message := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"connection reset by peer",
+		"connection refused",
+		"error reading from error stream",
+		"unexpected eof",
+		"i/o timeout",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
 }

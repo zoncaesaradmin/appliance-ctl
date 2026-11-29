@@ -2,6 +2,7 @@ package recoveryset
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,5 +69,47 @@ func TestKubernetesPostgresExporterVerifiesInDisposablePod(t *testing.T) {
 		if !strings.Contains(string(applied), want) {
 			t.Fatalf("restricted verifier manifest missing %q: %s", want, applied)
 		}
+	}
+}
+
+func TestKubernetesPostgresVerifierRetriesTransientCopyReset(t *testing.T) {
+	var copyAttempts int
+	var waitCalls int
+	e := KubernetesPostgresExporter{
+		Kubeconfig: "/kube",
+		Namespace:  "ace-infra",
+		Image:      "registry.local/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Apply: func(_ context.Context, _ []byte, _ string, _ ...string) (string, error) {
+			return "", nil
+		},
+		Run: func(_ context.Context, _ string, args ...string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "wait --for=condition=Ready") {
+				waitCalls++
+			}
+			return "", nil
+		},
+		Copy: func(_ context.Context, _ string, _ string, _ ...string) error {
+			copyAttempts++
+			if copyAttempts < 3 {
+				return fmt.Errorf("cli: kubectl exec: connection reset by peer")
+			}
+			return nil
+		},
+	}
+	artifact := DatabaseArtifact{Engine: "postgres", Format: "custom", Path: "/tmp/database.dump", SHA256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+	if err := e.VerifyRestore(context.Background(), artifact); err != nil {
+		t.Fatal(err)
+	}
+	if copyAttempts != 3 || waitCalls != 3 {
+		t.Fatalf("copy attempts=%d readiness checks=%d, want 3 and 3", copyAttempts, waitCalls)
+	}
+}
+
+func TestRetryableVerifierStreamError(t *testing.T) {
+	if !retryableVerifierStreamError(fmt.Errorf("error reading from error stream: connection reset by peer")) {
+		t.Fatal("connection reset should be retryable")
+	}
+	if retryableVerifierStreamError(fmt.Errorf("pod does not exist")) {
+		t.Fatal("missing pod should not be classified as a transient stream error")
 	}
 }
