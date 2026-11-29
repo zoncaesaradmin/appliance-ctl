@@ -79,9 +79,9 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 				"env":             []map[string]string{{"name": "POSTGRES_HOST_AUTH_METHOD", "value": "trust"}},
 				"securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string][]string{"drop": {"ALL"}}},
 				"resources":       map[string]any{"requests": map[string]string{"cpu": "25m", "memory": "64Mi"}, "limits": map[string]string{"cpu": "250m", "memory": "256Mi"}},
-				"volumeMounts":    []map[string]string{{"name": "data", "mountPath": "/var/lib/postgresql/data"}, {"name": "tmp", "mountPath": "/tmp"}, {"name": "run", "mountPath": "/var/run/postgresql"}},
+				"volumeMounts":    []map[string]string{{"name": "data", "mountPath": "/var/lib/postgresql/data"}, {"name": "tmp", "mountPath": "/tmp"}},
 			}},
-			"volumes": []map[string]any{{"name": "data", "emptyDir": map[string]any{}}, {"name": "tmp", "emptyDir": map[string]any{}}, {"name": "run", "emptyDir": map[string]any{}}},
+			"volumes": []map[string]any{{"name": "data", "emptyDir": map[string]any{}}, {"name": "tmp", "emptyDir": map[string]any{}}},
 		},
 	})
 	if err != nil {
