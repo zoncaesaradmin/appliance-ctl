@@ -74,19 +74,14 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 		"spec": map[string]any{
 			"restartPolicy": "Never", "automountServiceAccountToken": false,
 			"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 70, "runAsGroup": 70, "fsGroup": 70, "fsGroupChangePolicy": "OnRootMismatch", "seccompProfile": map[string]string{"type": "RuntimeDefault"}},
-			// emptyDir starts root-owned, while the pinned PostgreSQL entrypoint
-			// requires its data directory to be owned by UID 70.  This init
-			// container is the isolated verifier's sole root exception and only
-			// prepares its disposable volumes before the non-root database starts.
-			"initContainers": []any{map[string]any{
-				"name": "prepare-storage", "image": e.Image, "imagePullPolicy": "IfNotPresent",
-				"command":         []string{"sh", "-ec", "chown -R 70:70 /var/lib/postgresql/data /tmp && chmod 0700 /var/lib/postgresql/data"},
-				"securityContext": map[string]any{"runAsUser": 0, "runAsGroup": 0, "runAsNonRoot": false, "readOnlyRootFilesystem": true, "allowPrivilegeEscalation": false},
-				"volumeMounts":    []map[string]string{{"name": "data", "mountPath": "/var/lib/postgresql/data"}, {"name": "tmp", "mountPath": "/tmp"}},
-			}},
 			"containers": []any{map[string]any{
-				"name": "postgres", "image": e.Image, "imagePullPolicy": "IfNotPresent", "args": []string{"postgres"},
-				"env":             []map[string]string{{"name": "POSTGRES_HOST_AUTH_METHOD", "value": "trust"}},
+				"name": "postgres", "image": e.Image, "imagePullPolicy": "IfNotPresent",
+				// The upstream entrypoint tries to chown a fresh emptyDir before
+				// dropping privileges. Restricted pods cannot do that, so initialize
+				// a subdirectory directly as UID 70 and then exec postgres.
+				"command":         []string{"sh", "-ec"},
+				"args":            []string{"if [ ! -s \"$PGDATA/PG_VERSION\" ]; then initdb -D \"$PGDATA\" --auth=trust; fi; exec postgres -D \"$PGDATA\""},
+				"env":             []map[string]string{{"name": "POSTGRES_HOST_AUTH_METHOD", "value": "trust"}, {"name": "PGDATA", "value": "/var/lib/postgresql/data/pgdata"}},
 				"securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string][]string{"drop": {"ALL"}}},
 				"resources":       map[string]any{"requests": map[string]string{"cpu": "25m", "memory": "64Mi"}, "limits": map[string]string{"cpu": "250m", "memory": "256Mi"}},
 				"volumeMounts":    []map[string]string{{"name": "data", "mountPath": "/var/lib/postgresql/data"}, {"name": "tmp", "mountPath": "/tmp"}},
