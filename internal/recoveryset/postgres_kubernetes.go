@@ -10,7 +10,11 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
 )
 
-const verifierCopyAttempts = 3
+// The apiserver exec stream can be reset independently of the verifier pod's
+// readiness.  Keep retries bounded, but do not issue another long kubectl
+// wait after a reset: that wait uses the same fragile API stream and can turn
+// a recoverable interruption into a fatal context kill.
+const verifierCopyAttempts = 5
 
 // KubernetesPostgresExporter runs pg_dump inside the database container, so
 // credentials remain Kubernetes Secret-backed environment variables and never
@@ -108,13 +112,11 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 		if !retryableVerifierStreamError(copyErr) || attempt == verifierCopyAttempts {
 			return fmt.Errorf("recovery set: copy logical dump to verifier: %w", copyErr)
 		}
-		waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
-		_, waitErr := e.Run(waitCtx, "kubectl", append(base, "wait", "--for=condition=Ready", "pod/"+name, "--timeout=30s")...)
-		waitCancel()
-		if waitErr != nil {
-			return fmt.Errorf("recovery set: verifier was not ready after copy stream reset: %w", waitErr)
-		}
-		timer := time.NewTimer(time.Duration(attempt) * 250 * time.Millisecond)
+		// The initial readiness gate above establishes the pod/container.  A
+		// failed copy only means that this particular exec stream was reset;
+		// retry the idempotent overwrite directly.  If the pod has actually
+		// disappeared, kubectl returns a non-transient error and we fail closed.
+		timer := time.NewTimer(time.Duration(1<<(attempt-1)) * 500 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

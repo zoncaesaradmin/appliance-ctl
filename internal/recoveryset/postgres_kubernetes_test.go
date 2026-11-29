@@ -100,8 +100,8 @@ func TestKubernetesPostgresVerifierRetriesTransientCopyReset(t *testing.T) {
 	if err := e.VerifyRestore(context.Background(), artifact); err != nil {
 		t.Fatal(err)
 	}
-	if copyAttempts != 3 || waitCalls != 3 {
-		t.Fatalf("copy attempts=%d readiness checks=%d, want 3 and 3", copyAttempts, waitCalls)
+	if copyAttempts != 3 || waitCalls != 1 {
+		t.Fatalf("copy attempts=%d readiness checks=%d, want 3 and 1", copyAttempts, waitCalls)
 	}
 }
 
