@@ -70,7 +70,7 @@ func TestKubernetesPostgresExporterVerifiesInDisposablePod(t *testing.T) {
 			t.Fatalf("restricted verifier manifest missing %q: %s", want, applied)
 		}
 	}
-	for _, want := range []string{"initdb -D", "/var/lib/postgresql/data/pgdata", "exec postgres -D"} {
+	for _, want := range []string{"initdb -D", "/var/lib/postgresql/data/pgdata", "exec postgres -D", "unix_socket_directories", `"name":"PGHOST","value":"/tmp"`} {
 		if !strings.Contains(string(applied), want) {
 			t.Fatalf("restricted verifier startup command missing %q: %s", want, applied)
 		}

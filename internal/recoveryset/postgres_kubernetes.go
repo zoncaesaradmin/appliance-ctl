@@ -80,8 +80,8 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 				// dropping privileges. Restricted pods cannot do that, so initialize
 				// a subdirectory directly as UID 70 and then exec postgres.
 				"command":         []string{"sh", "-ec"},
-				"args":            []string{"if [ ! -s \"$PGDATA/PG_VERSION\" ]; then initdb -D \"$PGDATA\" --auth=trust; fi; exec postgres -D \"$PGDATA\""},
-				"env":             []map[string]string{{"name": "POSTGRES_HOST_AUTH_METHOD", "value": "trust"}, {"name": "PGDATA", "value": "/var/lib/postgresql/data/pgdata"}},
+				"args":            []string{"if [ ! -s \"$PGDATA/PG_VERSION\" ]; then initdb -D \"$PGDATA\" --auth=trust; fi; exec postgres -D \"$PGDATA\" -c unix_socket_directories=\"$PGHOST\""},
+				"env":             []map[string]string{{"name": "POSTGRES_HOST_AUTH_METHOD", "value": "trust"}, {"name": "PGDATA", "value": "/var/lib/postgresql/data/pgdata"}, {"name": "PGHOST", "value": "/tmp"}},
 				"securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string][]string{"drop": {"ALL"}}},
 				"resources":       map[string]any{"requests": map[string]string{"cpu": "25m", "memory": "64Mi"}, "limits": map[string]string{"cpu": "250m", "memory": "256Mi"}},
 				"volumeMounts":    []map[string]string{{"name": "data", "mountPath": "/var/lib/postgresql/data"}, {"name": "tmp", "mountPath": "/tmp"}},
