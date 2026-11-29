@@ -137,7 +137,8 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 		case <-timer.C:
 		}
 	}
-	if _, err := e.Run(ctx, "kubectl", append(base, "exec", name, "-c", "postgres", "--", "sh", "-ec", "pg_restore --list /tmp/database.dump >/dev/null && pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/database.dump")...); err != nil {
+	restore := "for i in $(seq 1 60); do pg_isready -h \"$PGHOST\" -U postgres >/dev/null 2>&1 && break; sleep 1; done; pg_isready -h \"$PGHOST\" -U postgres >/dev/null && pg_restore --list /tmp/database.dump >/dev/null && pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/database.dump"
+	if _, err := e.Run(ctx, "kubectl", append(base, "exec", name, "-c", "postgres", "--", "sh", "-ec", restore)...); err != nil {
 		return fmt.Errorf("recovery set: restore logical dump in verifier: %w", err)
 	}
 	return nil

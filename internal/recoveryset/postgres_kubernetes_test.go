@@ -57,7 +57,7 @@ func TestKubernetesPostgresExporterVerifiesInDisposablePod(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(calls, "\n")
-	for _, want := range []string{"apply -f -", "pg_restore --list", "delete pod recovery-verify-bbbbbbbbbbbb"} {
+	for _, want := range []string{"apply -f -", "pg_isready", "pg_restore --list", "delete pod recovery-verify-bbbbbbbbbbbb"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("calls missing %q:\n%s", want, joined)
 		}
