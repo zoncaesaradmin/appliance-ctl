@@ -73,9 +73,10 @@ func EnsureNamespace(ctx context.Context, run cli.Runner, kubeconfig, namespace 
 
 // EnsureHelmNamespaceOwnership adopts an existing namespace for a release
 // only when it contains the harmless leftovers produced by zonctl's previous
-// image-pull-secret preflight. Helm refuses to import an unowned Namespace,
-// while deleting or adopting a namespace with unrelated workloads would be
-// unsafe. Missing namespaces are left for Helm to create.
+// preflight, including namespace-scoped Secret replicas required by the
+// application charts. Helm refuses to import an unowned Namespace, while
+// deleting or adopting a namespace with unrelated workloads would be unsafe.
+// Missing namespaces are left for Helm to create.
 func EnsureHelmNamespaceOwnership(ctx context.Context, run cli.Runner, kubeconfig, namespace, releaseName, releaseNamespace string) error {
 	if strings.TrimSpace(namespace) == "" || strings.TrimSpace(releaseName) == "" || strings.TrimSpace(releaseNamespace) == "" {
 		return fmt.Errorf("helm: namespace ownership requires namespace, release name, and release namespace")
@@ -138,6 +139,7 @@ func allowedNamespaceAdoptionResource(resource string) bool {
 	return resource == "serviceaccount/default" ||
 		resource == "configmap/kube-root-ca.crt" ||
 		resource == "secret/appliance-image-pull" ||
+		resource == "secret/geo-database-connection" ||
 		(strings.HasPrefix(resource, "secret/default-token-") && len(resource) > len("secret/default-token-"))
 }
 

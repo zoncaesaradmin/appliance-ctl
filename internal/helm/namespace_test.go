@@ -18,7 +18,7 @@ func TestEnsureHelmNamespaceOwnershipAdoptsPreflightOnlyNamespace(t *testing.T) 
 			return `{"metadata":{"labels":{},"annotations":{}}}`, nil
 		}
 		if strings.Contains(call, "get all,pvc,configmap,secret,serviceaccount,role,rolebinding,networkpolicy") {
-			return "serviceaccount/default\nconfigmap/kube-root-ca.crt\nsecret/appliance-image-pull\n", nil
+			return "serviceaccount/default\nconfigmap/kube-root-ca.crt\nsecret/appliance-image-pull\nsecret/geo-database-connection\n", nil
 		}
 		return "", nil
 	})
