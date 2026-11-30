@@ -114,7 +114,7 @@ const (
 	// InferenceModelsDir is the host-visible model-weight tree mounted into
 	// the inference runtime at /models (filled by zonctl models-import).
 	InferenceModelsDir = "/data/zon/inference/models"
-	// BlobStorageDir backs the foundation blob-storage pod in ace-system.
+	// BlobStorageDir backs the foundation blob-storage pod in ace-control.
 	// Consumers use its S3 API and never receive this host path.
 	BlobStorageDir = "/data/zon/blob-storage"
 	// ControlPlaneDatabaseDataDir backs the appliance-private control-plane

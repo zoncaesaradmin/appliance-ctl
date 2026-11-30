@@ -19,13 +19,13 @@ var systemNamespaces = map[string]bool{
 }
 
 // platformNamespaces are product-owned namespaces that install places
-// alongside the control-plane ChartNamespace (default ace-system). The
+// alongside the control-plane ChartNamespace (default ace-control). The
 // apps package (ui, host-agent, action-runtime) lives in ace-apps;
-// message broker also uses ace-system; registry/DNS/inference
+// message broker also uses ace-control; registry/DNS/inference
 // each have fixed names.
 var platformNamespaces = map[string]bool{
 	"ace-apps":    true,
-	"ace-system":  true,
+	"ace-control": true,
 	"artifacts":   true,
 	"dns":         true,
 	"inference":   true,
@@ -40,7 +40,7 @@ var platformNamespaces = map[string]bool{
 // node health and any foreign (non-system, non-Zon) workload
 // namespaces. It never mutates the cluster — this is read-only
 // diagnostic input to DecideOwnership. ownedNamespace is the platform's
-// controlplane namespace (e.g. "ace-system"); other product namespaces
+// controlplane namespace (e.g. "ace-control"); other product namespaces
 // listed in platformNamespaces are also excluded from the foreign result.
 func InspectCluster(ctx context.Context, run cli.Runner, kubeconfig, ownedNamespace string) (healthy bool, foreignNamespaces []string, err error) {
 	nodesOut, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "get", "nodes", "--no-headers")

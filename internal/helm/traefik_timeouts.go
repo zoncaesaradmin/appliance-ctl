@@ -24,7 +24,7 @@ metadata:
 spec:
   valuesContent: |-
     # UI/host-agent live in ace-apps while the main IngressRoute stays with
-    # controlplane in ace-system. Traefik must resolve cross-namespace Service
+    # controlplane in ace-control. Traefik must resolve cross-namespace Service
     # references on that IngressRoute.
     providers:
       kubernetesCRD:
@@ -74,7 +74,7 @@ func traefikHelmChartConfigManifest(plaintextHTTP bool, ingressNodeName string) 
 // not cut multi-GB /api/v1/files transfers with default entrypoint timeouts
 // (client often sees curl HTTP/2 PROTOCOL_ERROR / 502) and can route
 // IngressRoutes to Services outside the IngressRoute namespace (ui-server in
-// ace-apps while the route lives in ace-system). When plaintextHTTP is true,
+// ace-apps while the route lives in ace-control). When plaintextHTTP is true,
 // Traefik must not redirect the web entrypoint away from application routes.
 func EnsureTraefikTransferTimeouts(ctx context.Context, run cli.Runner, kubeconfig string, plaintextHTTP bool, ingressNodeName string) (evidence.Check, error) {
 	check := evidence.Check{

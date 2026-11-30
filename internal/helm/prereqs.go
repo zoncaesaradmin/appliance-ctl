@@ -919,7 +919,7 @@ func EnsureBlobStorageCredentialsReplica(ctx context.Context, run cli.Runner, ku
 }
 
 // EnsureControlPlaneDatabaseConnectionReplica mirrors the private local
-// database connection material from ace-infra into ace-system. The database
+// database connection material from ace-infra into ace-control. The database
 // and its authoritative credentials remain infrastructure-owned; the
 // control-plane namespace receives only the Secret it must mount to construct
 // its provider.

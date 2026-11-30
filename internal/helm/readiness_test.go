@@ -116,14 +116,14 @@ func TestCollectWaitFailureSnapshot_IncludesWorkloadLogsBeforeVerboseOutput(t *t
 		case strings.Contains(joined, "logs --all-containers=true"):
 			return "starting controlplane", nil
 		case strings.Contains(joined, "describe deployment controlplane"):
-			return "Replicas: 1 desired | 0 available\nPVC ace-system/controlplane-data: PVC is not bound", nil
+			return "Replicas: 1 desired | 0 available\nPVC ace-control/controlplane-data: PVC is not bound", nil
 		case strings.Contains(joined, "get events"):
 			return "Warning FailedMount PVC is not bound", nil
 		default:
 			return "", fmt.Errorf("unexpected command %s", joined)
 		}
 	}
-	got := collectWaitFailureSnapshot(context.Background(), run, "kubeconfig", "ace-system", "deployment", "controlplane")
+	got := collectWaitFailureSnapshot(context.Background(), run, "kubeconfig", "ace-control", "deployment", "controlplane")
 	for _, want := range []string{"controlplane-data Pending", "fatal: database connection refused", "starting controlplane", "PVC is not bound", "FailedMount"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("snapshot missing %q:\n%s", want, got)

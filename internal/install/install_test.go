@@ -560,7 +560,7 @@ func baseOptions(t *testing.T, bundleDir string, pub verify.PublicKey) install.O
 		HostAgentSocketPath:     filepath.Join(stateDir, "run", "zon", "host-agent", "agent.sock"),
 		HostAgentLogPath:        filepath.Join(stateDir, "logs", "host-agent", "host-agentd.log"),
 		ChartReleaseName:        "appliance",
-		ChartNamespace:          "ace-system",
+		ChartNamespace:          "ace-control",
 		TransactionID:           "txn-test-0000000000000000000000",
 	}
 }
@@ -1216,7 +1216,7 @@ func TestInstall_ReplicatesAppsKeysOnlyAfterAceSystemRelease(t *testing.T) {
 			strings.Contains(call, "--namespace "+opts.ChartNamespace)
 	})
 	if set0Index < 0 {
-		t.Fatalf("missing ace-system helm install call in %v", fcli.calls)
+		t.Fatalf("missing ace-control helm install call in %v", fcli.calls)
 	}
 
 	replicaIndex := findCallIndex(fcli.calls, func(call string) bool {
@@ -1228,11 +1228,11 @@ func TestInstall_ReplicatesAppsKeysOnlyAfterAceSystemRelease(t *testing.T) {
 		t.Fatalf("missing ace-apps keys replica lookup in %v", fcli.calls)
 	}
 	if replicaIndex <= set0Index {
-		t.Fatalf("expected ace-apps keys replica after ace-system release, got release index %d and replica index %d\ncalls: %v", set0Index, replicaIndex, fcli.calls)
+		t.Fatalf("expected ace-apps keys replica after ace-control release, got release index %d and replica index %d\ncalls: %v", set0Index, replicaIndex, fcli.calls)
 	}
 	controlPlaneValues := fcli.helmValues[opts.ChartReleaseName]
 	if !strings.Contains(controlPlaneValues, "rollout:\n    aceAppCore:\n        enabled: false") || !strings.Contains(controlPlaneValues, "    aceApps:\n        enabled: false") {
-		t.Fatalf("ace-system rollout must disable ace-apps in its values overlay:\n%s", controlPlaneValues)
+		t.Fatalf("ace-control rollout must disable ace-apps in its values overlay:\n%s", controlPlaneValues)
 	}
 }
 
@@ -1259,7 +1259,7 @@ func TestInstall_AppliesApplicationCoreBetweenSystemAndApps(t *testing.T) {
 		t.Fatalf("missing rollout release calls (system=%d app-core=%d apps=%d): %v", systemIndex, appCoreIndex, appsIndex, fcli.calls)
 	}
 	if !(systemIndex < appCoreIndex && appCoreIndex < appsIndex) {
-		t.Fatalf("expected ace-system -> ace-app-core -> ace-apps order (system=%d app-core=%d apps=%d): %v", systemIndex, appCoreIndex, appsIndex, fcli.calls)
+		t.Fatalf("expected ace-control -> ace-app-core -> ace-apps order (system=%d app-core=%d apps=%d): %v", systemIndex, appCoreIndex, appsIndex, fcli.calls)
 	}
 }
 
@@ -1289,7 +1289,7 @@ func TestInstall_ReplicatesPostgresConnectionBeforeAceSystemRelease(t *testing.T
 			strings.Contains(call, "--namespace "+opts.ChartNamespace)
 	})
 	if aceSystemIndex < 0 || replicaIndex >= aceSystemIndex {
-		t.Fatalf("expected control-plane database Secret replica before ace-system release, got replica index %d and release index %d\ncalls: %v", replicaIndex, aceSystemIndex, fcli.calls)
+		t.Fatalf("expected control-plane database Secret replica before ace-control release, got replica index %d and release index %d\ncalls: %v", replicaIndex, aceSystemIndex, fcli.calls)
 	}
 }
 
@@ -1323,10 +1323,10 @@ func TestInstall_CreatesApplianceTLSBeforeControlPlaneRelease(t *testing.T) {
 			strings.Contains(call, "--namespace "+opts.ChartNamespace)
 	})
 	if releaseIndex < 0 {
-		t.Fatalf("missing ace-system helm install call in %v", fcli.calls)
+		t.Fatalf("missing ace-control helm install call in %v", fcli.calls)
 	}
 	if caIndex >= releaseIndex || tlsIndex >= releaseIndex {
-		t.Fatalf("expected appliance TLS secrets before ace-system release; ca=%d tls=%d release=%d\ncalls: %v", caIndex, tlsIndex, releaseIndex, fcli.calls)
+		t.Fatalf("expected appliance TLS secrets before ace-control release; ca=%d tls=%d release=%d\ncalls: %v", caIndex, tlsIndex, releaseIndex, fcli.calls)
 	}
 }
 

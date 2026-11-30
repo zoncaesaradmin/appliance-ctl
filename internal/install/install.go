@@ -249,7 +249,7 @@ func createBootstrapConfigurationSecret(ctx context.Context, run cli.Runner, kub
 	}, check, nil
 }
 
-// restoreBootstrapPostgres runs before the ace-system release. The database
+// restoreBootstrapPostgres runs before the ace-control release. The database
 // StatefulSet is already ready, but no control-plane process has connected to
 // it yet, so restoring a logical dump cannot race schema migration or normal
 // configuration reconciliation.
@@ -1039,7 +1039,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 
 	aceSystemValuesPath, cleanupAceSystemValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceSystemOverlay())
 	if err != nil {
-		return nil, checks, failInstall(fmt.Errorf("install: prepare ace-system values: %w", err), runRollbacks())
+		return nil, checks, failInstall(fmt.Errorf("install: prepare ace-control values: %w", err), runRollbacks())
 	}
 	defer cleanupAceSystemValues()
 	const bootstrapConfigurationSecret = "controlplane-bootstrap-configuration"
@@ -1325,7 +1325,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	rollbacks = append(rollbacks, blobReplica.Cleanup)
 
 	// Control-plane pods mount appliance-ca (public ca.crt) and IngressRoutes
-	// reference appliance-tls. Create both before the ace-system release so the
+	// reference appliance-tls. Create both before the ace-control release so the
 	// Deployment can schedule and Traefik has a secret to attach.
 	appsTLSNamespace := ""
 	if resolved.ChannelIntegrationsEnabled || resolved.CommerceEnabled || resolved.ApplicationIdentityEnabled || resolved.ApplicationAuthEnabled {
@@ -1455,7 +1455,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if resolved.ActionsEnabled {
 		// action-runtime mounts secrets.keysSecretName in the apps namespace; K8s
 		// Secrets are namespaced, so mirror the control-plane keys Secret only after
-		// the ace-system release has created the source namespace/secret.
+		// the ace-control release has created the source namespace/secret.
 		keysReplica, keysReplicaErr := helm.EnsureKeysSecretReplica(ctx, o.HelmRun, opts.KubeconfigPath,
 			opts.ChartNamespace, productconfig.ControlPlaneAppsNamespace, "appliance-keys")
 		checks = append(checks, keysReplica.Checks...)

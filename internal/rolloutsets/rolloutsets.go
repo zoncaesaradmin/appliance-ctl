@@ -34,7 +34,7 @@ func DNSSupportOverlay() map[string]any {
 func rolloutOverlay(aceInfra, aceSystem, aceAppCore, aceApps, dnsSupport, geoEnabled bool) map[string]any {
 	return map[string]any{
 		// Geo is owned by the dedicated ace-apps rollout. Keep this explicit in
-		// every slice so a stale chart default cannot make ace-system (or any
+		// every slice so a stale chart default cannot make ace-control (or any
 		// other release) claim the ace-app-geo Namespace.
 		"geo": map[string]any{"enabled": geoEnabled},
 		"rollout": map[string]any{

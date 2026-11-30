@@ -314,7 +314,7 @@ func (env environment) options(targetVersion string) upgrade.Options {
 		HostAgentSocketPath:     filepath.Join(env.stateDir, "run", "zon", "host-agent", "agent.sock"),
 		HostAgentLogPath:        filepath.Join(env.stateDir, "logs", "host-agent", "host-agentd.log"),
 		ChartReleaseName:        "appliance",
-		ChartNamespace:          "ace-system",
+		ChartNamespace:          "ace-control",
 		BackupRoot:              env.backupRoot,
 		TransactionID:           "txn-upgrade-test",
 	}
@@ -701,7 +701,7 @@ func TestUpgrade_RecreatesNamespaceAfterPriorTermination(t *testing.T) {
 
 	var sawNamespaceCreate bool
 	for _, call := range fcli.calls {
-		if strings.Contains(call, "create namespace ace-system") {
+		if strings.Contains(call, "create namespace ace-control") {
 			sawNamespaceCreate = true
 			break
 		}

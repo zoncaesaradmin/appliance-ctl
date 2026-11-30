@@ -35,10 +35,10 @@ func containsArg(args []string, want string) bool {
 
 func TestInspectCluster_HealthyNoForeignWorkloads(t *testing.T) {
 	nodes := "node1   Ready    control-plane,master   10d   v1.30.4+k3s1\n"
-	// controlplane in ace-system; apps + message-broker product namespaces.
-	pods := "kube-system\nkube-system\nace-system\nace-apps\n"
+	// controlplane in ace-control; apps + message-broker product namespaces.
+	pods := "kube-system\nkube-system\nace-control\nace-apps\n"
 
-	healthy, foreign, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, pods, nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	healthy, foreign, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, pods, nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestInspectCluster_TreatsTraefikAsSystemNamespace(t *testing.T) {
 	nodes := "node1   Ready    control-plane,master   10d   v1.30.4+k3s1\n"
 	pods := "kube-system\ntraefik\nace-apps\n"
 
-	healthy, foreign, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, pods, nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	healthy, foreign, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, pods, nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestInspectCluster_DetectsForeignWorkloads(t *testing.T) {
 	nodes := "node1   Ready    control-plane,master   10d   v1.30.4+k3s1\n"
 	pods := "kube-system\ncustomer-app\ncustomer-app\nace-apps\n"
 
-	_, foreign, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, pods, nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	_, foreign, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, pods, nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestInspectCluster_DetectsForeignWorkloads(t *testing.T) {
 
 func TestInspectCluster_UnhealthyWhenNodeNotReady(t *testing.T) {
 	nodes := "node1   NotReady    control-plane,master   10d   v1.30.4+k3s1\n"
-	healthy, _, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, "", nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	healthy, _, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, "", nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestInspectCluster_UnhealthyWhenNodeNotReady(t *testing.T) {
 }
 
 func TestInspectCluster_UnhealthyWhenNoNodesReported(t *testing.T) {
-	healthy, _, err := k3s.InspectCluster(context.Background(), fakeKubectl("", "", nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	healthy, _, err := k3s.InspectCluster(context.Background(), fakeKubectl("", "", nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestInspectCluster_UnhealthyWhenNoNodesReported(t *testing.T) {
 }
 
 func TestInspectCluster_PropagatesKubectlFailure(t *testing.T) {
-	_, _, err := k3s.InspectCluster(context.Background(), fakeKubectl("", "", errors.New("connection refused"), nil), "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	_, _, err := k3s.InspectCluster(context.Background(), fakeKubectl("", "", errors.New("connection refused"), nil), "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Errorf("expected the kubectl failure to propagate, got: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestIngressRouteExists_UsesTraefikIOAPIGroup(t *testing.T) {
 		got = append([]string(nil), args...)
 		return "controlplane", nil
 	}
-	present, err := k3s.IngressRouteExists(context.Background(), run, "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	present, err := k3s.IngressRouteExists(context.Background(), run, "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestIngressRouteExists_UsesTraefikIOAPIGroup(t *testing.T) {
 // traffic can reach the appliance pod. IngressRouteExists is what lets
 // zonctl status/verify catch it.
 func TestIngressRouteExists_ReportsAbsence(t *testing.T) {
-	present, err := k3s.IngressRouteExists(context.Background(), fakeIngressRoutes("", nil), "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	present, err := k3s.IngressRouteExists(context.Background(), fakeIngressRoutes("", nil), "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestIngressRouteExists_ReportsAbsence(t *testing.T) {
 }
 
 func TestIngressRouteExists_ReportsPresence(t *testing.T) {
-	present, err := k3s.IngressRouteExists(context.Background(), fakeIngressRoutes("controlplane", nil), "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	present, err := k3s.IngressRouteExists(context.Background(), fakeIngressRoutes("controlplane", nil), "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestIngressRouteExists_ReportsPresence(t *testing.T) {
 }
 
 func TestIngressRouteExists_PropagatesKubectlFailure(t *testing.T) {
-	_, err := k3s.IngressRouteExists(context.Background(), fakeIngressRoutes("", errors.New("connection refused")), "/etc/rancher/k3s/k3s.yaml", "ace-system")
+	_, err := k3s.IngressRouteExists(context.Background(), fakeIngressRoutes("", errors.New("connection refused")), "/etc/rancher/k3s/k3s.yaml", "ace-control")
 	if err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Errorf("expected the kubectl failure to propagate, got: %v", err)
 	}

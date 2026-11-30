@@ -40,7 +40,7 @@ import (
 // part of Options.
 type Options struct {
 	TargetApplianceVersion string
-	// ApplicationOnly refreshes the ace-system control plane plus the
+	// ApplicationOnly refreshes the ace-control control plane plus the
 	// ace-app-core and ace-apps application releases without reconciling K3s,
 	// infrastructure Helm releases, or host infrastructure. It is deliberately
 	// restricted to a same-version coordinated refresh.
@@ -116,7 +116,7 @@ type Options struct {
 const (
 	registryReleaseName      = "appliance-registry"
 	messageBrokerReleaseName = "message-broker"
-	messageBrokerNamespace   = "ace-system"
+	messageBrokerNamespace   = "ace-control"
 	registryNamespace        = "artifacts"
 	dnsReleaseName           = "appliance-dns"
 	dnsNamespace             = "dns"
@@ -430,7 +430,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 	aceSystemValuesPath, cleanupAceSystemValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceSystemOverlay())
 	if err != nil {
-		return nil, checks, fmt.Errorf("upgrade: prepare ace-system values: %w", err)
+		return nil, checks, fmt.Errorf("upgrade: prepare ace-control values: %w", err)
 	}
 	defer cleanupAceSystemValues()
 	aceAppCoreValuesPath, cleanupAceAppCoreValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceAppCoreOverlay())
@@ -758,7 +758,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	} else {
 		checks = append(checks, evidence.Check{
 			ID: "upgrade-application-only", Category: "chart", Status: evidence.StatusPass,
-			Message:   "application-only refresh: ace-system, ace-app-core, and ace-apps refreshed; K3s, infrastructure charts, and host infrastructure are unchanged",
+			Message:   "application-only refresh: ace-control, ace-app-core, and ace-apps refreshed; K3s, infrastructure charts, and host infrastructure are unchanged",
 			Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 		})
 	}
@@ -795,7 +795,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 
 	// Keep the shared application prerequisites namespace present before the
 	// chart upgrade renders any application workloads. The fresh-install path
-	// applies the dedicated ace-app-core release between ace-infra/ace-system
+	// applies the dedicated ace-app-core release between ace-infra/ace-control
 	// and ace-apps; upgrades preserve that namespace boundary.
 	if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.ApplicationCoreNamespace, helm.RestrictedNamespaceLabels()); err != nil {
 		rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare application-core namespace %s: %w", productconfig.ApplicationCoreNamespace, err), func() []evidence.Check {
@@ -1387,7 +1387,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		checks = append(checks, systemCheck)
 		if systemErr != nil {
 			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, aceSystemRelease)...)
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: ace-system application release: %w", systemErr), func() []evidence.Check {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: ace-control application release: %w", systemErr), func() []evidence.Check {
 				_ = prepared.Cleanup()
 				rollbackApplicationReleases()
 				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
@@ -1399,7 +1399,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		restartCheck, restartErr := helm.RestartDeployment(ctx, o.HelmRun, opts.KubeconfigPath, opts.ChartNamespace, "controlplane", "upgrade-application-controlplane-restart")
 		checks = append(checks, restartCheck)
 		if restartErr != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: restart ace-system controlplane: %w", restartErr), func() []evidence.Check {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: restart ace-control controlplane: %w", restartErr), func() []evidence.Check {
 				_ = prepared.Cleanup()
 				rollbackApplicationReleases()
 				_ = importer.Rollback(ctx, preloadResult.NewlyImported)

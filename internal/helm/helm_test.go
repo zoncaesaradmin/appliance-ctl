@@ -143,14 +143,14 @@ func TestInstallOrUpgrade_DisablesGeoForNonGeoProfile(t *testing.T) {
 
 func TestRestartDeploymentUsesRolloutRestart(t *testing.T) {
 	fake := &fakeCLI{}
-	check, err := helm.RestartDeployment(context.Background(), fake.Run, "kubeconfig", "ace-system", "controlplane", "controlplane-restart")
+	check, err := helm.RestartDeployment(context.Background(), fake.Run, "kubeconfig", "ace-control", "controlplane", "controlplane-restart")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if check.Status != evidence.StatusPass {
 		t.Fatalf("restart check = %s: %s", check.Status, check.Message)
 	}
-	if len(fake.calls) != 1 || joinCall(fake.calls[0]) != "kubectl --kubeconfig kubeconfig --namespace ace-system rollout restart deployment/controlplane" {
+	if len(fake.calls) != 1 || joinCall(fake.calls[0]) != "kubectl --kubeconfig kubeconfig --namespace ace-control rollout restart deployment/controlplane" {
 		t.Fatalf("unexpected rollout restart call: %v", fake.calls)
 	}
 }

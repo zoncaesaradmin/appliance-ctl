@@ -23,14 +23,14 @@ func TestEnsureHelmNamespaceOwnershipAdoptsPreflightOnlyNamespace(t *testing.T) 
 		return "", nil
 	})
 
-	if err := helm.EnsureHelmNamespaceOwnership(context.Background(), run, "/kubeconfig", "ace-app-geo", "appliance-ace-apps", "ace-system"); err != nil {
+	if err := helm.EnsureHelmNamespaceOwnership(context.Background(), run, "/kubeconfig", "ace-app-geo", "appliance-ace-apps", "ace-control"); err != nil {
 		t.Fatalf("EnsureHelmNamespaceOwnership: %v", err)
 	}
 	joined := strings.Join(calls, "\n")
 	if !strings.Contains(joined, "label namespace ace-app-geo app.kubernetes.io/managed-by=Helm") {
 		t.Fatalf("missing Helm ownership label: %s", joined)
 	}
-	if !strings.Contains(joined, "annotate namespace ace-app-geo meta.helm.sh/release-name=appliance-ace-apps meta.helm.sh/release-namespace=ace-system") {
+	if !strings.Contains(joined, "annotate namespace ace-app-geo meta.helm.sh/release-name=appliance-ace-apps meta.helm.sh/release-namespace=ace-control") {
 		t.Fatalf("missing Helm ownership annotations: %s", joined)
 	}
 }
@@ -47,7 +47,7 @@ func TestEnsureHelmNamespaceOwnershipRefusesUnrelatedResource(t *testing.T) {
 		return "", nil
 	})
 
-	if err := helm.EnsureHelmNamespaceOwnership(context.Background(), run, "/kubeconfig", "ace-app-geo", "appliance-ace-apps", "ace-system"); err == nil || !strings.Contains(err.Error(), "unrelated resource") {
+	if err := helm.EnsureHelmNamespaceOwnership(context.Background(), run, "/kubeconfig", "ace-app-geo", "appliance-ace-apps", "ace-control"); err == nil || !strings.Contains(err.Error(), "unrelated resource") {
 		t.Fatalf("expected unrelated-resource refusal, got %v", err)
 	}
 }

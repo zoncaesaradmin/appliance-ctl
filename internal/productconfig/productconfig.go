@@ -26,7 +26,7 @@ const (
 
 	// ControlPlaneAppsNamespace hosts ui-server, host-agent, and
 	// action-runtime. controlplane itself uses defaultChartNamespace
-	// (ace-system).
+	// (ace-control).
 	ControlPlaneAppsNamespace = "ace-apps"
 	// ApplicationCoreNamespace hosts shared application prerequisites such as
 	// the future platform authentication service. It is deliberately separate
@@ -54,7 +54,7 @@ const (
 func ProductNamespaces(controlPlaneNS string) []string {
 	controlPlaneNS = strings.TrimSpace(controlPlaneNS)
 	if controlPlaneNS == "" {
-		controlPlaneNS = "ace-system"
+		controlPlaneNS = "ace-control"
 	}
 	return []string{
 		InfrastructureNamespace,
@@ -752,7 +752,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	}
 
 	// controlplane lives in the Helm release namespace (zonctl defaultChartNamespace =
-	// ace-system). Co-packaged apps go in ace-apps.
+	// ace-control). Co-packaged apps go in ace-apps.
 	values["namespace"] = map[string]any{"create": false}
 	values["appsNamespace"] = map[string]any{
 		"create": false,
@@ -1177,7 +1177,7 @@ func PrepareRegistryValuesFile(baseDir, artifactServerImageReference, fqdn strin
 		"networkPolicy": map[string]any{
 			"enabled": true,
 			"controlPlaneNamespaceLabel": map[string]any{
-				"kubernetes.io/metadata.name": "ace-system",
+				"kubernetes.io/metadata.name": "ace-control",
 			},
 			"controlPlanePodLabels": map[string]any{
 				// Matches appliance-control-plane chart selectorLabels

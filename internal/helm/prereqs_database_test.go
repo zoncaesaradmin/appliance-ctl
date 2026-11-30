@@ -27,7 +27,7 @@ func TestDatabaseConnectionReplicaReplacesStalePassword(t *testing.T) {
 		case strings.Contains(call, "--namespace ace-infra") && strings.Contains(call, "get secret"):
 			payload, _ := json.Marshal(map[string]any{"data": map[string]string{"password": sourcePassword, "dsn": sourceDSN}})
 			return string(payload), nil
-		case strings.Contains(call, "--namespace ace-system") && strings.Contains(call, "get secret"):
+		case strings.Contains(call, "--namespace ace-control") && strings.Contains(call, "get secret"):
 			payload, _ := json.Marshal(map[string]any{"data": map[string]string{"password": targetPassword, "dsn": targetDSN}})
 			return string(payload), nil
 		case strings.Contains(call, "patch secret controlplane-database-connection"):
@@ -45,7 +45,7 @@ func TestDatabaseConnectionReplicaReplacesStalePassword(t *testing.T) {
 		}
 	}
 
-	prepared, err := helm.EnsureControlPlaneDatabaseConnectionReplica(context.Background(), run, "/kubeconfig", "ace-infra", "ace-system", "controlplane-database-connection")
+	prepared, err := helm.EnsureControlPlaneDatabaseConnectionReplica(context.Background(), run, "/kubeconfig", "ace-infra", "ace-control", "controlplane-database-connection")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestDatabaseConnectionReplicaKeepsMatchingSecret(t *testing.T) {
 		}
 	}
 
-	if _, err := helm.EnsureControlPlaneDatabaseConnectionReplica(context.Background(), run, "/kubeconfig", "ace-infra", "ace-system", "controlplane-database-connection"); err != nil {
+	if _, err := helm.EnsureControlPlaneDatabaseConnectionReplica(context.Background(), run, "/kubeconfig", "ace-infra", "ace-control", "controlplane-database-connection"); err != nil {
 		t.Fatal(err)
 	}
 }

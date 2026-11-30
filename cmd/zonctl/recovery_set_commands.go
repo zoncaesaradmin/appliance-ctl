@@ -60,7 +60,7 @@ func runPostgresRecoveryRestore(ctx context.Context, opts cliOptions, logger *sl
 	for _, deployment := range []string{"controlplane", "action-runtime", blobStorageDeployment} {
 		ns := blobStorageNamespace
 		if deployment != blobStorageDeployment {
-			ns = "ace-system"
+			ns = "ace-control"
 			if deployment == "action-runtime" {
 				ns = "ace-apps"
 			}
@@ -85,7 +85,7 @@ func runPostgresRecoveryRestore(ctx context.Context, opts cliOptions, logger *sl
 	for _, deployment := range []string{blobStorageDeployment, "controlplane", "action-runtime"} {
 		ns := blobStorageNamespace
 		if deployment != blobStorageDeployment {
-			ns = "ace-system"
+			ns = "ace-control"
 			if deployment == "action-runtime" {
 				ns = "ace-apps"
 			}

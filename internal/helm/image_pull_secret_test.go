@@ -35,7 +35,7 @@ func TestEnsureImagePullSecretsCreatesInAllProductNamespaces(t *testing.T) {
 		Password:  "token",
 		TLSVerify: false,
 	}
-	namespaces := productconfig.ProductNamespaces("ace-system")
+	namespaces := productconfig.ProductNamespaces("ace-control")
 	prepared, err := helm.EnsureImagePullSecrets(context.Background(), run, "/kubeconfig", cfg, namespaces...)
 	if err != nil {
 		t.Fatalf("EnsureImagePullSecrets: %v", err)
@@ -70,10 +70,10 @@ func TestEnsureImagePullSecretsCreatesInAllProductNamespaces(t *testing.T) {
 }
 
 func TestProductNamespacesExcludesSystemNamespaces(t *testing.T) {
-	got := productconfig.ProductNamespaces("ace-system")
+	got := productconfig.ProductNamespaces("ace-control")
 	want := map[string]bool{
 		"ace-infra":    true,
-		"ace-system":   true,
+		"ace-control":  true,
 		"ace-app-core": true,
 		"ace-apps":     true,
 		"artifacts":    true,

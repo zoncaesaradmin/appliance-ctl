@@ -420,7 +420,7 @@ func TestPrepareRegistryValuesFile_DigestPinAndPersistence(t *testing.T) {
 		!strings.Contains(text, "repository: registry.local/artifact-server") ||
 		!strings.Contains(text, "accessMode: ReadWriteOnce") ||
 		!strings.Contains(text, productconfig.DefaultRegistryPublicKeySecret) ||
-		!strings.Contains(text, "kubernetes.io/metadata.name: ace-system") ||
+		!strings.Contains(text, "kubernetes.io/metadata.name: ace-control") ||
 		!strings.Contains(text, "app.kubernetes.io/name: controlplane") ||
 		!strings.Contains(text, "hostPath: /data/zon/logs/artifactserver") {
 		t.Fatalf("unexpected registry values:\n%s", text)
@@ -550,13 +550,13 @@ func TestInferenceNodeReleaseNameMatchesNodeValues(t *testing.T) {
 }
 
 func TestProductNamespacesForImagePullPreflightExcludesChartOwnedGeo(t *testing.T) {
-	got := productconfig.ProductNamespacesForImagePullPreflight("ace-system")
+	got := productconfig.ProductNamespacesForImagePullPreflight("ace-control")
 	for _, namespace := range got {
 		if namespace == productconfig.GeoNamespace {
 			t.Fatalf("preflight namespaces must not include chart-owned Geo namespace: %v", got)
 		}
 	}
-	if len(got) != len(productconfig.ProductNamespaces("ace-system"))-1 {
+	if len(got) != len(productconfig.ProductNamespaces("ace-control"))-1 {
 		t.Fatalf("preflight namespaces = %v; want all product namespaces except Geo", got)
 	}
 }

@@ -41,7 +41,7 @@ func TestEnsureReleasePrereqsCreatesKeysSecretWithCursorHMAC(t *testing.T) {
 	}
 
 	prepared, err := helm.EnsureReleasePrereqs(context.Background(), run, "/kubeconfig", helm.ChartRelease{
-		Namespace:  "ace-system",
+		Namespace:  "ace-control",
 		ValuesPath: valuesPath,
 	})
 	if err != nil {
@@ -112,7 +112,7 @@ func TestEnsureReleasePrereqsPatchesMissingCursorHMAC(t *testing.T) {
 	}
 
 	if _, err := helm.EnsureReleasePrereqs(context.Background(), run, "/kubeconfig", helm.ChartRelease{
-		Namespace:  "ace-system",
+		Namespace:  "ace-control",
 		ValuesPath: valuesPath,
 	}); err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func TestEnsureKeysSecretReplicaCopiesMaterialToAppsNamespace(t *testing.T) {
 			return "", nil
 		case strings.Contains(call, "label namespace"):
 			return "", nil
-		case strings.Contains(call, "get secret appliance-keys") && strings.Contains(call, "ace-system") && contains(args, "json"):
+		case strings.Contains(call, "get secret appliance-keys") && strings.Contains(call, "ace-control") && contains(args, "json"):
 			payload, _ := json.Marshal(map[string]any{"data": sourceData})
 			return string(payload), nil
 		case strings.Contains(call, "get secret appliance-keys") && strings.Contains(call, "ace-apps"):
@@ -166,7 +166,7 @@ func TestEnsureKeysSecretReplicaCopiesMaterialToAppsNamespace(t *testing.T) {
 		}
 	}
 
-	prepared, err := helm.EnsureKeysSecretReplica(context.Background(), run, "/kubeconfig", "ace-system", "ace-apps", "appliance-keys")
+	prepared, err := helm.EnsureKeysSecretReplica(context.Background(), run, "/kubeconfig", "ace-control", "ace-apps", "appliance-keys")
 	if err != nil {
 		t.Fatal(err)
 	}
