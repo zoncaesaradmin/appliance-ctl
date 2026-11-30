@@ -977,6 +977,18 @@ func validateInstallableBundle(entries []manifestEntry, pack string) error {
 				hasGeoChart = true
 			}
 		}
+		// The application-core release carries Geo-Zone as control-plane/UI
+		// workloads. Until a separate Geo-Zone image and chart are published,
+		// geo-stack is a signed metadata-only pack. If either dedicated runtime
+		// artifact is supplied, require the complete pair below.
+		if !hasGeoImage && !hasGeoChart {
+			for _, entry := range entries {
+				if entry.Component == "oci-images" {
+					return fmt.Errorf("releasebundle: geo-stack pack requires Geo-Zone image and chart")
+				}
+			}
+			return nil
+		}
 		if !hasGeoImage || !hasGeoChart {
 			return fmt.Errorf("releasebundle: geo-stack pack requires Geo-Zone image and chart")
 		}
@@ -1006,8 +1018,11 @@ func validateInstallableBundle(entries []manifestEntry, pack string) error {
 	if counts["k3s-images"] == 0 {
 		return fmt.Errorf("releasebundle: assembled bundle must include at least one k3s-images archive")
 	}
-	if pack == PackGeoStack && counts["oci-images"] == 0 {
-		return fmt.Errorf("releasebundle: geo-stack pack must include the Geo runtime image")
+	if pack == PackGeoStack && counts["oci-images"] == 0 && counts["chart"] == 0 {
+		// A metadata-only Geo pack intentionally contains only its signed
+		// manifest/public key. The foundation pack owns the installable
+		// appliance payload until dedicated Geo runtime artifacts are added.
+		return nil
 	}
 	if counts["oci-images"] == 0 {
 		return fmt.Errorf("releasebundle: assembled bundle must include at least one oci-images archive")

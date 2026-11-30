@@ -54,9 +54,9 @@ func TestStorageNetworkPackRequiresItsServices(t *testing.T) {
 	}
 }
 
-func TestGeoStackPackRequiresRuntimeImageAndChart(t *testing.T) {
-	if err := validateInstallableBundle(nil, PackGeoStack); err == nil {
-		t.Fatal("empty geo-stack pack accepted")
+func TestGeoStackPackAllowsMetadataOnlyStage(t *testing.T) {
+	if err := validateInstallableBundle(nil, PackGeoStack); err != nil {
+		t.Fatalf("metadata-only geo-stack pack rejected: %v", err)
 	}
 	entries := []manifestEntry{
 		{Component: "oci-images", ImageReference: "registry.local/postgis@sha256:" + strings.Repeat("a", 64)},
@@ -66,8 +66,11 @@ func TestGeoStackPackRequiresRuntimeImageAndChart(t *testing.T) {
 	}
 	entries = []manifestEntry{
 		{Component: "oci-images", ImageReference: "registry.local/geo-zone@sha256:" + strings.Repeat("b", 64)},
-		{Component: "chart", Path: "chart/geo-zone-0.1.0.tgz"},
 	}
+	if err := validateInstallableBundle(entries, PackGeoStack); err == nil {
+		t.Fatal("geo-stack pack with only an image accepted")
+	}
+	entries = append(entries, manifestEntry{Component: "chart", Path: "chart/geo-zone-0.1.0.tgz"})
 	if err := validateInstallableBundle(entries, PackGeoStack); err != nil {
 		t.Fatalf("complete geo-stack pack rejected: %v", err)
 	}
