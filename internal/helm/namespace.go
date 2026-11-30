@@ -140,6 +140,7 @@ func allowedNamespaceAdoptionResource(resource string) bool {
 		resource == "configmap/kube-root-ca.crt" ||
 		resource == "secret/appliance-image-pull" ||
 		resource == "secret/geo-database-connection" ||
+		resource == "secret/application-identity-sync" ||
 		(strings.HasPrefix(resource, "secret/default-token-") && len(resource) > len("secret/default-token-"))
 }
 
