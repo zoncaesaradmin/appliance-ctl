@@ -1496,6 +1496,15 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, failInstall(fmt.Errorf("install: %w", geoReplicaErr), cleanupOnFailure(geoReplica.Cleanup))
 		}
 		rollbacks = append(rollbacks, geoReplica.Cleanup)
+		if resolved.ApplicationIdentityEnabled {
+			identitySyncReplica, identitySyncErr := helm.EnsureApplicationIdentitySyncKeyReplica(ctx, o.HelmRun, opts.KubeconfigPath,
+				productconfig.ControlPlaneAppsNamespace, "application-identity-secrets", productconfig.GeoNamespace, "application-identity-sync")
+			checks = append(checks, identitySyncReplica.Checks...)
+			if identitySyncErr != nil {
+				return nil, checks, failInstall(fmt.Errorf("install: %w", identitySyncErr), cleanupOnFailure(identitySyncReplica.Cleanup))
+			}
+			rollbacks = append(rollbacks, identitySyncReplica.Cleanup)
+		}
 	}
 	if err := helm.EnsureHelmNamespaceOwnership(ctx, o.HelmRun, opts.KubeconfigPath,
 		productconfig.GeoNamespace, rolloutsets.AceAppsReleaseName, opts.ChartNamespace); err != nil {

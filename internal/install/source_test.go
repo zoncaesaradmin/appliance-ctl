@@ -23,18 +23,21 @@ func TestResolvedFilterApplicationOCIImagesExcludesInfrastructure(t *testing.T) 
 		AuthServiceImageReference:        "registry.local/auth-service@sha256:auth",
 	}
 	all := []images.Image{
-		{Name: "registry.local/postgres@sha256:db"},
-		{Name: "registry.local/blob-storage@sha256:blob"},
-		{Name: "registry.local/postgis@sha256:geo"},
-		{Name: "registry.local/channel-integration@sha256:channel"},
-		{Name: "registry.local/auth-service@sha256:auth"},
+		{Name: "internal/control-plane:2.4.0", Category: images.CategoryApplication},
+		{Name: "internal/appliance-ui:2.4.0", Category: images.CategoryApplication},
+		{Name: "registry.local/appliance-host-agent@sha256:host", Category: images.CategoryApplication},
+		{Name: "registry.local/postgres@sha256:db", Category: images.CategoryDependency},
+		{Name: "registry.local/blob-storage@sha256:blob", Category: images.CategoryDependency},
+		{Name: "registry.local/postgis@sha256:geo", Category: images.CategoryDependency},
+		{Name: "registry.local/channel-integration@sha256:channel", Category: images.CategoryDependency},
+		{Name: "registry.local/auth-service@sha256:auth", Category: images.CategoryDependency},
 	}
 	filtered := resolved.FilterApplicationOCIImages(all)
 	got := make([]string, 0, len(filtered))
 	for _, image := range filtered {
 		got = append(got, image.Name)
 	}
-	if strings.Join(got, ",") != "registry.local/postgis@sha256:geo,registry.local/channel-integration@sha256:channel,registry.local/auth-service@sha256:auth" {
+	if strings.Join(got, ",") != "internal/control-plane:2.4.0,internal/appliance-ui:2.4.0,registry.local/postgis@sha256:geo,registry.local/channel-integration@sha256:channel,registry.local/auth-service@sha256:auth" {
 		t.Fatalf("application-only image filter = %v", got)
 	}
 }

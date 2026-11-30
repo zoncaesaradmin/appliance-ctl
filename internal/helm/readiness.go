@@ -187,6 +187,28 @@ func WaitDeploymentAvailable(ctx context.Context, run cli.Runner, kubeconfig, na
 	return waitDeploymentAvailable(ctx, run, kubeconfig, namespace, deployment, checkID)
 }
 
+// RestartDeployment explicitly rolls a workload after an application-only
+// refresh. Helm may see identical tag-based control-plane values even when
+// the signed bundle was intentionally re-applied, so the refresh must not
+// depend on a chart diff to restart the deployment.
+func RestartDeployment(ctx context.Context, run cli.Runner, kubeconfig, namespace, deployment, checkID string) (evidence.Check, error) {
+	check := evidence.Check{
+		ID:              checkID,
+		Category:        "chart",
+		Timestamp:       time.Now().UTC(),
+		Idempotent:      true,
+		SecretsRedacted: true,
+	}
+	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "rollout", "restart", "deployment/"+deployment); err != nil {
+		check.Status = evidence.StatusFail
+		check.Message = err.Error()
+		return check, fmt.Errorf("helm: restart deployment %s/%s: %w", namespace, deployment, err)
+	}
+	check.Status = evidence.StatusPass
+	check.Message = fmt.Sprintf("restarted %s/%s", namespace, deployment)
+	return check, nil
+}
+
 // WaitStatefulSetAvailable polls until the named StatefulSet has at least one
 // ready replica.
 func WaitStatefulSetAvailable(ctx context.Context, run cli.Runner, kubeconfig, namespace, statefulSet, checkID string) (evidence.Check, error) {

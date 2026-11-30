@@ -731,6 +731,14 @@ func EnsureApplicationAuthSecretReplica(ctx context.Context, run cli.Runner, kub
 	return prepared, nil
 }
 
+// EnsureApplicationIdentitySyncKeyReplica mirrors only the identity internal
+// key into the Geo namespace. Geo must be able to publish zone projections, but
+// it must not receive OTP, rate-limit, or delivery key material.
+func EnsureApplicationIdentitySyncKeyReplica(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, sourceName, targetNamespace, targetName string) (PreparedRelease, error) {
+	return ensureSecretDataReplicaNamed(ctx, run, kubeconfig, sourceNamespace, sourceName, targetNamespace, targetName,
+		[]string{"internal-key"}, "application identity Geo sync key", "chart-prereq-application-identity-sync-key")
+}
+
 // EnsureKeysSecretReplica copies the control-plane keys Secret into targetNamespace
 // so co-packaged apps that mount keysSecretName (action-runtime in ace-apps)
 // can attach volumes. Material is cloned from source, never regenerated, so
@@ -929,13 +937,17 @@ func EnsureGeoDatabaseConnectionReplica(ctx context.Context, run cli.Runner, kub
 }
 
 func ensureSecretDataReplica(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, targetNamespace, secretName string, keys []string, description, checkID string) (PreparedRelease, error) {
+	return ensureSecretDataReplicaNamed(ctx, run, kubeconfig, sourceNamespace, secretName, targetNamespace, secretName, keys, description, checkID)
+}
+
+func ensureSecretDataReplicaNamed(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, sourceName, targetNamespace, targetName string, keys []string, description, checkID string) (PreparedRelease, error) {
 	prepared := PreparedRelease{}
 	if err := EnsureNamespace(ctx, run, kubeconfig, targetNamespace, nil); err != nil {
 		return prepared, err
 	}
-	sourceOut, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", sourceNamespace, "get", "secret", secretName, "-o", "json")
+	sourceOut, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", sourceNamespace, "get", "secret", sourceName, "-o", "json")
 	if err != nil {
-		return prepared, fmt.Errorf("helm: read %s %s/%s: %w", description, sourceNamespace, secretName, err)
+		return prepared, fmt.Errorf("helm: read %s %s/%s: %w", description, sourceNamespace, sourceName, err)
 	}
 	sourcePayload, err := extractJSONObject(sourceOut)
 	if err != nil {
@@ -947,10 +959,10 @@ func ensureSecretDataReplica(ctx context.Context, run cli.Runner, kubeconfig, so
 	}
 	for _, key := range keys {
 		if strings.TrimSpace(source.Data[key]) == "" {
-			return prepared, fmt.Errorf("helm: %s %s missing %s", description, secretName, key)
+			return prepared, fmt.Errorf("helm: %s %s missing %s", description, sourceName, key)
 		}
 	}
-	targetOut, targetErr := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", targetNamespace, "get", "secret", secretName, "-o", "json")
+	targetOut, targetErr := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", targetNamespace, "get", "secret", targetName, "-o", "json")
 	if targetErr == nil {
 		targetPayload, err := extractJSONObject(targetOut)
 		if err != nil {
@@ -982,11 +994,11 @@ func ensureSecretDataReplica(ctx context.Context, run cli.Runner, kubeconfig, so
 		if err != nil {
 			return prepared, fmt.Errorf("helm: marshal %s replica patch: %w", description, err)
 		}
-		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", targetNamespace, "patch", "secret", secretName, "--type", "merge", "-p", string(body)); err != nil {
+		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", targetNamespace, "patch", "secret", targetName, "--type", "merge", "-p", string(body)); err != nil {
 			return prepared, fmt.Errorf("helm: update %s replica: %w", description, err)
 		}
 		prepared.cleanups = append(prepared.cleanups, func() error {
-			return deleteSecret(ctx, run, kubeconfig, targetNamespace, secretName)
+			return deleteSecret(ctx, run, kubeconfig, targetNamespace, targetName)
 		})
 		prepared.Checks = append(prepared.Checks, evidence.Check{ID: checkID, Category: "chart", Status: evidence.StatusPass, Message: fmt.Sprintf("replaced stale %s replica in %s because %s differed", description, targetNamespace, staleKey), Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 		return prepared, nil
@@ -999,7 +1011,7 @@ func ensureSecretDataReplica(ctx context.Context, run cli.Runner, kubeconfig, so
 		return prepared, err
 	}
 	defer os.RemoveAll(tempDir)
-	args := []string{"--kubeconfig", kubeconfig, "--namespace", targetNamespace, "create", "secret", "generic", secretName}
+	args := []string{"--kubeconfig", kubeconfig, "--namespace", targetNamespace, "create", "secret", "generic", targetName}
 	for _, key := range keys {
 		raw, err := base64.StdEncoding.DecodeString(source.Data[key])
 		if err != nil {
@@ -1015,7 +1027,7 @@ func ensureSecretDataReplica(ctx context.Context, run cli.Runner, kubeconfig, so
 		return prepared, fmt.Errorf("helm: create %s replica: %w", description, err)
 	}
 	prepared.cleanups = append(prepared.cleanups, func() error {
-		return deleteSecret(ctx, run, kubeconfig, targetNamespace, secretName)
+		return deleteSecret(ctx, run, kubeconfig, targetNamespace, targetName)
 	})
 	prepared.Checks = append(prepared.Checks, evidence.Check{ID: checkID, Category: "chart", Status: evidence.StatusPass, Message: fmt.Sprintf("replicated %s into %s", description, targetNamespace), Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 	return prepared, nil

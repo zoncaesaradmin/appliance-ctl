@@ -1022,9 +1022,10 @@ func (r Resolved) FilterOCIImages(all []images.Image) []images.Image {
 	return out
 }
 
-// FilterApplicationOCIImages keeps only images owned by the application
-// rollouts. The application-only refresh must not import new infrastructure,
-// broker, K3s, registry, DNS, or inference images into the running target.
+// FilterApplicationOCIImages keeps only images owned by the application-facing
+// rollouts. This includes the control-plane and UI images as well as optional
+// application services, but never imports host-agent or infrastructure images
+// during an application-only refresh.
 func (r Resolved) FilterApplicationOCIImages(all []images.Image) []images.Image {
 	allowed := map[string]struct{}{}
 	for _, ref := range []string{
@@ -1042,6 +1043,13 @@ func (r Resolved) FilterApplicationOCIImages(all []images.Image) []images.Image 
 	out := make([]images.Image, 0, len(all))
 	for _, image := range all {
 		if _, ok := allowed[image.Name]; ok {
+			out = append(out, image)
+			continue
+		}
+		// Control-plane and UI archives are CategoryApplication entries but do
+		// not have capability-specific Resolved fields. Keep them in the
+		// application refresh while excluding the host-side agent image.
+		if image.Category == images.CategoryApplication && !isHostAgentImageReference(image.Name) {
 			out = append(out, image)
 		}
 	}

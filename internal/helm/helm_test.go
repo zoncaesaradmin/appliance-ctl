@@ -81,6 +81,8 @@ func (f *fakeCLI) Run(_ context.Context, name string, args ...string) (string, e
 			}
 		}
 		return "", nil
+	case name == "kubectl" && contains(args, "rollout") && contains(args, "restart"):
+		return "", nil
 	case name == "kubectl" && contains(args, "apply"):
 		if f.failApply {
 			return "", errors.New("simulated apply failure")
@@ -136,6 +138,20 @@ func TestInstallOrUpgrade_DisablesGeoForNonGeoProfile(t *testing.T) {
 	call := joinCall(fake.calls[len(fake.calls)-1])
 	if !strings.Contains(call, "--set geo.enabled=false") {
 		t.Fatalf("expected non-Geo profile to disable Geo in every rollout slice, got: %s", call)
+	}
+}
+
+func TestRestartDeploymentUsesRolloutRestart(t *testing.T) {
+	fake := &fakeCLI{}
+	check, err := helm.RestartDeployment(context.Background(), fake.Run, "kubeconfig", "ace-system", "controlplane", "controlplane-restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check.Status != evidence.StatusPass {
+		t.Fatalf("restart check = %s: %s", check.Status, check.Message)
+	}
+	if len(fake.calls) != 1 || joinCall(fake.calls[0]) != "kubectl --kubeconfig kubeconfig --namespace ace-system rollout restart deployment/controlplane" {
+		t.Fatalf("unexpected rollout restart call: %v", fake.calls)
 	}
 }
 
