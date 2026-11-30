@@ -297,7 +297,7 @@ func Assemble(ctx context.Context, cfg Config) (Result, error) {
 			postgresImageTarget := "oci-images/" + filepath.Base(input.Artifacts.PostgresImage.Path)
 			if _, exists := entryByTarget[postgresImageTarget]; !exists {
 				if !isCanonicalPostgresReference(input.Artifacts.PostgresImage.ImageReference) {
-					return Result{}, fmt.Errorf("releasebundle: PostgreSQL imageReference must be registry.local/postgres@sha256:<64 lowercase hex>, got %q", input.Artifacts.PostgresImage.ImageReference)
+					return Result{}, fmt.Errorf("releasebundle: PostgreSQL imageReference must be registry.local/postgis@sha256:<64 lowercase hex>, got %q", input.Artifacts.PostgresImage.ImageReference)
 				}
 				entryByTarget[postgresImageTarget] = EntryConfig{SourcePath: input.Artifacts.PostgresImage.Path, TargetPath: postgresImageTarget, Component: "oci-images", ImageReference: input.Artifacts.PostgresImage.ImageReference}
 			}
@@ -650,7 +650,7 @@ func isCanonicalMessageBrokerReference(ref string) bool {
 }
 
 func isCanonicalPostgresReference(ref string) bool {
-	const prefix = "registry.local/postgres@sha256:"
+	const prefix = "registry.local/postgis@sha256:"
 	if !strings.HasPrefix(ref, prefix) || len(ref) != len(prefix)+64 {
 		return false
 	}
@@ -967,26 +967,18 @@ func validateInstallableBundle(entries []manifestEntry, pack string) error {
 		}
 		return nil
 	case PackGeoStack:
-		var hasGeoImage, hasGeoChart, hasPostGIS bool
+		var hasGeoImage, hasGeoChart bool
 		for _, entry := range entries {
 			if entry.Component == "oci-images" && strings.Contains(strings.ToLower(entry.ImageReference), "geo-zone") {
 				hasGeoImage = true
-			}
-			if entry.Component == "oci-images" && isCanonicalPostGISReference(entry.ImageReference) {
-				hasPostGIS = true
 			}
 			base := strings.ToLower(filepath.Base(entry.Path))
 			if entry.Component == "chart" && strings.HasPrefix(base, "geo-zone-") {
 				hasGeoChart = true
 			}
 		}
-		if hasGeoImage || hasGeoChart {
-			if !hasGeoImage || !hasGeoChart {
-				return fmt.Errorf("releasebundle: geo-stack pack requires Geo-Zone image and chart")
-			}
-		}
-		if !hasPostGIS {
-			return fmt.Errorf("releasebundle: geo-stack pack requires PostGIS image")
+		if !hasGeoImage || !hasGeoChart {
+			return fmt.Errorf("releasebundle: geo-stack pack requires Geo-Zone image and chart")
 		}
 		return nil
 	}
@@ -1015,7 +1007,7 @@ func validateInstallableBundle(entries []manifestEntry, pack string) error {
 		return fmt.Errorf("releasebundle: assembled bundle must include at least one k3s-images archive")
 	}
 	if pack == PackGeoStack && counts["oci-images"] == 0 {
-		return fmt.Errorf("releasebundle: geo-stack pack must include PostGIS image")
+		return fmt.Errorf("releasebundle: geo-stack pack must include the Geo runtime image")
 	}
 	if counts["oci-images"] == 0 {
 		return fmt.Errorf("releasebundle: assembled bundle must include at least one oci-images archive")
@@ -1065,12 +1057,8 @@ func entryIsGeo(entry EntryConfig) bool {
 	target := strings.ToLower(filepath.ToSlash(entry.TargetPath))
 	ref := strings.ToLower(strings.TrimSpace(entry.ImageReference))
 	sourceBase := strings.ToLower(filepath.Base(entry.SourcePath))
-	return strings.Contains(ref, "geo-zone") || strings.Contains(ref, "postgis") || strings.Contains(target, "geo-zone") || strings.Contains(target, "postgis") || strings.Contains(sourceBase, "geo-zone") || strings.Contains(sourceBase, "postgis") ||
+	return strings.Contains(ref, "geo-zone") || strings.Contains(target, "geo-zone") || strings.Contains(sourceBase, "geo-zone") ||
 		(entry.Component == "chart" && (strings.HasPrefix(strings.ToLower(filepath.Base(entry.TargetPath)), "geo-zone-") || strings.HasPrefix(strings.ToLower(filepath.Base(entry.SourcePath)), "geo-zone-")))
-}
-
-func isCanonicalPostGISReference(ref string) bool {
-	return isCanonicalRegistryLocalReference(strings.ToLower(strings.TrimSpace(ref)), "postgis")
 }
 
 func entryIsDeviceUser(entry EntryConfig) bool {

@@ -33,6 +33,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/nvidia"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/preflight"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/recoveryset"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/rolloutsets"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/runtimeconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
@@ -263,7 +264,7 @@ func restoreBootstrapPostgres(ctx context.Context, run cli.Runner, copyFile cli.
 	if err := copyFile(ctx, dumpPath, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "exec", "-i", pod, "-c", "postgres", "--", "sh", "-ec", "cat > /tmp/recovery-set.dump"); err != nil {
 		return fmt.Errorf("install: copy recovery-set database artifact: %w", err)
 	}
-	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "exec", pod, "-c", "postgres", "--", "sh", "-ec", "pg_restore --no-owner --no-acl -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" /tmp/recovery-set.dump && rm -f /tmp/recovery-set.dump"); err != nil {
+	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "exec", pod, "-c", "postgres", "--", "sh", "-ec", recoveryset.DatabaseRestoreCommand()); err != nil {
 		return fmt.Errorf("install: restore recovery-set database artifact: %w", err)
 	}
 	return nil
@@ -610,12 +611,6 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			Message:   fmt.Sprintf("%s owned by %d:%d", databaseDir, hostdirs.ControlPlaneDatabaseDirOwnerUID, hostdirs.ControlPlaneDatabaseDirOwnerUID),
 			Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 		})
-	}
-	if resolved.GeoEnabled {
-		if err := o.EnsureOwnedDir(hostdirs.GeoPostgresDataDir, hostdirs.GeoPostgresDirOwnerUID, hostdirs.GeoPostgresDirOwnerUID, hostdirs.PrivateServiceDirMode); err != nil {
-			return nil, checks, fmt.Errorf("install: prepare geo database directory: %w", err)
-		}
-		checks = append(checks, evidence.Check{ID: "geo-database-directory-owned", Category: "host", Status: evidence.StatusPass, Message: fmt.Sprintf("%s owned by %d:%d", hostdirs.GeoPostgresDataDir, hostdirs.GeoPostgresDirOwnerUID, hostdirs.GeoPostgresDirOwnerUID), Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 	}
 	checks = append(checks, evidence.Check{
 		ID: "blob-storage-directory-owned", Category: "host", Status: evidence.StatusPass,
@@ -1488,13 +1483,19 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		rollbacks = append(rollbacks, dbReplica.Cleanup)
 	}
-	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
-		if !resolved.GeoEnabled {
-			return nil, checks, failInstall(fmt.Errorf("install: Geo snapshot configuration requires the geo-zone profile"), cleanupOnFailure())
-		}
+	if (opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "") && !resolved.GeoEnabled {
+		return nil, checks, failInstall(fmt.Errorf("install: Geo snapshot configuration requires the application-core Geo capabilities"), cleanupOnFailure())
+	}
+	if resolved.GeoEnabled {
 		if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, helm.PrivilegedNamespaceLabels()); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: prepare Geo namespace: %w", err), cleanupOnFailure())
 		}
+		geoReplica, geoReplicaErr := helm.EnsureGeoDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.GeoNamespace, "geo-database-connection")
+		checks = append(checks, geoReplica.Checks...)
+		if geoReplicaErr != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", geoReplicaErr), cleanupOnFailure(geoReplica.Cleanup))
+		}
+		rollbacks = append(rollbacks, geoReplica.Cleanup)
 	}
 	if err := helm.EnsureHelmNamespaceOwnership(ctx, o.HelmRun, opts.KubeconfigPath,
 		productconfig.GeoNamespace, rolloutsets.AceAppsReleaseName, opts.ChartNamespace); err != nil {

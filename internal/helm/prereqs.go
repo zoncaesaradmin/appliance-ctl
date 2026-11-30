@@ -920,6 +920,14 @@ func EnsureControlPlaneDatabaseConnectionReplica(ctx context.Context, run cli.Ru
 		[]string{"password", "dsn"}, "control-plane database connection", "chart-prereq-controlplane-database-connection-replica")
 }
 
+// EnsureGeoDatabaseConnectionReplica mirrors the geodata DSN from the
+// platform-postgres namespace into ace-app-geo. The Geo API does not receive
+// the control-plane database credentials.
+func EnsureGeoDatabaseConnectionReplica(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, targetNamespace, secretName string) (PreparedRelease, error) {
+	return ensureSecretDataReplica(ctx, run, kubeconfig, sourceNamespace, targetNamespace, secretName,
+		[]string{"password", "dsn"}, "geodata database connection", "chart-prereq-geodata-connection-replica")
+}
+
 func ensureSecretDataReplica(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, targetNamespace, secretName string, keys []string, description, checkID string) (PreparedRelease, error) {
 	prepared := PreparedRelease{}
 	if err := EnsureNamespace(ctx, run, kubeconfig, targetNamespace, nil); err != nil {

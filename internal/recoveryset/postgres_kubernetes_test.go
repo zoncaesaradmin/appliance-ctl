@@ -12,7 +12,7 @@ import (
 func TestKubernetesPostgresExporterStreamsCustomDump(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "database.dump")
 	var got []string
-	e := KubernetesPostgresExporter{Kubeconfig: "/kube", Namespace: "ace-infra", StatefulSet: "platform-postgres", Image: "registry.local/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Stream: func(_ context.Context, destination, name string, args ...string) error {
+	e := KubernetesPostgresExporter{Kubeconfig: "/kube", Namespace: "ace-infra", StatefulSet: "platform-postgres", Image: "registry.local/postgis@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Stream: func(_ context.Context, destination, name string, args ...string) error {
 		if name != "kubectl" || destination != path {
 			t.Fatalf("stream target %q %q", name, destination)
 		}
@@ -41,7 +41,7 @@ func TestKubernetesPostgresExporterVerifiesInDisposablePod(t *testing.T) {
 	var calls []string
 	var applied []byte
 	var copied string
-	e := KubernetesPostgresExporter{Kubeconfig: "/kube", Namespace: "ace-infra", Image: "registry.local/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Apply: func(_ context.Context, input []byte, name string, args ...string) (string, error) {
+	e := KubernetesPostgresExporter{Kubeconfig: "/kube", Namespace: "ace-infra", Image: "registry.local/postgis@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Apply: func(_ context.Context, input []byte, name string, args ...string) (string, error) {
 		applied = append([]byte(nil), input...)
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		return "", nil
@@ -89,7 +89,7 @@ func TestKubernetesPostgresVerifierRetriesTransientCopyReset(t *testing.T) {
 	e := KubernetesPostgresExporter{
 		Kubeconfig: "/kube",
 		Namespace:  "ace-infra",
-		Image:      "registry.local/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Image:      "registry.local/postgis@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		Apply: func(_ context.Context, _ []byte, _ string, _ ...string) (string, error) {
 			return "", nil
 		},

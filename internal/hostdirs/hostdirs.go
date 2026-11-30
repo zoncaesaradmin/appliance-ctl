@@ -61,12 +61,11 @@ const (
 	// BlobStorageDirOwnerUID is the fixed numeric identity for the local
 	// S3-compatible blob-storage service.
 	BlobStorageDirOwnerUID = 10009
-	// ControlPlaneDatabaseDirOwnerUID is the fixed numeric identity of the PostgreSQL
-	// image used by the appliance. PostgreSQL owns its data directory directly;
-	// unlike shared appliance storage, it must not be made writable through the
-	// appliance-wide fsGroup.
-	ControlPlaneDatabaseDirOwnerUID = 70
-	GeoPostgresDirOwnerUID          = 999
+	// ControlPlaneDatabaseDirOwnerUID is the fixed numeric identity of the
+	// PostGIS image (Debian postgres user). The server owns its data directory
+	// directly; unlike shared appliance storage, it must not be made writable
+	// through the appliance-wide fsGroup.
+	ControlPlaneDatabaseDirOwnerUID = 999
 
 	// ServiceLogDirMode keeps runtime service logs service-owner writable and
 	// host-user readable/traversable (setgid + 0755 → 2755).
@@ -122,7 +121,6 @@ const (
 	// database StatefulSet.
 	// It is prepared by zonctl before Helm creates the static hostPath PV.
 	ControlPlaneDatabaseDataDir = "/data/zon/controlplane-database"
-	GeoPostgresDataDir          = "/data/zon/geo-postgres"
 	// HostAgentLogDir is the host-visible appliance host agent log directory
 	// under the shared appliance log tree.
 	HostAgentLogDir = "/data/zon/logs/host-agent"

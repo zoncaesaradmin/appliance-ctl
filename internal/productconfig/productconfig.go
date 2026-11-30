@@ -23,7 +23,6 @@ const (
 	ProfileStorageLANDNS = "storage-landns"
 	ProfileLANLLM        = "lanllm"
 	ProfileTraining      = "training"
-	ProfileGeoZone       = "geo-zone"
 
 	// ControlPlaneAppsNamespace hosts ui-server, host-agent, and
 	// action-runtime. controlplane itself uses defaultChartNamespace
@@ -428,7 +427,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		return "", func() {}, fmt.Errorf("product config: foundation requires a bundled registry.local/blob-storage@sha256 image reference; got %q", blobStorageImageReference)
 	}
 	if postgresImageReference != "" && !validPostgresImageDigest(postgresImageReference) {
-		return "", func() {}, fmt.Errorf("product config: PostgreSQL image must be registry.local/postgres@sha256:<64>; got %q", postgresImageReference)
+		return "", func() {}, fmt.Errorf("product config: PostgreSQL image must be registry.local/postgis@sha256:<64>; got %q", postgresImageReference)
 	}
 	channelIntegrationsEnabled := HasCapabilityInCatalog(effectiveProfile, CapabilityChannelIntegrations, profileCatalog)
 	if channelIntegrationsEnabled && !validChannelIntegrationImageDigest(channelIntegrationImageReference) {
@@ -447,8 +446,11 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		return "", func() {}, fmt.Errorf("product config: application-auth capability requires a bundled registry.local/auth-service@sha256 image reference; got %q", authServiceImageReference)
 	}
 	geoEnabled := HasCapabilityInCatalog(effectiveProfile, CapabilityGeoSpatialStore, profileCatalog)
-	if geoEnabled && !validPostGISImageDigest(postGISImageReference) {
-		return "", func() {}, fmt.Errorf("product config: geo profile requires a bundled registry.local/postgis@sha256 image reference; got %q", postGISImageReference)
+	if geoEnabled && !validPostgresImageDigest(postgresImageReference) {
+		return "", func() {}, fmt.Errorf("product config: Geo capabilities require the bundled registry.local/postgis@sha256 database image; got %q", postgresImageReference)
+	}
+	if postGISImageReference != "" && postGISImageReference != postgresImageReference {
+		return "", func() {}, fmt.Errorf("product config: PostGIS image %q must be the platform database image %q", postGISImageReference, postgresImageReference)
 	}
 	authServiceOTPDeliveryMode = strings.ToLower(strings.TrimSpace(authServiceOTPDeliveryMode))
 	if authServiceOTPDeliveryMode != "" && authServiceOTPDeliveryMode != "local" && authServiceOTPDeliveryMode != "event" {
@@ -690,21 +692,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		geo = map[string]any{}
 	}
 	geo["enabled"] = geoEnabled
-	if geoEnabled {
-		geoPostgres, _ := geo["postgres"].(map[string]any)
-		if geoPostgres == nil {
-			geoPostgres = map[string]any{}
-		}
-		geoImage, _ := geoPostgres["image"].(map[string]any)
-		if geoImage == nil {
-			geoImage = map[string]any{}
-		}
-		geoImage["repository"] = "registry.local/postgis"
-		geoImage["digest"] = strings.TrimPrefix(postGISImageReference, "registry.local/postgis@")
-		geoImage["pullPolicy"] = "IfNotPresent"
-		geoPostgres["image"] = geoImage
-		geo["postgres"] = geoPostgres
-	}
+	delete(geo, "postgres")
 	values["geo"] = geo
 	blobStorage, _ := values["blobStorage"].(map[string]any)
 	if blobStorage == nil {
@@ -745,10 +733,19 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		if image == nil {
 			image = map[string]any{}
 		}
-		image["repository"] = "registry.local/postgres"
-		image["digest"] = strings.TrimPrefix(postgresImageReference, "registry.local/postgres@")
+		image["repository"] = "registry.local/postgis"
+		image["digest"] = strings.TrimPrefix(postgresImageReference, "registry.local/postgis@")
 		image["pullPolicy"] = "IfNotPresent"
 		local["image"] = image
+		geoDatabase, _ := local["geoDatabase"].(map[string]any)
+		if geoDatabase == nil {
+			geoDatabase = map[string]any{}
+		}
+		geoDatabase["enabled"] = geoEnabled
+		geoDatabase["name"] = "geodata"
+		geoDatabase["username"] = "geo"
+		geoDatabase["credentialsSecretName"] = "geo-database-connection"
+		local["geoDatabase"] = geoDatabase
 		postgres["local"] = local
 		database["postgres"] = postgres
 		values["database"] = database
@@ -1528,14 +1525,6 @@ func validBlobStorageImageDigest(image string) bool {
 }
 
 func validPostgresImageDigest(image string) bool {
-	image = strings.TrimSpace(image)
-	if !strings.HasPrefix(image, "registry.local/postgres@sha256:") || !sha256ImageDigestRE.MatchString(image) {
-		return false
-	}
-	return strings.TrimPrefix(image, "registry.local/postgres@sha256:") != placeholderImageDigestHex
-}
-
-func validPostGISImageDigest(image string) bool {
 	image = strings.TrimSpace(image)
 	if !strings.HasPrefix(image, "registry.local/postgis@sha256:") || !sha256ImageDigestRE.MatchString(image) {
 		return false

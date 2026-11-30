@@ -78,7 +78,7 @@ func runPostgresRecoveryRestore(ctx context.Context, opts cliOptions, logger *sl
 		if err := cli.ExecFileInput(ctx, dump, "kubectl", copyArgs...); err != nil {
 			return err
 		}
-		_, err := cli.Exec(ctx, "kubectl", append(base, "exec", "platform-postgres-0", "-c", "postgres", "--", "sh", "-ec", "psql -v ON_ERROR_STOP=1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;' && pg_restore --no-owner --no-acl -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" /tmp/recovery-set.dump && rm -f /tmp/recovery-set.dump")...)
+		_, err := cli.Exec(ctx, "kubectl", append(base, "exec", "platform-postgres-0", "-c", "postgres", "--", "sh", "-ec", recoveryset.DatabaseRestoreCommand())...)
 		return err
 	}
 	err = restore()

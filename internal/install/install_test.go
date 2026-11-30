@@ -120,7 +120,7 @@ func buildFixtureBundleWithOptions(t *testing.T, _ bool, includeHostPackages boo
 		{"oci-images/artifact-server.tar", "oci-images", "fake artifact server image tar", "registry.local/artifact-server@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
 		{"oci-images/dns-server.tar", "oci-images", "fake dns-server image tar", "registry.local/coredns@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
 		{"oci-images/blob-storage.tar", "oci-images", "fake blob storage image tar", "registry.local/blob-storage@sha256:abababababababababababababababababababababababababababababababab"},
-		{"oci-images/postgres.tar", "oci-images", "fake PostgreSQL image tar", "registry.local/postgres@sha256:9999999999999999999999999999999999999999999999999999999999999999"},
+		{"oci-images/postgres.tar", "oci-images", "fake PostgreSQL image tar", "registry.local/postgis@sha256:9999999999999999999999999999999999999999999999999999999999999999"},
 		{"oci-images/inference-runtime.tar", "oci-images", "fake inference-runtime image tar", "registry.local/inference-runtime@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
 		{"oci-images/inference-manager.tar", "oci-images", "fake inference-manager image tar", "registry.local/inference-manager@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
 	}
@@ -481,7 +481,7 @@ func installTestImageRefsForArchive(path string) []string {
 	case "blob-storage.tar":
 		return []string{"registry.local/blob-storage@sha256:abababababababababababababababababababababababababababababababab"}
 	case "postgres.tar":
-		return []string{"registry.local/postgres@sha256:9999999999999999999999999999999999999999999999999999999999999999"}
+		return []string{"registry.local/postgis@sha256:9999999999999999999999999999999999999999999999999999999999999999"}
 	case "control-plane.tar":
 		return []string{"internal/control-plane:2.4.0"}
 	case "appliance-ui.tar":

@@ -1229,17 +1229,29 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, failErr
 		}
 	}
-	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
-		if !resolved.GeoEnabled {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: Geo snapshot configuration requires the geo-zone profile"), rollback)
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
+	if (opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "") && !resolved.GeoEnabled {
+		rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: Geo snapshot configuration requires the application-core Geo capabilities"), rollback)
+		checks = append(checks, rollbackChecks...)
+		return nil, checks, failErr
+	}
+	if resolved.GeoEnabled {
 		if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, helm.PrivilegedNamespaceLabels()); err != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare Geo namespace: %w", err), rollback)
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
+		geoReplica, geoReplicaErr := helm.EnsureGeoDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.GeoNamespace, "geo-database-connection")
+		checks = append(checks, geoReplica.Checks...)
+		if geoReplicaErr != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", geoReplicaErr), func() []evidence.Check {
+				_ = geoReplica.Cleanup()
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+	}
+	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
 		if err := helm.EnsureHelmNamespaceOwnership(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, rolloutsets.AceAppsReleaseName, opts.ChartNamespace); err != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare Geo namespace ownership: %w", err), rollback)
 			checks = append(checks, rollbackChecks...)

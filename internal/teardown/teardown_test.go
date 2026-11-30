@@ -58,7 +58,6 @@ type installedFiles struct {
 	installedStatePath      string
 	dataDir                 string
 	controlPlaneDatabaseDir string
-	geoPostgresDatabaseDir  string
 	metadataBundlesDir      string
 	inferenceModelsDir      string
 	workspaceRootDir        string
@@ -87,7 +86,6 @@ func setupInstalledFiles(t *testing.T) installedFiles {
 		installedStatePath:      filepath.Join(stateDir, "installed-state.json"),
 		dataDir:                 filepath.Join(stateDir, "..", "k3s-data"),
 		controlPlaneDatabaseDir: filepath.Join(stateDir, "..", "data", "zon", "controlplane-database"),
-		geoPostgresDatabaseDir:  filepath.Join(stateDir, "..", "data", "zon", "geo-postgres"),
 		metadataBundlesDir:      filepath.Join(stateDir, "..", "data", "zon", "metadata-bundles"),
 		inferenceModelsDir:      filepath.Join(stateDir, "..", "data", "zon", "inference", "models"),
 		workspaceRootDir:        filepath.Join(stateDir, "..", "data", "zon", "workspaces"),
@@ -124,12 +122,6 @@ func setupInstalledFiles(t *testing.T) installedFiles {
 	if err := os.WriteFile(filepath.Join(f.controlPlaneDatabaseDir, "PG_VERSION"), []byte("17\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(f.geoPostgresDatabaseDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(f.geoPostgresDatabaseDir, "PG_VERSION"), []byte("17\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(filepath.Join(f.metadataBundlesDir, "appliance-metadata-bundle-2.4.0.0"), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -151,10 +143,9 @@ func setupInstalledFiles(t *testing.T) installedFiles {
 	return f
 }
 
-func runFactoryResetForTest(t *testing.T, f installedFiles, fake *fakeK3s, recentBackupVerified, dataLossOverride bool, geoDataLossOverride ...bool) error {
+func runFactoryResetForTest(t *testing.T, f installedFiles, fake *fakeK3s, recentBackupVerified, dataLossOverride bool) error {
 	t.Helper()
-	removeGeoData := len(geoDataLossOverride) > 0 && geoDataLossOverride[0]
-	_, err := teardown.FactoryReset(context.Background(), fake.ops(), "k3s.service", f.stateDir, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"}, f.dataDir, f.controlPlaneDatabaseDir, f.geoPostgresDatabaseDir, f.metadataBundlesDir, f.inferenceModelsDir, f.zonctlRealPath, f.zonctlLauncherPath, recentBackupVerified, dataLossOverride, removeGeoData)
+	_, err := teardown.FactoryReset(context.Background(), fake.ops(), "k3s.service", f.stateDir, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"}, f.dataDir, f.controlPlaneDatabaseDir, f.metadataBundlesDir, f.inferenceModelsDir, f.zonctlRealPath, f.zonctlLauncherPath, recentBackupVerified, dataLossOverride)
 	return err
 }
 
@@ -324,9 +315,6 @@ func TestFactoryReset_WipesDataWithVerifiedBackup(t *testing.T) {
 	if _, err := os.Stat(f.controlPlaneDatabaseDir); !os.IsNotExist(err) {
 		t.Errorf("expected the control-plane database directory to be removed, stat err=%v", err)
 	}
-	if _, err := os.Stat(f.geoPostgresDatabaseDir); err != nil {
-		t.Errorf("expected Geo-Zone database directory to remain without its explicit override, stat err=%v", err)
-	}
 	if _, err := os.Stat(f.metadataBundlesDir); !os.IsNotExist(err) {
 		t.Errorf("expected the metadata-bundles directory to be removed, stat err=%v", err)
 	}
@@ -347,21 +335,6 @@ func TestFactoryReset_WipesDataWithExplicitOverride(t *testing.T) {
 	}
 	if _, err := os.Stat(f.dataDir); !os.IsNotExist(err) {
 		t.Errorf("expected the data directory to be removed, stat err=%v", err)
-	}
-	if _, err := os.Stat(f.geoPostgresDatabaseDir); err != nil {
-		t.Errorf("expected Geo-Zone database directory to remain without its explicit override, stat err=%v", err)
-	}
-}
-
-func TestFactoryReset_WipesGeoPostgresWithExplicitGeoOverride(t *testing.T) {
-	f := setupInstalledFiles(t)
-	fake := &fakeK3s{}
-
-	if err := runFactoryResetForTest(t, f, fake, false, true, true); err != nil {
-		t.Fatalf("expected factory-reset to succeed with explicit Geo data-loss override, got: %v", err)
-	}
-	if _, err := os.Stat(f.geoPostgresDatabaseDir); !os.IsNotExist(err) {
-		t.Errorf("expected the Geo-Zone database directory to be removed, stat err=%v", err)
 	}
 }
 

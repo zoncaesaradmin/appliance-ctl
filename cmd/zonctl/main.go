@@ -78,7 +78,6 @@ type cliOptions struct {
 	confirm                  string
 	acknowledgeDataLoss      bool
 	forceDataLoss            bool
-	forceGeoDataLoss         bool
 	forceAdopt               bool
 	// Optional image-pull registry (K3s registries.yaml). Host empty = omit.
 	imagePullRegistry             string
@@ -227,7 +226,6 @@ func run(args []string) int {
 	confirm := fs.String("confirm", "", "confirmation token acknowledging this destructive operation (required for uninstall, factory-reset, and cluster-node-remove)")
 	acknowledgeDataLoss := fs.Bool("acknowledge-data-loss", false, "explicitly acknowledge permanent data loss (required for factory-reset)")
 	forceDataLoss := fs.Bool("force-data-loss", false, "override the requirement for a verified recent backup before factory-reset (still requires --acknowledge-data-loss)")
-	forceGeoDataLoss := fs.Bool("force-geo-data-loss", false, "explicitly allow factory-reset to remove Geo-Zone PostgreSQL data (still requires --acknowledge-data-loss)")
 	forceAdopt := fs.Bool("force-adopt", false, "take ownership of an existing K3s cluster even if it isn't obviously safe to adopt (unhealthy and/or carrying foreign workloads)")
 	imagePullRegistry := fs.String("image-pull-registry", "", "optional private registry host for K3s containerd pulls (writes /etc/rancher/k3s/registries.yaml); empty keeps preload-only")
 	imagePullRegistryUsernameEnv := fs.String("image-pull-registry-username-env", "", "env var name holding the image-pull registry username (required when --image-pull-registry is set; e.g. DEV_REGISTRY_USER)")
@@ -299,7 +297,6 @@ func run(args []string) int {
 		confirm:                       *confirm,
 		acknowledgeDataLoss:           *acknowledgeDataLoss,
 		forceDataLoss:                 *forceDataLoss,
-		forceGeoDataLoss:              *forceGeoDataLoss,
 		forceAdopt:                    *forceAdopt,
 		imagePullRegistry:             *imagePullRegistry,
 		imagePullRegistryUsernameEnv:  *imagePullRegistryUsernameEnv,

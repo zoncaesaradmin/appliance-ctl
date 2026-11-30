@@ -144,14 +144,11 @@ func Uninstall(ctx context.Context, ops k3s.Ops, unitName, installedStatePath, b
 }
 
 // FactoryReset does everything Uninstall does, plus wipes K3s data,
-// control-plane PostgreSQL data, stateDir, host-visible inference models, and
-// removes zonctl itself. Geo-Zone PostgreSQL data is wiped only when
-// geoDataLossOverride is true because it is an independent hostPath.
-// It refuses outright unless recentBackupVerified or
-// dataLossOverride is true: "factory-reset requires a recent verified
-// backup or a separately confirmed data-loss override," never both
-// silently assumed.
-func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir string, cniInterfaceNames []string, dataDir, controlPlaneDatabaseDir, geoPostgresDataDir, metadataBundlesDir, inferenceModelsDir, zonctlRealPath, zonctlLauncherPath string, recentBackupVerified, dataLossOverride, geoDataLossOverride bool) ([]evidence.Check, error) {
+// the platform PostgreSQL data directory (controlplane and geodata),
+// stateDir, host-visible inference models, and removes zonctl itself.
+// It refuses outright unless recentBackupVerified or dataLossOverride
+// is true.
+func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir string, cniInterfaceNames []string, dataDir, controlPlaneDatabaseDir, metadataBundlesDir, inferenceModelsDir, zonctlRealPath, zonctlLauncherPath string, recentBackupVerified, dataLossOverride bool) ([]evidence.Check, error) {
 	if !recentBackupVerified && !dataLossOverride {
 		return nil, fmt.Errorf("teardown: factory-reset requires a recent verified backup or an explicit data-loss override")
 	}
@@ -181,22 +178,6 @@ func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPa
 		checks = append(checks, evidence.Check{
 			ID: "teardown-wipe-controlplane-database", Category: "backup-restore", Status: evidence.StatusPass,
 			Message: "control-plane PostgreSQL data directory removed", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
-		})
-	}
-
-	geoPostgresDataDir = filepath.Clean(strings.TrimSpace(geoPostgresDataDir))
-	if geoDataLossOverride && geoPostgresDataDir != "" && geoPostgresDataDir != "." && geoPostgresDataDir != string(filepath.Separator) && filepath.IsAbs(geoPostgresDataDir) {
-		if err := os.RemoveAll(geoPostgresDataDir); err != nil {
-			return checks, fmt.Errorf("teardown: remove geo PostgreSQL database directory: %w", err)
-		}
-		checks = append(checks, evidence.Check{
-			ID: "teardown-wipe-geo-postgres", Category: "backup-restore", Status: evidence.StatusPass,
-			Message: "Geo-Zone PostgreSQL data directory removed", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
-		})
-	} else {
-		checks = append(checks, evidence.Check{
-			ID: "teardown-preserve-geo-postgres", Category: "backup-restore", Status: evidence.StatusPass,
-			Message: "Geo-Zone PostgreSQL data directory preserved (no explicit Geo data-loss override)", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 		})
 	}
 

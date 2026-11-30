@@ -32,10 +32,10 @@ func (e KubernetesPostgresExporter) Export(ctx context.Context, destination stri
 	if e.Stream == nil {
 		e.Stream = cli.ExecToFile
 	}
-	if e.Kubeconfig == "" || e.Namespace == "" || e.StatefulSet == "" || !strings.HasPrefix(e.Image, "registry.local/postgres@sha256:") {
+	if e.Kubeconfig == "" || e.Namespace == "" || e.StatefulSet == "" || !strings.HasPrefix(e.Image, "registry.local/postgis@sha256:") {
 		return DatabaseArtifact{}, fmt.Errorf("recovery set: Kubernetes PostgreSQL exporter is incomplete")
 	}
-	args := []string{"--kubeconfig", e.Kubeconfig, "--namespace", e.Namespace, "exec", "statefulset/" + e.StatefulSet, "-c", "postgres", "--", "sh", "-ec", "exec pg_dump --format=custom --no-owner --no-acl -U \"$POSTGRES_USER\" \"$POSTGRES_DB\""}
+	args := []string{"--kubeconfig", e.Kubeconfig, "--namespace", e.Namespace, "exec", "statefulset/" + e.StatefulSet, "-c", "postgres", "--", "sh", "-ec", databaseDumpCommand()}
 	if err := e.Stream(ctx, destination, "kubectl", args...); err != nil {
 		return DatabaseArtifact{}, fmt.Errorf("recovery set: pg_dump: %w", err)
 	}
@@ -60,7 +60,7 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 	if e.Copy == nil {
 		e.Copy = cli.ExecFileInput
 	}
-	if e.Kubeconfig == "" || e.Namespace == "" || !strings.HasPrefix(e.Image, "registry.local/postgres@sha256:") {
+	if e.Kubeconfig == "" || e.Namespace == "" || !strings.HasPrefix(e.Image, "registry.local/postgis@sha256:") {
 		return fmt.Errorf("recovery set: Kubernetes PostgreSQL verifier is incomplete")
 	}
 	if artifact.Engine != "postgres" || artifact.Format != "custom" || artifact.Path == "" || len(artifact.SHA256) < 12 {
@@ -73,12 +73,12 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 		"metadata": map[string]any{"name": name, "labels": map[string]string{"app.kubernetes.io/name": "platform-postgres-recovery-verify"}},
 		"spec": map[string]any{
 			"restartPolicy": "Never", "automountServiceAccountToken": false,
-			"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 70, "runAsGroup": 70, "fsGroup": 70, "fsGroupChangePolicy": "OnRootMismatch", "seccompProfile": map[string]string{"type": "RuntimeDefault"}},
+			"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 999, "runAsGroup": 999, "fsGroup": 999, "fsGroupChangePolicy": "OnRootMismatch", "seccompProfile": map[string]string{"type": "RuntimeDefault"}},
 			"containers": []any{map[string]any{
 				"name": "postgres", "image": e.Image, "imagePullPolicy": "IfNotPresent",
-				// The upstream entrypoint tries to chown a fresh emptyDir before
-				// dropping privileges. Restricted pods cannot do that, so initialize
-				// a subdirectory directly as UID 70 and then exec postgres.
+				// The PostGIS image's postgres user is uid 999. Restricted pods
+				// cannot chown a fresh emptyDir, so initialize PGDATA directly
+				// as that user and then exec postgres.
 				"command":         []string{"sh", "-ec"},
 				"args":            []string{"if [ ! -s \"$PGDATA/PG_VERSION\" ]; then initdb -D \"$PGDATA\" --auth=trust; fi; exec postgres -D \"$PGDATA\" -c unix_socket_directories=\"$PGHOST\""},
 				"env":             []map[string]string{{"name": "POSTGRES_HOST_AUTH_METHOD", "value": "trust"}, {"name": "PGDATA", "value": "/var/lib/postgresql/data/pgdata"}, {"name": "PGHOST", "value": "/tmp"}},
@@ -137,11 +137,64 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 		case <-timer.C:
 		}
 	}
-	restore := "for i in $(seq 1 60); do pg_isready -h \"$PGHOST\" -U postgres >/dev/null 2>&1 && break; sleep 1; done; pg_isready -h \"$PGHOST\" -U postgres >/dev/null && pg_restore --list /tmp/database.dump >/dev/null && pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/database.dump"
+	restore := "for i in $(seq 1 60); do pg_isready -h \"$PGHOST\" -U postgres >/dev/null 2>&1 && break; sleep 1; done; pg_isready -h \"$PGHOST\" -U postgres >/dev/null && " + databaseVerifyRestoreCommand()
 	if _, err := e.Run(ctx, "kubectl", append(base, "exec", name, "-c", "postgres", "--", "sh", "-ec", restore)...); err != nil {
 		return fmt.Errorf("recovery set: restore logical dump in verifier: %w", err)
 	}
 	return nil
+}
+
+func databaseDumpCommand() string {
+	return `set -eu
+pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /tmp/controlplane.dump
+files=controlplane.dump
+if psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT 1 FROM pg_database WHERE datname = 'geodata'" | grep -q 1; then
+  pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d geodata -f /tmp/geodata.dump
+  files="$files geodata.dump"
+fi
+tar -C /tmp -cf - $files`
+}
+
+// DatabaseRestoreCommand loads a platform dump. A tar containing
+// controlplane.dump and optional geodata.dump restores both databases. A
+// single custom-format dump restores only the control-plane database.
+func DatabaseRestoreCommand() string {
+	return `set -eu
+if tar -tf /tmp/recovery-set.dump >/dev/null 2>&1; then
+  mkdir -p /tmp/recovery-dbs
+  tar -xf /tmp/recovery-set.dump -C /tmp/recovery-dbs
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+  pg_restore --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" /tmp/recovery-dbs/controlplane.dump
+  if [ -s /tmp/recovery-dbs/geodata.dump ]; then
+    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'geodata' AND pid <> pg_backend_pid();"
+    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'DROP DATABASE IF EXISTS geodata'
+    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'CREATE DATABASE geodata OWNER geo'
+    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d geodata -c 'CREATE EXTENSION IF NOT EXISTS postgis'
+    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d geodata -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
+    pg_restore -l /tmp/recovery-dbs/geodata.dump | grep -v ' EXTENSION ' > /tmp/recovery-dbs/geodata.list
+    pg_restore --use-list=/tmp/recovery-dbs/geodata.list --no-owner --no-acl --role=geo -U "$POSTGRES_USER" -d geodata /tmp/recovery-dbs/geodata.dump
+  fi
+  rm -rf /tmp/recovery-set.dump /tmp/recovery-dbs
+else
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+  pg_restore --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" /tmp/recovery-set.dump
+  rm -f /tmp/recovery-set.dump
+fi`
+}
+
+func databaseVerifyRestoreCommand() string {
+	return `if tar -tf /tmp/database.dump >/dev/null 2>&1; then
+  mkdir -p /tmp/recovery-dbs
+  tar -xf /tmp/database.dump -C /tmp/recovery-dbs
+  pg_restore --list /tmp/recovery-dbs/controlplane.dump >/dev/null
+  pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/recovery-dbs/controlplane.dump
+  if [ -s /tmp/recovery-dbs/geodata.dump ]; then
+    psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'CREATE DATABASE geodata'
+    pg_restore --no-owner --no-acl -U postgres -d geodata /tmp/recovery-dbs/geodata.dump
+  fi
+else
+  pg_restore --list /tmp/database.dump >/dev/null && pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/database.dump
+fi`
 }
 
 func retryableVerifierStreamError(err error) bool {

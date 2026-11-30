@@ -112,8 +112,8 @@
         },
         "postgresImageReference": {
           "type": "string",
-          "pattern": "^registry\\.local/postgres@sha256:[a-f0-9]{64}$",
-          "description": "Signed PostgreSQL image reference used for isolated recovery-set verification."
+          "pattern": "^registry\\.local/postgis@sha256:[a-f0-9]{64}$",
+          "description": "Signed PostGIS image reference used as the platform database and for isolated recovery-set verification."
         },
         "artifactServerVersion": {
           "type": "string",

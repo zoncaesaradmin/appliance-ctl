@@ -360,10 +360,10 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 	geoEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityGeoSpatialStore, profileCatalog)
 	postGISImageReference := ""
 	if geoEnabled {
-		postGISImageReference, err = requiredPostGISImageReference(view)
-		if err != nil {
-			return Resolved{}, checks, fmt.Errorf("install: profile %q requires geo PostGIS image: %w", effectiveProfile, err)
+		if postgresImageReference == "" {
+			return Resolved{}, checks, fmt.Errorf("install: profile %q requires the PostGIS database image", effectiveProfile)
 		}
+		postGISImageReference = postgresImageReference
 	}
 	channelIntegrationsEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityChannelIntegrations, profileCatalog)
 	channelIntegrationImageReference := ""
@@ -506,7 +506,7 @@ func isBlobStorageImageReference(ref string) bool {
 }
 
 func isPostgresImageReference(ref string) bool {
-	return strings.HasPrefix(strings.TrimSpace(ref), "registry.local/postgres@sha256:")
+	return strings.HasPrefix(strings.TrimSpace(ref), "registry.local/postgis@sha256:")
 }
 
 func isPostGISImageReference(ref string) bool {
@@ -609,23 +609,6 @@ func optionalPostgresImageReference(b entrySource) string {
 		found = strings.TrimSpace(e.ImageReference)
 	}
 	return found
-}
-
-func requiredPostGISImageReference(b entrySource) (string, error) {
-	var found string
-	for _, e := range b.Entries("oci-images") {
-		if !isPostGISImageReference(e.ImageReference) {
-			continue
-		}
-		if found != "" {
-			return "", fmt.Errorf("bundle has multiple postgis image entries")
-		}
-		found = strings.TrimSpace(e.ImageReference)
-	}
-	if found == "" {
-		return "", fmt.Errorf("bundle has no registry.local/postgis@sha256 image entry")
-	}
-	return found, nil
 }
 
 func isDNSImageReference(ref string) bool {
@@ -1015,9 +998,6 @@ func (r Resolved) FilterOCIImages(all []images.Image) []images.Image {
 			continue
 		}
 		if strings.HasPrefix(image.Name, "registry.local/auth-service@") && !r.ApplicationAuthEnabled {
-			continue
-		}
-		if strings.HasPrefix(image.Name, "registry.local/postgis@") && !r.GeoEnabled {
 			continue
 		}
 		if image.Category == images.CategoryDependency {
