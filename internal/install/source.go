@@ -1022,6 +1022,32 @@ func (r Resolved) FilterOCIImages(all []images.Image) []images.Image {
 	return out
 }
 
+// FilterApplicationOCIImages keeps only images owned by the application
+// rollouts. The application-only refresh must not import new infrastructure,
+// broker, K3s, registry, DNS, or inference images into the running target.
+func (r Resolved) FilterApplicationOCIImages(all []images.Image) []images.Image {
+	allowed := map[string]struct{}{}
+	for _, ref := range []string{
+		r.PostGISImageReference,
+		r.ChannelIntegrationImageReference,
+		r.OrderingImageReference,
+		r.ApplicationIdentityImageReference,
+		r.AuthServiceImageReference,
+	} {
+		if ref = strings.TrimSpace(ref); ref != "" {
+			allowed[ref] = struct{}{}
+		}
+	}
+
+	out := make([]images.Image, 0, len(all))
+	for _, image := range all {
+		if _, ok := allowed[image.Name]; ok {
+			out = append(out, image)
+		}
+	}
+	return out
+}
+
 func (r Resolved) ArtifactServerComponentVersion(version string) string {
 	if r.ArtifactEnabled {
 		return version

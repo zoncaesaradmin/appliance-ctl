@@ -9,11 +9,35 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/images"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/install"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/metadatabundle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/verify"
 )
+
+func TestResolvedFilterApplicationOCIImagesExcludesInfrastructure(t *testing.T) {
+	resolved := install.Resolved{
+		PostGISImageReference:            "registry.local/postgis@sha256:geo",
+		ChannelIntegrationImageReference: "registry.local/channel-integration@sha256:channel",
+		AuthServiceImageReference:        "registry.local/auth-service@sha256:auth",
+	}
+	all := []images.Image{
+		{Name: "registry.local/postgres@sha256:db"},
+		{Name: "registry.local/blob-storage@sha256:blob"},
+		{Name: "registry.local/postgis@sha256:geo"},
+		{Name: "registry.local/channel-integration@sha256:channel"},
+		{Name: "registry.local/auth-service@sha256:auth"},
+	}
+	filtered := resolved.FilterApplicationOCIImages(all)
+	got := make([]string, 0, len(filtered))
+	for _, image := range filtered {
+		got = append(got, image.Name)
+	}
+	if strings.Join(got, ",") != "registry.local/postgis@sha256:geo,registry.local/channel-integration@sha256:channel,registry.local/auth-service@sha256:auth" {
+		t.Fatalf("application-only image filter = %v", got)
+	}
+}
 
 const testMetadataBundleRel = "artifacts/appliance-metadata-bundle-2.4.0.0.tar.zst"
 

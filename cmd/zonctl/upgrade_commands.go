@@ -126,6 +126,7 @@ func runUpgrade(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 		DNSZone:                       dnsZone,
 		TLSSANs:                       installTLSSANs(tlsOpts),
 		PreserveFailedState:           opts.preserveFailedState,
+		ApplicationOnly:               opts.applicationOnly,
 		ZonctlRealDestPath:            defaultZonctlRealPath,
 		ZonctlLauncherDestPath:        defaultZonctlLauncherPath,
 		ChartReleaseName:              defaultChartReleaseName,
