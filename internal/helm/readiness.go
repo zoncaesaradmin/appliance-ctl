@@ -221,13 +221,22 @@ func RestartDeployments(ctx context.Context, run cli.Runner, kubeconfig, namespa
 		Idempotent:      true,
 		SecretsRedacted: true,
 	}
-	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "rollout", "restart", "deployment", "--all"); err != nil {
+	out, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "get", "deployment", "-o", "name")
+	if err != nil {
 		check.Status = evidence.StatusFail
 		check.Message = err.Error()
-		return check, fmt.Errorf("helm: restart application deployments in %s: %w", namespace, err)
+		return check, fmt.Errorf("helm: list application deployments in %s: %w", namespace, err)
+	}
+	deployments := strings.Fields(out)
+	for _, deployment := range deployments {
+		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "rollout", "restart", deployment); err != nil {
+			check.Status = evidence.StatusFail
+			check.Message = err.Error()
+			return check, fmt.Errorf("helm: restart application deployment %s/%s: %w", namespace, deployment, err)
+		}
 	}
 	check.Status = evidence.StatusPass
-	check.Message = fmt.Sprintf("restarted all application deployments in %s", namespace)
+	check.Message = fmt.Sprintf("restarted %d application deployment(s) in %s", len(deployments), namespace)
 	return check, nil
 }
 

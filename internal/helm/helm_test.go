@@ -31,6 +31,8 @@ func (f *fakeCLI) Run(_ context.Context, name string, args ...string) (string, e
 	f.calls = append(f.calls, append([]string{name}, args...))
 
 	switch {
+	case name == "kubectl" && contains(args, "get") && contains(args, "deployment"):
+		return "deployment.apps/auth-service\ndeployment.apps/ui-server\n", nil
 	case name == "kubectl" && contains(args, "get") && contains(args, "namespace"):
 		if f.namespaceTerminating {
 			f.namespacePolls++
@@ -164,8 +166,18 @@ func TestRestartDeploymentsUsesNamespaceRolloutRestart(t *testing.T) {
 	if check.Status != evidence.StatusPass {
 		t.Fatalf("restart check = %s: %s", check.Status, check.Message)
 	}
-	if len(fake.calls) != 1 || joinCall(fake.calls[0]) != "kubectl --kubeconfig kubeconfig --namespace ace-apps rollout restart deployment --all" {
+	expectedCalls := []string{
+		"kubectl --kubeconfig kubeconfig --namespace ace-apps get deployment -o name",
+		"kubectl --kubeconfig kubeconfig --namespace ace-apps rollout restart deployment.apps/auth-service",
+		"kubectl --kubeconfig kubeconfig --namespace ace-apps rollout restart deployment.apps/ui-server",
+	}
+	if len(fake.calls) != len(expectedCalls) {
 		t.Fatalf("unexpected namespace rollout restart call: %v", fake.calls)
+	}
+	for i, expected := range expectedCalls {
+		if call := joinCall(fake.calls[i]); call != expected {
+			t.Fatalf("call %d = %q, want %q", i, call, expected)
+		}
 	}
 }
 
