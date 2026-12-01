@@ -40,10 +40,10 @@ import (
 // part of Options.
 type Options struct {
 	TargetApplianceVersion string
-	// ApplicationOnly refreshes the ace-control control plane plus the
-	// ace-app-core and ace-apps application releases without reconciling K3s,
-	// infrastructure Helm releases, or host infrastructure. It is deliberately
-	// restricted to a same-version coordinated refresh.
+	// ApplicationOnly refreshes all application-owned releases and Deployments
+	// in ace-control, ace-app-core, ace-apps, and enabled ace-app-geo without
+	// reconciling K3s, infrastructure Helm releases, or host infrastructure. It
+	// is deliberately restricted to a same-version coordinated refresh.
 	ApplicationOnly bool
 
 	InstalledStatePath            string
@@ -758,7 +758,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	} else {
 		checks = append(checks, evidence.Check{
 			ID: "upgrade-application-only", Category: "chart", Status: evidence.StatusPass,
-			Message:   "application-only refresh: ace-control, ace-app-core, and ace-apps refreshed; K3s, infrastructure charts, and host infrastructure are unchanged",
+			Message:   "application-only refresh: ace-control, ace-app-core, ace-apps, and enabled ace-app-geo application Deployments refreshed; K3s, infrastructure charts, and host infrastructure are unchanged",
 			Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 		})
 	}
@@ -1396,18 +1396,6 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
-		restartCheck, restartErr := helm.RestartDeployment(ctx, o.HelmRun, opts.KubeconfigPath, opts.ChartNamespace, "controlplane", "upgrade-application-controlplane-restart")
-		checks = append(checks, restartCheck)
-		if restartErr != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: restart ace-control controlplane: %w", restartErr), func() []evidence.Check {
-				_ = prepared.Cleanup()
-				rollbackApplicationReleases()
-				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
 		appCoreCheck, appCoreErr := applier.InstallOrUpgrade(ctx, coordinatedChart(aceAppCoreRelease))
 		checks = append(checks, appCoreCheck)
 		if appCoreErr != nil {
@@ -1433,6 +1421,35 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			})
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
+		}
+
+		applicationNamespaces := []struct {
+			namespace string
+			checkID   string
+		}{
+			{namespace: opts.ChartNamespace, checkID: "upgrade-application-controlplane-deployments-restart"},
+			{namespace: productconfig.ApplicationCoreNamespace, checkID: "upgrade-application-core-deployments-restart"},
+			{namespace: productconfig.ControlPlaneAppsNamespace, checkID: "upgrade-application-apps-deployments-restart"},
+		}
+		if resolved.GeoEnabled {
+			applicationNamespaces = append(applicationNamespaces, struct {
+				namespace string
+				checkID   string
+			}{namespace: productconfig.GeoNamespace, checkID: "upgrade-application-geo-deployments-restart"})
+		}
+		for _, applicationNamespace := range applicationNamespaces {
+			restartCheck, restartErr := helm.RestartDeployments(ctx, o.HelmRun, opts.KubeconfigPath, applicationNamespace.namespace, applicationNamespace.checkID)
+			checks = append(checks, restartCheck)
+			if restartErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: restart application deployments in %s: %w", applicationNamespace.namespace, restartErr), func() []evidence.Check {
+					_ = prepared.Cleanup()
+					rollbackApplicationReleases()
+					_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
 		}
 	} else {
 		chartCheck, chartErr := applier.InstallOrUpgrade(ctx, coordinatedChart(helm.ChartRelease{

@@ -155,6 +155,20 @@ func TestRestartDeploymentUsesRolloutRestart(t *testing.T) {
 	}
 }
 
+func TestRestartDeploymentsUsesNamespaceRolloutRestart(t *testing.T) {
+	fake := &fakeCLI{}
+	check, err := helm.RestartDeployments(context.Background(), fake.Run, "kubeconfig", "ace-apps", "apps-restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check.Status != evidence.StatusPass {
+		t.Fatalf("restart check = %s: %s", check.Status, check.Message)
+	}
+	if len(fake.calls) != 1 || joinCall(fake.calls[0]) != "kubectl --kubeconfig kubeconfig --namespace ace-apps rollout restart deployment --all" {
+		t.Fatalf("unexpected namespace rollout restart call: %v", fake.calls)
+	}
+}
+
 // Idempotency by construction: the wrapper must always use
 // `helm upgrade --install`, never a bare `helm install`, so re-running it
 // against an existing release is always safe.

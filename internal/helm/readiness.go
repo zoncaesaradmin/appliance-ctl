@@ -209,6 +209,28 @@ func RestartDeployment(ctx context.Context, run cli.Runner, kubeconfig, namespac
 	return check, nil
 }
 
+// RestartDeployments explicitly rolls every application Deployment in a
+// namespace after an application-only refresh. Application releases can add
+// optional workloads over time, so restarting the namespace as a set keeps
+// the refresh contract complete without hardcoding individual services.
+func RestartDeployments(ctx context.Context, run cli.Runner, kubeconfig, namespace, checkID string) (evidence.Check, error) {
+	check := evidence.Check{
+		ID:              checkID,
+		Category:        "chart",
+		Timestamp:       time.Now().UTC(),
+		Idempotent:      true,
+		SecretsRedacted: true,
+	}
+	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "rollout", "restart", "deployment", "--all"); err != nil {
+		check.Status = evidence.StatusFail
+		check.Message = err.Error()
+		return check, fmt.Errorf("helm: restart application deployments in %s: %w", namespace, err)
+	}
+	check.Status = evidence.StatusPass
+	check.Message = fmt.Sprintf("restarted all application deployments in %s", namespace)
+	return check, nil
+}
+
 // WaitStatefulSetAvailable polls until the named StatefulSet has at least one
 // ready replica.
 func WaitStatefulSetAvailable(ctx context.Context, run cli.Runner, kubeconfig, namespace, statefulSet, checkID string) (evidence.Check, error) {
