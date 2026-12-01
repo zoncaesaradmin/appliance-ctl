@@ -14,6 +14,7 @@ import (
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/manifest"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/support"
 )
@@ -427,6 +428,31 @@ func TestRun_PreflightProducesSchemaShapedResult(t *testing.T) {
 	})
 	if !strings.Contains(out, `"overallStatus"`) || !strings.Contains(out, `"evidenceReportId"`) {
 		t.Errorf("expected preflight result data to include overallStatus and evidenceReportId, got: %s", out)
+	}
+}
+
+func TestRecoveryBackupResultMatchesCommandSchema(t *testing.T) {
+	data, err := json.Marshal(map[string]string{
+		"recoverySetId":           "recovery-20261201T1433Z",
+		"path":                    "/var/lib/zon/recovery/clean-reinstall-0.1.0-run",
+		"databaseChecksum":        "sha256:database",
+		"configurationRevisionId": "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := finish(commandResult{
+		SchemaVersion:    1,
+		Command:          "backup",
+		ApplianceVersion: version,
+		StartedAt:        time.Now().UTC().Format(time.RFC3339),
+	}, "succeeded", 0, "verified PostgreSQL recovery set created", data)
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.Validate(manifest.KindCommandResult, raw); err != nil {
+		t.Fatalf("recovery backup result failed schema validation: %v", err)
 	}
 }
 

@@ -602,28 +602,58 @@
         "then": {
           "properties": {
             "data": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "backupId",
-                "sizeBytes"
-              ],
-              "properties": {
-                "backupId": {
-                  "type": "string",
-                  "minLength": 1
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "backupId",
+                    "sizeBytes"
+                  ],
+                  "properties": {
+                    "backupId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sizeBytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "metadataVersion": {
+                      "type": "string"
+                    },
+                    "metadataDigest": {
+                      "type": "string"
+                    }
+                  }
                 },
-                "sizeBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "metadataVersion": {
-                  "type": "string"
-                },
-                "metadataDigest": {
-                  "type": "string"
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "recoverySetId",
+                    "path",
+                    "databaseChecksum"
+                  ],
+                  "properties": {
+                    "recoverySetId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "databaseChecksum": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "configurationRevisionId": {
+                      "type": "string"
+                    }
+                  }
                 }
-              }
+              ]
             }
           }
         }
