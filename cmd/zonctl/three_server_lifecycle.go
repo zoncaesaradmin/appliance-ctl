@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/cluster"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 )
@@ -70,6 +73,44 @@ func embeddedEtcdFactoryResetScope(opts cliOptions, installed *state.InstalledSt
 
 func coordinatedLifecycleError(operation string) error {
 	return fmt.Errorf("%s: embedded-etcd appliances require the cluster-safe coordinated lifecycle implementation; the legacy local-host command is disabled", operation)
+}
+
+// validateCoordinatedRecoveryReadiness is the safety gate for operations that
+// capture or restore a recovery set on an embedded-etcd appliance. A logical
+// PostgreSQL/blob backup is only useful when the complete inventory is healthy;
+// allowing a local backup from a degraded member would make a later clean
+// reinstall look data-safe while omitting a live cluster participant.
+func validateCoordinatedRecoveryReadiness(ctx context.Context, opts cliOptions, installed *state.InstalledState) error {
+	if installed == nil || installed.Cluster == nil || installed.Cluster.DeploymentTopology != state.DeploymentTopologyEmbeddedEtcdV1 {
+		return fmt.Errorf("coordinated recovery requires an installed embedded-etcd appliance")
+	}
+	if strings.TrimSpace(opts.clusterInventoryPath) == "" {
+		return fmt.Errorf("coordinated recovery requires --cluster-inventory")
+	}
+	inventory, err := clustertopology.Load(opts.clusterInventoryPath)
+	if err != nil {
+		return fmt.Errorf("load cluster inventory: %w", err)
+	}
+	addresses, err := clustertopology.LocalAddresses()
+	if err != nil {
+		return fmt.Errorf("discover local addresses: %w", err)
+	}
+	if err := inventory.ValidateLocalAddress(opts.nodeName, addresses); err != nil {
+		return fmt.Errorf("validate local inventory address: %w", err)
+	}
+	recordedUIDs := map[string]string{}
+	for _, node := range installed.Cluster.Nodes {
+		recordedUIDs[node.Name] = node.NodeUID
+	}
+	nodes := cluster.ValidateEmbeddedEtcdNodeReadiness(ctx, cli.Exec, defaultKubeconfigPath, inventory, installed.Components.K3sVersion, recordedUIDs)
+	if !nodes.Healthy {
+		return fmt.Errorf("embedded-etcd Kubernetes readiness: %s", nodes.Message)
+	}
+	endpoints := cluster.ValidateEmbeddedEtcdAPIEndpoints(ctx, cli.Exec, defaultKubeconfigPath, inventory)
+	if !endpoints.Healthy {
+		return fmt.Errorf("embedded-etcd API readiness: %s", endpoints.Message)
+	}
+	return nil
 }
 
 // requireNoEmbeddedEtcdNodeLifecycle blocks the old expandable worker/prime

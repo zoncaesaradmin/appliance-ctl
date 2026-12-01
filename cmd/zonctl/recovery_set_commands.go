@@ -96,7 +96,11 @@ func runPostgresRecoveryRestore(ctx context.Context, opts cliOptions, logger *sl
 		return finish(result, "failed", 1, "restore: "+err.Error(), nil)
 	}
 	logger.Info("PostgreSQL recovery set restored", "recoverySetId", set.ID)
-	return finish(result, "succeeded", 0, "recovery set restored; import its configuration archive through the control-plane API", nil)
+	message := "recovery set restored"
+	if set.ConfigurationArchive != "" {
+		message += "; import its configuration archive through the control-plane API"
+	}
+	return finish(result, "succeeded", 0, message, nil)
 }
 
 func restoreTar(archive, destination string) error {
@@ -168,7 +172,10 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 	if strings.TrimSpace(installed.Components.PostgresImageReference) == "" {
 		return finish(result, "failed", 1, "backup: installed state has no pinned PostgreSQL image reference", nil)
 	}
-	if opts.preparedConfigurationArchive == "" {
+	if opts.recoveryDataOnly && opts.preparedConfigurationArchive != "" {
+		return finish(result, "failed", 1, "backup: --recovery-data-only cannot be combined with --prepared-configuration-archive", nil)
+	}
+	if !opts.recoveryDataOnly && opts.preparedConfigurationArchive == "" {
 		if _, _, _, err := configurationCommandInputs(opts); err != nil {
 			return finish(result, "failed", 1, "backup: configuration archive inputs: "+err.Error(), nil)
 		}
@@ -187,7 +194,9 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 
 	configPath := filepath.Join(root, "configuration.zonconfig")
 	var revisionID string
-	if opts.preparedConfigurationArchive != "" {
+	if opts.recoveryDataOnly {
+		configPath = ""
+	} else if opts.preparedConfigurationArchive != "" {
 		if err := copyProtectedFile(opts.preparedConfigurationArchive, configPath); err != nil {
 			return finish(result, "failed", 1, "backup: stage supplied configuration archive: "+err.Error(), nil)
 		}
@@ -209,8 +218,10 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 			return finish(result, "failed", 1, "backup: write configuration archive: "+err.Error(), nil)
 		}
 	}
-	if _, err := os.Stat(configPath); err != nil {
-		return finish(result, "failed", 1, "backup: write configuration archive: "+err.Error(), nil)
+	if configPath != "" {
+		if _, err := os.Stat(configPath); err != nil {
+			return finish(result, "failed", 1, "backup: write configuration archive: "+err.Error(), nil)
+		}
 	}
 
 	dumpPath := filepath.Join(root, "database.dump")
@@ -239,18 +250,32 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 	if err := copyProtectedFile(installedStatePath(opts.stateDir), receiptPath); err != nil {
 		return finish(result, "failed", 1, "backup: copy installation receipt: "+err.Error(), nil)
 	}
-	configSum, _ := recoveryset.ChecksumFile(configPath)
+	configSum := ""
+	if configPath != "" {
+		configSum, _ = recoveryset.ChecksumFile(configPath)
+	}
 	receiptSum, _ := recoveryset.ChecksumFile(receiptPath)
-	policy := []byte("This system backup contains a verified PostgreSQL logical dump, encrypted desired configuration, blob-storage objects, and the installation receipt. The configuration key is deliberately operator-held and is not stored beside its ciphertext. Workspace source trees, build caches, models, logs, and registry caches are excluded.\n")
+	policyText := "This development clean-reinstall recovery set contains a verified PostgreSQL logical dump, blob-storage objects, and the installation receipt. Workspace source trees, build caches, models, logs, and registry caches are excluded.\n"
+	if configPath != "" {
+		policyText = "This system backup contains a verified PostgreSQL logical dump, encrypted desired configuration, blob-storage objects, and the installation receipt. The configuration key is deliberately operator-held and is not stored beside its ciphertext. Workspace source trees, build caches, models, logs, and registry caches are excluded.\n"
+	}
+	policy := []byte(policyText)
 	policyPath := filepath.Join(root, "RECOVERY-SCOPE.txt")
 	if err := os.WriteFile(policyPath, policy, 0o600); err != nil {
 		return finish(result, "failed", 1, "backup: write recovery scope: "+err.Error(), nil)
 	}
 	policySum, _ := recoveryset.ChecksumFile(policyPath)
-	manifest := recoveryset.Manifest{Format: recoveryset.Format, ID: id, CreatedAt: time.Now().UTC(), PlatformVersion: installed.InstalledVersion,
-		Database:             recoveryset.DatabaseArtifact{Engine: database.Engine, Format: database.Format, Path: "database.dump", SHA256: database.SHA256},
-		ConfigurationArchive: "configuration.zonconfig", ConfigurationSHA256: configSum,
-		Artifacts: []recoveryset.Artifact{{Path: "blob-storage.tar", SHA256: blobSum}, {Path: "installed-state.json", SHA256: receiptSum}, {Path: "RECOVERY-SCOPE.txt", SHA256: policySum}},
+	manifest := recoveryset.Manifest{
+		Format:          recoveryset.Format,
+		ID:              id,
+		CreatedAt:       time.Now().UTC(),
+		PlatformVersion: installed.InstalledVersion,
+		Database:        recoveryset.DatabaseArtifact{Engine: database.Engine, Format: database.Format, Path: "database.dump", SHA256: database.SHA256},
+		Artifacts:       []recoveryset.Artifact{{Path: "blob-storage.tar", SHA256: blobSum}, {Path: "installed-state.json", SHA256: receiptSum}, {Path: "RECOVERY-SCOPE.txt", SHA256: policySum}},
+	}
+	if configPath != "" {
+		manifest.ConfigurationArchive = "configuration.zonconfig"
+		manifest.ConfigurationSHA256 = configSum
 	}
 	if err := recoveryset.Save(root, manifest); err != nil {
 		return finish(result, "failed", 1, "backup: "+err.Error(), nil)

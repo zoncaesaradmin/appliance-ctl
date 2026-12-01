@@ -69,7 +69,12 @@ func runBackup(ctx context.Context, opts cliOptions, logger *slog.Logger, result
 	if installed == nil {
 		return finish(result, "failed", 1, "backup: nothing is installed on this host", nil)
 	}
-	if err := requireLegacySingleHostLifecycle(opts, installed, "backup"); err != nil {
+	coordinatedRecovery := installed.Cluster != nil && installed.Cluster.DeploymentTopology == state.DeploymentTopologyEmbeddedEtcdV1 && strings.TrimSpace(opts.recoverySetPath) != ""
+	if coordinatedRecovery {
+		if err := validateCoordinatedRecoveryReadiness(ctx, opts, installed); err != nil {
+			return finish(result, "failed", 1, "backup: "+err.Error(), nil)
+		}
+	} else if err := requireLegacySingleHostLifecycle(opts, installed, "backup"); err != nil {
 		return finish(result, "failed", 1, err.Error(), nil)
 	}
 	if usesPostgresControlPlane(installed, opts.nodeName) {

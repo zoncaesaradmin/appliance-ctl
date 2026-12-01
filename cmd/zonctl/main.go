@@ -103,6 +103,7 @@ type cliOptions struct {
 	replaceConfiguration          bool
 	recoverySetPath               string
 	preparedConfigurationArchive  string
+	recoveryDataOnly              bool
 	channelIntegrationRuntimeFile string
 	cloudflareTunnelTokenFile     string
 	authServiceOTPDeliveryMode    string
@@ -251,6 +252,7 @@ func run(args []string) int {
 	replaceConfiguration := fs.Bool("replace-configuration", false, "configuration-import only: explicitly replace the active desired configuration")
 	recoverySetPath := fs.String("recovery-set", "", "empty destination directory for a PostgreSQL recovery set (required by backup on PostgreSQL installations)")
 	preparedConfigurationArchive := fs.String("prepared-configuration-archive", "", "internal: sealed configuration archive supplied by the host-agent backup operation")
+	recoveryDataOnly := fs.Bool("recovery-data-only", false, "internal: create a clean-reinstall recovery set without the separate configuration archive")
 	channelIntegrationRuntimeFile := fs.String("channel-integration-runtime-file", "", "protected JSON runtime descriptor for the channel-integrations capability")
 	cloudflareTunnelTokenFile := fs.String("cloudflare-tunnel-token-file", "", "protected Cloudflare Tunnel token file for local LAN installs; omit for cloud installs")
 	authServiceOTPDeliveryMode := fs.String("auth-service-otp-delivery-mode", "", "Auth Service OTP delivery mode: event (default) or local (development/test only)")
@@ -323,6 +325,7 @@ func run(args []string) int {
 		replaceConfiguration:          *replaceConfiguration,
 		recoverySetPath:               *recoverySetPath,
 		preparedConfigurationArchive:  *preparedConfigurationArchive,
+		recoveryDataOnly:              *recoveryDataOnly,
 		channelIntegrationRuntimeFile: *channelIntegrationRuntimeFile,
 		cloudflareTunnelTokenFile:     *cloudflareTunnelTokenFile,
 		authServiceOTPDeliveryMode:    *authServiceOTPDeliveryMode,

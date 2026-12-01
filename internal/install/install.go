@@ -150,14 +150,13 @@ type Options struct {
 	// It remains explicit for testability and so install can distinguish a new
 	// empty database from pre-existing durable state before Helm mutation.
 	ControlPlaneDatabaseDataDir string
-	// BootstrapMode chooses how a fresh target is initialized. Only fresh is
-	// executable until configuration/recovery archive import is wired; the
-	// named modes prevent an ambiguous non-empty database from being treated as
-	// a new installation.
+	// BootstrapMode chooses how a fresh target is initialized. The named modes
+	// prevent an ambiguous non-empty database from being treated as a new
+	// installation and require their verified archive/recovery inputs.
 	BootstrapMode BootstrapMode
 	// BootstrapConfigurationPayload is decrypted locally from a portable
-	// archive and mounted one time into the control plane only for
-	// restore-config. It is never written to installed state or evidence.
+	// archive and mounted one time into the control plane for restore-config or
+	// restore-recovery-set. It is never written to installed state or evidence.
 	BootstrapConfigurationPayload   []byte
 	BootstrapConfigurationArchiveID string
 	// BootstrapDatabaseRestorePath is a previously checksum-verified,
@@ -1043,7 +1042,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	}
 	defer cleanupAceSystemValues()
 	const bootstrapConfigurationSecret = "controlplane-bootstrap-configuration"
-	if bootstrapMode == BootstrapRestoreConfig {
+	if bootstrapMode == BootstrapRestoreConfig || (bootstrapMode == BootstrapRestoreRecoverySet && len(opts.BootstrapConfigurationPayload) > 0) {
 		if err := productconfig.InjectBootstrapConfigurationSecret(aceSystemValuesPath, bootstrapConfigurationSecret); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: configure bootstrap payload mount: %w", err), runRollbacks())
 		}
@@ -1348,7 +1347,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		return nil, checks, failInstall(fmt.Errorf("install: %w", tlsErr), cleanupOnFailure())
 	}
 	rollbacks = append(rollbacks, tlsPrepared.Cleanup)
-	if bootstrapMode == BootstrapRestoreConfig {
+	if bootstrapMode == BootstrapRestoreConfig || (bootstrapMode == BootstrapRestoreRecoverySet && len(opts.BootstrapConfigurationPayload) > 0) {
 		cleanupBootstrap, bootstrapCheck, bootstrapErr := createBootstrapConfigurationSecret(ctx, o.HelmRun, opts.KubeconfigPath, opts.ChartNamespace, bootstrapConfigurationSecret, opts.BootstrapConfigurationPayload)
 		checks = append(checks, bootstrapCheck)
 		if bootstrapErr != nil {
@@ -1371,11 +1370,15 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, aceSystemRelease)...)
 		return nil, checks, failInstall(fmt.Errorf("install: wait for controlplane: %w", waitErr), cleanupOnFailure())
 	}
-	if bootstrapMode == BootstrapRestoreConfig {
+	if bootstrapMode == BootstrapRestoreConfig || bootstrapMode == BootstrapRestoreRecoverySet {
 		if _, err := o.HelmRun(ctx, "kubectl", "--kubeconfig", opts.KubeconfigPath, "--namespace", opts.ChartNamespace, "delete", "secret", bootstrapConfigurationSecret, "--ignore-not-found"); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: remove consumed bootstrap configuration secret: %w", err), cleanupOnFailure())
 		}
-		checks = append(checks, evidence.Check{ID: "configuration-bootstrap-imported", Category: "manifest", Status: evidence.StatusPass, Message: "verified configuration archive was imported during control-plane bootstrap and its temporary payload secret was removed", Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true})
+		message := "verified configuration archive was imported during control-plane bootstrap and its temporary payload secret was removed"
+		if bootstrapMode == BootstrapRestoreRecoverySet {
+			message = "verified recovery-set configuration archive was imported during control-plane bootstrap and its temporary payload secret was removed"
+		}
+		checks = append(checks, evidence.Check{ID: "configuration-bootstrap-imported", Category: "manifest", Status: evidence.StatusPass, Message: message, Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true})
 	}
 	if resolved.MessageBrokerChartPath != "" {
 		ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, messageBrokerNamespace, "message-broker", "message-broker-ready")
