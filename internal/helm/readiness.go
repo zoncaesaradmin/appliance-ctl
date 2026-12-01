@@ -229,14 +229,30 @@ func RestartDeployments(ctx context.Context, run cli.Runner, kubeconfig, namespa
 	}
 	deployments := strings.Fields(out)
 	for _, deployment := range deployments {
-		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "rollout", "restart", deployment); err != nil {
+		deploymentName := deployment
+		if slash := strings.LastIndexByte(deploymentName, '/'); slash >= 0 {
+			deploymentName = deploymentName[slash+1:]
+		}
+		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "rollout", "restart", "deployment/"+deploymentName); err != nil {
 			check.Status = evidence.StatusFail
 			check.Message = err.Error()
-			return check, fmt.Errorf("helm: restart application deployment %s/%s: %w", namespace, deployment, err)
+			return check, fmt.Errorf("helm: restart application deployment %s/%s: %w", namespace, deploymentName, err)
+		}
+	}
+	for _, deployment := range deployments {
+		deploymentName := deployment
+		if slash := strings.LastIndexByte(deploymentName, '/'); slash >= 0 {
+			deploymentName = deploymentName[slash+1:]
+		}
+		ready, err := waitDeploymentAvailable(ctx, run, kubeconfig, namespace, deploymentName, checkID+"-"+evidence.SanitizeIDSegment(deploymentName)+"-ready")
+		if err != nil {
+			check.Status = evidence.StatusFail
+			check.Message = ready.Message
+			return check, fmt.Errorf("helm: wait for restarted application deployment %s/%s: %w", namespace, deploymentName, err)
 		}
 	}
 	check.Status = evidence.StatusPass
-	check.Message = fmt.Sprintf("restarted %d application deployment(s) in %s", len(deployments), namespace)
+	check.Message = fmt.Sprintf("restarted and waited for %d application deployment(s) in %s", len(deployments), namespace)
 	return check, nil
 }
 
