@@ -86,8 +86,15 @@ func (s BootstrapState) Matches(in Inventory, releaseID, bundleVersion, k3sVersi
 	if err := s.MatchesSubstrate(in, k3sVersion, nodeName, applianceName, applianceProfile, dnsZone); err != nil {
 		return err
 	}
-	if s.ReleaseID != releaseID || s.BundleVersion != bundleVersion {
-		return errors.New("cluster bootstrap state: rerun inputs differ from the staged cluster; refuse to overwrite it")
+	mismatches := make([]string, 0, 2)
+	if s.ReleaseID != releaseID {
+		mismatches = append(mismatches, "release ID")
+	}
+	if s.BundleVersion != bundleVersion {
+		mismatches = append(mismatches, "bundle version")
+	}
+	if len(mismatches) > 0 {
+		return fmt.Errorf("cluster bootstrap state: staged product differs in %s; refuse to overwrite it", strings.Join(mismatches, ", "))
 	}
 	return nil
 }
@@ -104,8 +111,27 @@ func (s BootstrapState) MatchesSubstrate(in Inventory, k3sVersion, nodeName, app
 	if err != nil {
 		return err
 	}
-	if s.InventoryFingerprint != fingerprint || s.K3sVersion != k3sVersion || s.LocalNode != nodeName || s.ApplianceName != applianceName || s.ApplianceProfile != applianceProfile || s.DNSZone != dnsZone {
-		return errors.New("cluster bootstrap state: rerun inputs differ from the staged cluster; refuse to overwrite it")
+	mismatches := make([]string, 0, 6)
+	if s.InventoryFingerprint != fingerprint {
+		mismatches = append(mismatches, "cluster inventory")
+	}
+	if s.K3sVersion != k3sVersion {
+		mismatches = append(mismatches, "K3s version")
+	}
+	if s.LocalNode != nodeName {
+		mismatches = append(mismatches, "local node")
+	}
+	if s.ApplianceName != applianceName {
+		mismatches = append(mismatches, "appliance name")
+	}
+	if s.ApplianceProfile != applianceProfile {
+		mismatches = append(mismatches, "appliance profile")
+	}
+	if s.DNSZone != dnsZone {
+		mismatches = append(mismatches, "DNS zone")
+	}
+	if len(mismatches) > 0 {
+		return fmt.Errorf("cluster bootstrap state: staged substrate differs in %s; refuse to overwrite it", strings.Join(mismatches, ", "))
 	}
 	return nil
 }

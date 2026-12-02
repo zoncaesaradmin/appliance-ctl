@@ -102,7 +102,7 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 		if loadErr != nil {
 			return nil, checks, loadErr
 		}
-		if embeddedEtcdInstallMatchesStage(installed, staged, resolved.BundleVersion) {
+		if embeddedEtcdInstallMatchesServerReadyStage(installed, staged, resolved.BundleVersion) {
 			uid, uidErr := cluster.NodeUID(ctx, o.HelmRun, opts.KubeconfigPath, inventory.BootstrapNode)
 			if uidErr != nil {
 				return nil, checks, uidErr
@@ -265,6 +265,25 @@ func embeddedEtcdInstallMatchesFinalizedStage(installed *state.InstalledState, s
 		return false
 	}
 	return embeddedEtcdInstallMatchesStage(installed, staged, bundleVersion)
+}
+
+// A server-ready receipt may be paired with an installed receipt written by a
+// previous attempt after product deployment succeeded but before the bootstrap
+// receipt was advanced to finalized. That attempt can have a different
+// release ID from the current staged receipt, so compare the durable substrate
+// identity and bundle version without treating the release ID as a boundary.
+func embeddedEtcdInstallMatchesServerReadyStage(installed *state.InstalledState, staged *clustertopology.BootstrapState, bundleVersion string) bool {
+	if installed == nil || staged == nil || installed.Cluster == nil {
+		return false
+	}
+	if installed.Cluster.DeploymentTopology != state.DeploymentTopologyEmbeddedEtcdV1 {
+		return false
+	}
+	return installed.ApplianceInstanceID == staged.ClusterID &&
+		installed.InstalledVersion == bundleVersion &&
+		installed.ApplianceName == staged.ApplianceName &&
+		installed.ApplianceProfile == staged.ApplianceProfile &&
+		installed.DNSZone == staged.DNSZone
 }
 
 func embeddedEtcdInstallMatchesStage(installed *state.InstalledState, staged *clustertopology.BootstrapState, bundleVersion string) bool {

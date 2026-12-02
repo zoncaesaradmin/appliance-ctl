@@ -48,6 +48,11 @@ func resolveBootstrapRecoveryInputs(opts cliOptions, resolved install.Resolved) 
 	if err != nil || recoveredState == nil || recoveredState.Components.DatabaseEngine != "postgres" || recoveredState.Components.PostgresImageReference != resolved.PostgresImageReference {
 		return bootstrapRecoveryInputs{}, fmt.Errorf("recovery-set database image is incompatible with the signed bundle")
 	}
+	if recoveredState.ApplianceName != opts.applianceName ||
+		recoveredState.ApplianceProfile != resolved.EffectiveProfile ||
+		recoveredState.DNSZone != opts.dnsZone {
+		return bootstrapRecoveryInputs{}, fmt.Errorf("recovery-set appliance identity does not match the requested appliance")
+	}
 	var configPayload []byte
 	archiveID := ""
 	if set.ConfigurationArchive != "" {

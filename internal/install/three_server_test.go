@@ -588,6 +588,28 @@ func TestInstalledReceiptMatchesServerReadyStage(t *testing.T) {
 	}
 }
 
+func TestServerReadyReconciliationAllowsInstalledSuccessorRelease(t *testing.T) {
+	orch, source, opts, _ := threeServerFixture(t, "server-a")
+	if _, _, err := orch.StageEmbeddedEtcd(context.Background(), source, opts); err != nil {
+		t.Fatalf("stage bootstrap: %v", err)
+	}
+	saveEmbeddedEtcdInstalledReceipt(t, opts, source.resolved.BundleVersion, "release-after-install")
+	loaded, err := state.Load(opts.InstalledStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := clustertopology.LoadBootstrapState(filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if embeddedEtcdInstallMatchesStage(loaded, staged, source.resolved.BundleVersion) {
+		t.Fatal("server-ready reconciliation still requires the old release ID")
+	}
+	if !embeddedEtcdInstallMatchesServerReadyStage(loaded, staged, source.resolved.BundleVersion) {
+		t.Fatal("server-ready reconciliation rejected an installed successor release")
+	}
+}
+
 func TestStageAndFinalizeResumeFinalizedSameVersionWithNewReleaseID(t *testing.T) {
 	orch, source, opts, _ := threeServerFixture(t, "server-a")
 	if _, _, err := orch.StageEmbeddedEtcd(context.Background(), source, opts); err != nil {
