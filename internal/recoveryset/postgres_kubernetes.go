@@ -176,7 +176,10 @@ if tar -tf /tmp/recovery-set.dump >/dev/null 2>&1; then
     psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'CREATE DATABASE geodata OWNER geo'
     psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d geodata -c 'CREATE EXTENSION IF NOT EXISTS postgis'
     psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d geodata -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
-    pg_restore -l /tmp/recovery-dbs/geodata.dump | grep -v ' EXTENSION ' > /tmp/recovery-dbs/geodata.list
+      # The freshly created PostGIS extension already owns and seeds
+      # spatial_ref_sys.  Do not ask the non-superuser geo role to restore
+      # that extension-owned table's data.
+      pg_restore -l /tmp/recovery-dbs/geodata.dump | grep -v ' EXTENSION ' | grep -v ' TABLE DATA public spatial_ref_sys ' > /tmp/recovery-dbs/geodata.list
     pg_restore --use-list=/tmp/recovery-dbs/geodata.list --no-owner --no-acl --role=geo -U "$POSTGRES_USER" -d geodata /tmp/recovery-dbs/geodata.dump
   fi
   rm -rf /tmp/recovery-set.dump /tmp/recovery-dbs

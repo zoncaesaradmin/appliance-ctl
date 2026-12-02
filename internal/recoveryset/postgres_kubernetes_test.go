@@ -137,6 +137,7 @@ func TestDatabaseRestoreRecreatesControlPlaneDatabase(t *testing.T) {
 		`-d postgres -c "SELECT pg_terminate_backend(pid)`,
 		`DROP DATABASE IF EXISTS \"$POSTGRES_DB\"`,
 		`CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\"`,
+		`grep -v ' TABLE DATA public spatial_ref_sys '`,
 	} {
 		if !strings.Contains(command, want) {
 			t.Fatalf("database restore command missing %q:\n%s", want, command)
