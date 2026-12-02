@@ -84,6 +84,29 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 	if !nodes.Healthy || !apis.Healthy {
 		return nil, checks, fmt.Errorf("cluster finalize: substrate not ready: Kubernetes=%s; direct APIs=%s", nodes.Message, apis.Message)
 	}
+	// Install writes installed-state before this bootstrap receipt is advanced
+	// to finalized. If that final receipt write was the only step that failed,
+	// the appliance is already installed and finalization must reconcile the
+	// durable installed receipt instead of trying to deploy the product again.
+	if staged.Phase == clustertopology.PhaseServerReady {
+		installed, loadErr := state.Load(opts.InstalledStatePath)
+		if loadErr != nil {
+			return nil, checks, loadErr
+		}
+		if embeddedEtcdInstallMatchesStage(installed, staged, resolved.BundleVersion) {
+			uid, uidErr := cluster.NodeUID(ctx, o.HelmRun, opts.KubeconfigPath, inventory.BootstrapNode)
+			if uidErr != nil {
+				return nil, checks, uidErr
+			}
+			staged.Phase = clustertopology.PhaseFinalized
+			staged.NodeUID = uid
+			staged.UpdatedAt = time.Now().UTC()
+			if saveErr := clustertopology.SaveBootstrapState(stagePath, *staged); saveErr != nil {
+				return nil, checks, fmt.Errorf("cluster finalize: reconcile completion: %w", saveErr)
+			}
+			return installed, checks, nil
+		}
+	}
 	if staged.Phase == clustertopology.PhaseFinalized {
 		installed, err := state.Load(opts.InstalledStatePath)
 		if err != nil {
@@ -226,7 +249,14 @@ func resumeFinalizedEmbeddedEtcdStage(installed *state.InstalledState, staged *c
 // staged receipt, not to the bundle being rerun: a rebuilt bundle of the same
 // version carries a new release ID and must not be treated as a new install.
 func embeddedEtcdInstallMatchesFinalizedStage(installed *state.InstalledState, staged *clustertopology.BootstrapState, bundleVersion string) bool {
-	if installed == nil || staged == nil || staged.Phase != clustertopology.PhaseFinalized || installed.Cluster == nil {
+	if installed == nil || staged == nil || staged.Phase != clustertopology.PhaseFinalized {
+		return false
+	}
+	return embeddedEtcdInstallMatchesStage(installed, staged, bundleVersion)
+}
+
+func embeddedEtcdInstallMatchesStage(installed *state.InstalledState, staged *clustertopology.BootstrapState, bundleVersion string) bool {
+	if installed == nil || staged == nil || installed.Cluster == nil {
 		return false
 	}
 	if installed.Cluster.DeploymentTopology != state.DeploymentTopologyEmbeddedEtcdV1 {

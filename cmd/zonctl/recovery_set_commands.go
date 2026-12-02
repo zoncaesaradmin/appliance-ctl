@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
@@ -104,17 +105,24 @@ func runPostgresRecoveryRestore(ctx context.Context, opts cliOptions, logger *sl
 }
 
 func restoreTar(archive, destination string) error {
-	// Recovery replaces the declared object domain. Leaving files that were not
-	// in the recovery set would create a mixed-time restore, so clear only the
-	// fixed appliance blob root after the caller has obtained explicit data-loss
-	// acknowledgement.
 	if destination != hostdirs.BlobStorageDir {
 		return fmt.Errorf("refusing to restore outside appliance blob-storage root")
 	}
-	if err := os.RemoveAll(destination); err != nil {
+	parent := filepath.Dir(destination)
+	ownerUID, ownerGID, preserveOwner := 0, 0, false
+	if info, statErr := os.Stat(destination); statErr == nil {
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+			ownerUID, ownerGID, preserveOwner = int(stat.Uid), int(stat.Gid), true
+		}
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+	staged, err := os.MkdirTemp(parent, ".blob-storage-recovery-")
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(destination, 0o770); err != nil {
+	defer os.RemoveAll(staged)
+	if err := os.Chmod(staged, 0o770); err != nil {
 		return err
 	}
 	in, err := os.Open(archive)
@@ -126,7 +134,7 @@ func restoreTar(archive, destination string) error {
 	for {
 		h, err := r.Next()
 		if err == io.EOF {
-			return nil
+			break
 		}
 		if err != nil {
 			return err
@@ -134,7 +142,7 @@ func restoreTar(archive, destination string) error {
 		if filepath.IsAbs(h.Name) || strings.HasPrefix(filepath.Clean(h.Name), "..") {
 			return fmt.Errorf("unsafe blob archive path %q", h.Name)
 		}
-		path := filepath.Join(destination, h.Name)
+		path := filepath.Join(staged, h.Name)
 		if h.FileInfo().IsDir() {
 			if err := os.MkdirAll(path, 0o770); err != nil {
 				return err
@@ -160,6 +168,49 @@ func restoreTar(archive, destination string) error {
 			return closeErr
 		}
 	}
+	if preserveOwner {
+		if err := chownRecoveryTree(staged, ownerUID, ownerGID); err != nil {
+			return fmt.Errorf("restore blob storage ownership: %w", err)
+		}
+	}
+	previous, err := os.MkdirTemp(parent, ".blob-storage-recovery-previous-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(previous)
+	if err := os.Remove(previous); err != nil {
+		return err
+	}
+	hadDestination := false
+	if _, err := os.Lstat(destination); err == nil {
+		hadDestination = true
+		if err := os.Rename(destination, previous); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(staged, destination); err != nil {
+		if hadDestination {
+			_ = os.Rename(previous, destination)
+		}
+		return err
+	}
+	if hadDestination {
+		if err := os.RemoveAll(previous); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func chownRecoveryTree(root string, uid, gid int) error {
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Chown(path, uid, gid)
+	})
 }
 
 // runPostgresRecoveryBackup creates a portable, declared recovery set. It

@@ -527,6 +527,43 @@ func TestStageRefusesInstalledReceiptBeforeFinalization(t *testing.T) {
 	}
 }
 
+func TestInstalledReceiptMatchesServerReadyStage(t *testing.T) {
+	orch, source, opts, _ := threeServerFixture(t, "server-a")
+	if _, _, err := orch.StageEmbeddedEtcd(context.Background(), source, opts); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := clustertopology.LoadBootstrapState(filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json"))
+	if err != nil || staged == nil {
+		t.Fatalf("load staged state: %v", err)
+	}
+	saveEmbeddedEtcdInstalledReceipt(t, opts, source.resolved.BundleVersion, source.resolved.ReleaseID)
+	loaded, err := state.Load(opts.InstalledStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !embeddedEtcdInstallMatchesStage(loaded, staged, source.resolved.BundleVersion) {
+		t.Fatal("matching installed receipt was not accepted for server-ready reconciliation")
+	}
+	healthyRunner := healthyEmbeddedEtcdRunner(opts.KubeconfigPath)
+	orch.HelmRun = func(ctx context.Context, name string, args ...string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), "get node server-a -o jsonpath={.metadata.uid}") {
+			return "uid-server-a", nil
+		}
+		return healthyRunner(ctx, name, args...)
+	}
+	installed, _, err := orch.FinalizeEmbeddedEtcd(context.Background(), source, opts.Options)
+	if err != nil {
+		t.Fatalf("server-ready reconciliation failed: %v", err)
+	}
+	if installed == nil || installed.InstalledReleaseID != source.resolved.ReleaseID {
+		t.Fatalf("reconciliation returned the wrong installed receipt: %+v", installed)
+	}
+	reloaded, err := clustertopology.LoadBootstrapState(filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json"))
+	if err != nil || reloaded.Phase != clustertopology.PhaseFinalized {
+		t.Fatalf("reconciliation did not finalize bootstrap receipt: %+v %v", reloaded, err)
+	}
+}
+
 func TestStageAndFinalizeResumeFinalizedSameVersionWithNewReleaseID(t *testing.T) {
 	orch, source, opts, _ := threeServerFixture(t, "server-a")
 	if _, _, err := orch.StageEmbeddedEtcd(context.Background(), source, opts); err != nil {

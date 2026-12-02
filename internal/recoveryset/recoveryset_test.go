@@ -42,3 +42,23 @@ func TestManifestRejectsEscapingPath(t *testing.T) {
 		t.Fatal("escaping path accepted")
 	}
 }
+
+func TestVerifyFilesRejectsSymlinkedArtifact(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "outside")
+	if err := os.WriteFile(target, []byte("valid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(root, "database.dump")
+	if err := os.Symlink(target, artifact); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	sum, err := ChecksumFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Manifest{Format: Format, ID: "recovery-test", CreatedAt: time.Now().UTC(), PlatformVersion: "0.1.0", Database: DatabaseArtifact{Engine: "postgres", Format: "custom", Path: "database.dump", SHA256: sum}}
+	if err := VerifyFiles(root, m); err == nil {
+		t.Fatal("symlinked artifact accepted")
+	}
+}

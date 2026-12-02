@@ -157,8 +157,8 @@ func VerifyFiles(root string, m Manifest) error {
 			return fmt.Errorf("recovery set: unsafe artifact path %q", entry.Path)
 		}
 		path := filepath.Join(root, entry.Path)
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return fmt.Errorf("recovery set: artifact %q is missing or not a regular file", entry.Path)
 		}
 		if entry.SHA256 != "" {

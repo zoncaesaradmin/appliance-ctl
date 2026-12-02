@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
@@ -276,6 +277,14 @@ func restoreBootstrapBlobStorage(archivePath, destination string) error {
 	}
 	defer in.Close()
 	parent := filepath.Dir(destination)
+	ownerUID, ownerGID, preserveOwner := 0, 0, false
+	if info, statErr := os.Stat(destination); statErr == nil {
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+			ownerUID, ownerGID, preserveOwner = int(stat.Uid), int(stat.Gid), true
+		}
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
 	staged, err := os.MkdirTemp(parent, ".blob-storage-restore-")
 	if err != nil {
 		return err
@@ -321,6 +330,11 @@ func restoreBootstrapBlobStorage(archivePath, destination string) error {
 			return err
 		}
 	}
+	if preserveOwner {
+		if err := chownTree(staged, ownerUID, ownerGID); err != nil {
+			return fmt.Errorf("restore blob storage ownership: %w", err)
+		}
+	}
 
 	// Recovery replaces this declared object domain. Stage the complete
 	// archive first so an interrupted or invalid restore leaves the existing
@@ -354,6 +368,18 @@ func restoreBootstrapBlobStorage(archivePath, destination string) error {
 		}
 	}
 	return nil
+}
+
+func chownTree(root string, uid, gid int) error {
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := os.Chown(path, uid, gid); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // Orchestrator holds the injectable adapters Install drives. Tests
