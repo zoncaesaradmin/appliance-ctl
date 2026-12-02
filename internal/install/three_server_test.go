@@ -516,6 +516,30 @@ func TestFinalizeThreeServerRefusesIncompleteSubstrateBeforeInstallation(t *test
 	}
 }
 
+func TestFinalizeServerReadyAcceptsSameVersionSuccessorRelease(t *testing.T) {
+	orch, source, opts, _ := threeServerFixture(t, "server-a")
+	if _, _, err := orch.StageEmbeddedEtcd(context.Background(), source, opts); err != nil {
+		t.Fatalf("stage bootstrap: %v", err)
+	}
+	successor := source
+	successor.resolved.ReleaseID = "release-2"
+
+	// The fixture intentionally has an incomplete substrate. Reaching this
+	// gate proves finalization accepted the rebuilt same-version bundle instead
+	// of rejecting its new release ID as a staged-cluster input mismatch.
+	installed, _, err := orch.FinalizeEmbeddedEtcd(context.Background(), successor, opts.Options)
+	if err == nil || !strings.Contains(err.Error(), "substrate not ready") {
+		t.Fatalf("same-version successor was not accepted through the substrate gate: installed=%+v err=%v", installed, err)
+	}
+	if installed != nil {
+		t.Fatalf("failed finalization wrote an installed receipt: %+v", installed)
+	}
+	staged, err := clustertopology.LoadBootstrapState(filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json"))
+	if err != nil || staged == nil || staged.ReleaseID != source.resolved.ReleaseID || staged.Phase != clustertopology.PhaseServerReady {
+		t.Fatalf("failed successor finalization rewrote staged receipt: staged=%+v err=%v", staged, err)
+	}
+}
+
 func TestStageRefusesInstalledReceiptBeforeFinalization(t *testing.T) {
 	orch, source, opts, _ := threeServerFixture(t, "server-a")
 	if _, _, err := orch.StageEmbeddedEtcd(context.Background(), source, opts); err != nil {

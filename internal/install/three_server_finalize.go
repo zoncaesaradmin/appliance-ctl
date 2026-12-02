@@ -66,8 +66,17 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 		if err := staged.MatchesSubstrate(inventory, resolved.Compatibility.K3sVersion, opts.NodeName, identity.Name, resolved.EffectiveProfile, identity.Zone); err != nil {
 			return nil, checks, err
 		}
-	} else if err := staged.Matches(inventory, resolved.ReleaseID, resolved.BundleVersion, resolved.Compatibility.K3sVersion, opts.NodeName, identity.Name, resolved.EffectiveProfile, identity.Zone); err != nil {
-		return nil, checks, err
+	} else {
+		// A server-ready stage has not deployed product charts yet. A retry may
+		// therefore use a rebuilt bundle of the same version, whose release ID
+		// is intentionally new. Keep the immutable substrate fence, but let the
+		// stage adopt that same-version candidate before finalization.
+		if err := staged.MatchesSubstrate(inventory, resolved.Compatibility.K3sVersion, opts.NodeName, identity.Name, resolved.EffectiveProfile, identity.Zone); err != nil {
+			return nil, checks, err
+		}
+		if staged.BundleVersion != resolved.BundleVersion {
+			return nil, checks, fmt.Errorf("cluster finalize: staged bundle version %s differs from requested bundle version %s", staged.BundleVersion, resolved.BundleVersion)
+		}
 	}
 	if strings.TrimSpace(staged.EnrollmentSignerFingerprint) == "" {
 		return nil, checks, errors.New("cluster finalize: staged enrollment signer is missing")
@@ -151,6 +160,9 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 	if err != nil {
 		return nil, checks, err
 	}
+	// Persist a successor release ID only after product installation succeeds;
+	// a failed retry must remain resumable without rewriting the staged receipt.
+	staged.ReleaseID = resolved.ReleaseID
 	staged.Phase = clustertopology.PhaseFinalized
 	staged.NodeUID = bootstrapUID
 	staged.UpdatedAt = time.Now().UTC()
