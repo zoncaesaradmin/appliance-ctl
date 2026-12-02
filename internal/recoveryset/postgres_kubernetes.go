@@ -166,9 +166,9 @@ if tar -tf /tmp/recovery-set.dump >/dev/null 2>&1; then
   # Recreate the database instead of clearing only public.  PostGIS owns
   # schemas such as topology outside public; leaving those behind makes a
   # valid dump fail when pg_restore recreates them.
-  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v targetdb="$POSTGRES_DB" -c 'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'"'"'targetdb'"'"' AND pid <> pg_backend_pid();'
-  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v targetdb="$POSTGRES_DB" -c 'DROP DATABASE IF EXISTS :"targetdb";'
-  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v targetdb="$POSTGRES_DB" -v targetowner="$POSTGRES_USER" -c 'CREATE DATABASE :"targetdb" OWNER :"targetowner";'
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$POSTGRES_DB' AND pid <> pg_backend_pid();"
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE IF EXISTS \"$POSTGRES_DB\";"
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\";"
   pg_restore --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" /tmp/recovery-dbs/controlplane.dump
   if [ -s /tmp/recovery-dbs/geodata.dump ]; then
     psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'geodata' AND pid <> pg_backend_pid();"
@@ -181,9 +181,9 @@ if tar -tf /tmp/recovery-set.dump >/dev/null 2>&1; then
   fi
   rm -rf /tmp/recovery-set.dump /tmp/recovery-dbs
 else
-  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v targetdb="$POSTGRES_DB" -c 'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'"'"'targetdb'"'"' AND pid <> pg_backend_pid();'
-  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v targetdb="$POSTGRES_DB" -c 'DROP DATABASE IF EXISTS :"targetdb";'
-  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v targetdb="$POSTGRES_DB" -v targetowner="$POSTGRES_USER" -c 'CREATE DATABASE :"targetdb" OWNER :"targetowner";'
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$POSTGRES_DB' AND pid <> pg_backend_pid();"
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE IF EXISTS \"$POSTGRES_DB\";"
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\";"
   pg_restore --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" /tmp/recovery-set.dump
   rm -f /tmp/recovery-set.dump
 fi`
