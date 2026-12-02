@@ -130,3 +130,19 @@ func TestRetryableVerifierStreamError(t *testing.T) {
 		t.Fatal("missing container should not be classified as a transient stream error")
 	}
 }
+
+func TestDatabaseRestoreRecreatesControlPlaneDatabase(t *testing.T) {
+	command := DatabaseRestoreCommand()
+	for _, want := range []string{
+		`-d postgres -v targetdb="$POSTGRES_DB"`,
+		`DROP DATABASE IF EXISTS :"targetdb"`,
+		`CREATE DATABASE :"targetdb" OWNER :"targetowner"`,
+	} {
+		if !strings.Contains(command, want) {
+			t.Fatalf("database restore command missing %q:\n%s", want, command)
+		}
+	}
+	if strings.Contains(command, "DROP SCHEMA public CASCADE") {
+		t.Fatalf("database restore must not leave non-public PostGIS schemas behind:\n%s", command)
+	}
+}
