@@ -770,7 +770,11 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		if err != nil {
 			return nil, checks, fmt.Errorf("install: inspect control-plane database directory: %w", err)
 		}
-		if nonEmpty {
+		// Recovery mode deliberately restores into the existing database
+		// domain after PostgreSQL is brought up. The fresh-install guard must
+		// not reject the very data that the verified recovery set is meant to
+		// preserve.
+		if nonEmpty && bootstrapMode != BootstrapRestoreRecoverySet {
 			if embeddedFinalize {
 				return nil, checks, fmt.Errorf("install: control-plane database directory %s already contains data from before this embedded-etcd stage; preserve it through --bootstrap-mode restore-recovery-set, or remove that directory explicitly before a fresh finalize. factory-reset is unavailable while the staging receipt exists", databaseDir)
 			}
