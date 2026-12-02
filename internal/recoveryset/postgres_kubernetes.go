@@ -160,6 +160,14 @@ tar -C /tmp -cf - $files`
 // single custom-format dump restores only the control-plane database.
 func DatabaseRestoreCommand() string {
 	return `set -eu
+# The Kubernetes connection Secret is authoritative for the restored
+# workload. A logical dump does not contain cluster-level role passwords, so
+# an existing PostgreSQL data directory can otherwise leave the role password
+# out of sync with the Secret rendered by Helm.
+psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres \
+  -v target_user="$POSTGRES_USER" -v target_password="$POSTGRES_PASSWORD" <<'SQL'
+SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'target_user', :'target_password') \gexec
+SQL
 if tar -tf /tmp/recovery-set.dump >/dev/null 2>&1; then
   mkdir -p /tmp/recovery-dbs
   tar -xf /tmp/recovery-set.dump -C /tmp/recovery-dbs

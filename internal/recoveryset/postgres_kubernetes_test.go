@@ -134,6 +134,7 @@ func TestRetryableVerifierStreamError(t *testing.T) {
 func TestDatabaseRestoreRecreatesControlPlaneDatabase(t *testing.T) {
 	command := DatabaseRestoreCommand()
 	for _, want := range []string{
+		`ALTER ROLE %I WITH LOGIN PASSWORD %L`,
 		`-d postgres -c "SELECT pg_terminate_backend(pid)`,
 		`DROP DATABASE IF EXISTS \"$POSTGRES_DB\"`,
 		`CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\"`,
