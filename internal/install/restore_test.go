@@ -29,12 +29,22 @@ func TestRestoreBootstrapBlobStorageRestoresRelativeEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(t.TempDir(), "blob-storage")
+	stale := filepath.Join(destination, ".minio.sys", "buckets", ".bloomcycle.bin", "xl.meta")
+	if err := os.MkdirAll(filepath.Dir(stale), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := restoreBootstrapBlobStorage(archive, destination); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(destination, "objects", "item"))
 	if err != nil || string(data) != "data" {
 		t.Fatalf("data = %q, %v", data, err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale blob entry still exists: %v", err)
 	}
 }
 

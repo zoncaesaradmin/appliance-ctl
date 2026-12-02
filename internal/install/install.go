@@ -275,14 +275,20 @@ func restoreBootstrapBlobStorage(archivePath, destination string) error {
 		return err
 	}
 	defer in.Close()
-	if err := os.MkdirAll(destination, 0o750); err != nil {
+	parent := filepath.Dir(destination)
+	staged, err := os.MkdirTemp(parent, ".blob-storage-restore-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staged)
+	if err := os.Chmod(staged, 0o770); err != nil {
 		return err
 	}
 	r := tar.NewReader(in)
 	for {
 		h, err := r.Next()
 		if err == io.EOF {
-			return nil
+			break
 		}
 		if err != nil {
 			return err
@@ -290,7 +296,7 @@ func restoreBootstrapBlobStorage(archivePath, destination string) error {
 		if filepath.IsAbs(h.Name) || strings.Contains(filepath.Clean(h.Name), "..") {
 			return fmt.Errorf("unsafe blob backup path %q", h.Name)
 		}
-		path := filepath.Join(destination, filepath.FromSlash(h.Name))
+		path := filepath.Join(staged, filepath.FromSlash(h.Name))
 		if h.FileInfo().IsDir() {
 			if err := os.MkdirAll(path, h.FileInfo().Mode()); err != nil {
 				return err
@@ -303,7 +309,7 @@ func restoreBootstrapBlobStorage(archivePath, destination string) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			return err
 		}
-		out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, h.FileInfo().Mode())
+		out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, h.FileInfo().Mode())
 		if err != nil {
 			return err
 		}
@@ -315,6 +321,39 @@ func restoreBootstrapBlobStorage(archivePath, destination string) error {
 			return err
 		}
 	}
+
+	// Recovery replaces this declared object domain. Stage the complete
+	// archive first so an interrupted or invalid restore leaves the existing
+	// blob store intact, then replace only the fixed appliance directory.
+	previous, err := os.MkdirTemp(parent, ".blob-storage-previous-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(previous)
+	if err := os.Remove(previous); err != nil {
+		return err
+	}
+	hadDestination := false
+	if _, err := os.Lstat(destination); err == nil {
+		hadDestination = true
+		if err := os.Rename(destination, previous); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(staged, destination); err != nil {
+		if hadDestination {
+			_ = os.Rename(previous, destination)
+		}
+		return err
+	}
+	if hadDestination {
+		if err := os.RemoveAll(previous); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Orchestrator holds the injectable adapters Install drives. Tests
