@@ -1384,6 +1384,19 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			checks = append(checks, evidence.Check{ID: "recovery-set-database-restored", Category: "backup-restore", Status: evidence.StatusPass, Message: "verified PostgreSQL logical artifact restored before control-plane deployment", Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true})
 		}
 	}
+	if resolved.MessageBrokerChartPath != "" {
+		ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, messageBrokerNamespace, "message-broker", "message-broker-ready")
+		checks = append(checks, ready)
+		if waitErr != nil {
+			brokerDiag := helm.ChartRelease{
+				Name:      messageBrokerReleaseName,
+				ChartPath: resolved.MessageBrokerChartPath,
+				Namespace: messageBrokerNamespace,
+			}
+			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, brokerDiag)...)
+			return nil, checks, failInstall(fmt.Errorf("install: wait for message broker: %w", waitErr), cleanupOnFailure())
+		}
+	}
 	blobReplica, blobReplicaErr := helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath,
 		productconfig.InfrastructureNamespace, opts.ChartNamespace, "blob-storage-credentials")
 	checks = append(checks, blobReplica.Checks...)
@@ -1449,14 +1462,6 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		checks = append(checks, evidence.Check{ID: "configuration-bootstrap-imported", Category: "manifest", Status: evidence.StatusPass, Message: message, Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true})
 	}
-	if resolved.MessageBrokerChartPath != "" {
-		ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, messageBrokerNamespace, "message-broker", "message-broker-ready")
-		checks = append(checks, ready)
-		if waitErr != nil {
-			return nil, checks, failInstall(fmt.Errorf("install: wait for message broker: %w", waitErr), cleanupOnFailure())
-		}
-	}
-
 	// Shared application prerequisites are installed after the infrastructure and
 	// control plane are ready, but before the co-packaged application workloads.
 	// Keeping this as its own release lets a future auth service (and other
@@ -1720,6 +1725,15 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 					parallelResults <- out
 					return
 				}
+				ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, registryNamespace, "artifact-server", "artifact-server-ready")
+				out.checks = append(out.checks, ready)
+				if waitErr != nil {
+					registryDiag := helm.ChartRelease{Name: registryReleaseName, ChartPath: resolved.RegistryChartPath, Namespace: registryNamespace, ValuesPath: registryValuesPath}
+					out.checks = append(out.checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, registryDiag)...)
+					out.err = fmt.Errorf("install: wait for artifact-server: %w", waitErr)
+					parallelResults <- out
+					return
+				}
 			}
 			if resolved.DNSEnabled {
 				result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, dnsSupportRelease)
@@ -1753,6 +1767,15 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 					parallelResults <- out
 					return
 				}
+				ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, dnsNamespace, "dns-server", "appliance-dns-ready")
+				out.checks = append(out.checks, ready)
+				if waitErr != nil {
+					dnsDiag := helm.ChartRelease{Name: dnsReleaseName, ChartPath: resolved.DNSChartPath, Namespace: dnsNamespace, ValuesPath: dnsValuesPath}
+					out.checks = append(out.checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, dnsDiag)...)
+					out.err = fmt.Errorf("install: wait for dns-server: %w", waitErr)
+					parallelResults <- out
+					return
+				}
 			}
 			if resolved.InferenceEnabled {
 				result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, helm.ChartRelease{
@@ -1770,6 +1793,33 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 					out.err = result.err
 					parallelResults <- out
 					return
+				}
+				inferenceDiag := helm.ChartRelease{Name: inferenceReleaseName, ChartPath: resolved.InferenceChartPath, Namespace: inferenceNamespace, ValuesPath: inferenceValuesPath}
+				waitInference := func(deployment, checkID string) error {
+					ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, inferenceNamespace, deployment, checkID)
+					out.checks = append(out.checks, ready)
+					if waitErr != nil {
+						out.checks = append(out.checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, inferenceDiag)...)
+						return waitErr
+					}
+					return nil
+				}
+				if waitErr := waitInference("inference-gateway", "inference-gateway-ready"); waitErr != nil {
+					out.err = fmt.Errorf("install: wait for inference-gateway: %w", waitErr)
+					parallelResults <- out
+					return
+				}
+				if webUIEnabled {
+					if waitErr := waitInference("inference-gateway-open-webui", "inference-open-webui-ready"); waitErr != nil {
+						out.err = fmt.Errorf("install: wait for inference-gateway-open-webui: %w", waitErr)
+						parallelResults <- out
+						return
+					}
+					if waitErr := waitInference("inference-gateway-open-webui-gateway", "inference-open-webui-gateway-ready"); waitErr != nil {
+						out.err = fmt.Errorf("install: wait for inference-gateway-open-webui-gateway: %w", waitErr)
+						parallelResults <- out
+						return
+					}
 				}
 			}
 			parallelResults <- out
@@ -1791,6 +1841,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		return nil, checks, failInstall(fmt.Errorf("install: %w", parallelErr), cleanupOnFailure(parallelRollbacks...))
 	}
 	rollbacks = append(rollbacks, parallelRollbacks...)
+	checks = append(checks, installationReadinessSummary(resolved, webUIEnabled))
 
 	// Re-attach image-pull secrets to ServiceAccounts created by charts after the
 	// first pass (for example chart-managed service accounts in a dependent namespace).

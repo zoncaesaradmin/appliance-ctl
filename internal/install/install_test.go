@@ -98,7 +98,7 @@ func buildFixtureBundle(t *testing.T) (dir string, pub verify.PublicKey) {
 	return buildFixtureBundleWithOptions(t, false, true)
 }
 
-func buildFixtureBundleWithOptions(t *testing.T, _ bool, includeHostPackages bool) (dir string, pub verify.PublicKey) {
+func buildFixtureBundleWithOptions(t *testing.T, includeMessageBroker bool, includeHostPackages bool) (dir string, pub verify.PublicKey) {
 	t.Helper()
 	dir = t.TempDir()
 
@@ -123,6 +123,9 @@ func buildFixtureBundleWithOptions(t *testing.T, _ bool, includeHostPackages boo
 		{"oci-images/postgres.tar", "oci-images", "fake PostgreSQL image tar", "registry.local/postgis@sha256:9999999999999999999999999999999999999999999999999999999999999999"},
 		{"oci-images/inference-runtime.tar", "oci-images", "fake inference-runtime image tar", "registry.local/inference-runtime@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
 		{"oci-images/inference-manager.tar", "oci-images", "fake inference-manager image tar", "registry.local/inference-manager@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
+	}
+	if includeMessageBroker {
+		entries = append(entries, fixtureEntry{"charts/appliance-message-broker-1.0.0.tgz", "chart", "fake message broker chart bytes", ""})
 	}
 	if includeHostPackages {
 		entries = append(entries,
@@ -852,7 +855,7 @@ func TestInstall_StagesHostPackagesAndManagesMDNSForLANDiscovery(t *testing.T) {
 	}
 }
 
-func TestInstall_LandnsDoesNotWaitForDNSWithoutWifiAP(t *testing.T) {
+func TestInstall_LandnsWaitsForDNSBeforeCompletion(t *testing.T) {
 	dir, pub := buildFixtureBundleWithOptions(t, false, true)
 	opts := baseOptions(t, dir, pub)
 	opts.ApplianceProfile = "landns"
@@ -901,8 +904,8 @@ func TestInstall_LandnsDoesNotWaitForDNSWithoutWifiAP(t *testing.T) {
 			break
 		}
 	}
-	if sawDNSDeploy {
-		t.Fatalf("install must not wait for dns-server readiness; calls=%v", fcli.calls)
+	if !sawDNSDeploy {
+		t.Fatalf("install must wait for dns-server readiness before completion; calls=%v", fcli.calls)
 	}
 }
 
@@ -1237,14 +1240,15 @@ func TestInstall_ReplicatesAppsKeysOnlyAfterAceSystemRelease(t *testing.T) {
 }
 
 func TestInstall_AppliesApplicationCoreBetweenSystemAndApps(t *testing.T) {
-	dir, pub := buildFixtureBundle(t)
+	dir, pub := buildFixtureBundleWithOptions(t, true, true)
 	opts := baseOptions(t, dir, pub)
 
 	fk3s := &fakeK3s{detected: k3s.ServiceSignal{Detected: false}}
 	fcli := &fakeCLI{kubectlNodes: "appliance-node   Ready   control-plane   1m   v1.30.4+k3s1\n"}
 	orch := &install.Orchestrator{K3s: fk3s.ops(), ImagesRun: fcli.Run, HelmRun: fcli.Run, ClusterRun: fcli.Run, DetectHost: healthyHostFacts, EnsureOwnedDir: func(string, int, int, os.FileMode) error { return nil }}
 
-	if _, _, err := orch.Install(context.Background(), install.OfflineSource{BundleDir: dir, PublicKey: &pub}, opts); err != nil {
+	_, checks, err := orch.Install(context.Background(), install.OfflineSource{BundleDir: dir, PublicKey: &pub}, opts)
+	if err != nil {
 		t.Fatalf("expected install to succeed, got: %v", err)
 	}
 	indexOfRelease := func(name string) int {
@@ -1260,6 +1264,24 @@ func TestInstall_AppliesApplicationCoreBetweenSystemAndApps(t *testing.T) {
 	}
 	if !(systemIndex < appCoreIndex && appCoreIndex < appsIndex) {
 		t.Fatalf("expected ace-control -> ace-core -> ace-apps order (system=%d app-core=%d apps=%d): %v", systemIndex, appCoreIndex, appsIndex, fcli.calls)
+	}
+	brokerReadyIndex := findCallIndex(fcli.calls, func(call string) bool {
+		return strings.Contains(call, "get statefulset message-broker")
+	})
+	if brokerReadyIndex < 0 || brokerReadyIndex >= systemIndex {
+		t.Fatalf("expected message-broker readiness before ace-control release (broker=%d system=%d): %v", brokerReadyIndex, systemIndex, fcli.calls)
+	}
+	var sawSummary bool
+	for _, check := range checks {
+		if check.ID == "installation-readiness-summary" {
+			sawSummary = true
+			if check.Status != evidence.StatusPass {
+				t.Fatalf("readiness summary status = %s: %s", check.Status, check.Message)
+			}
+		}
+	}
+	if !sawSummary {
+		t.Fatalf("missing installation readiness summary: %+v", checks)
 	}
 }
 
@@ -1889,6 +1911,9 @@ func TestInstall_CPUInferencePreloadsAndConfiguresSharedGateway(t *testing.T) {
 	deploy := findCallIndex(fcli.calls, func(call string) bool { return strings.Contains(call, "upgrade --install appliance-inference ") })
 	if preload < 0 || deploy <= preload {
 		t.Fatalf("runtime must preload before Helm: %v", fcli.calls)
+	}
+	if gateway := findCallIndex(fcli.calls, func(call string) bool { return strings.Contains(call, "get deployment inference-gateway") }); gateway <= deploy {
+		t.Fatalf("inference gateway readiness must be checked after deployment: gateway=%d deploy=%d", gateway, deploy)
 	}
 }
 
