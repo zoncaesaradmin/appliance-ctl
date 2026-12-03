@@ -13,10 +13,17 @@ import (
 // The individual waits remain the authoritative gates; this check is a compact,
 // operator-facing summary of the same contract.
 func installationReadinessSummary(resolved Resolved, webUIEnabled bool) evidence.Check {
+	infrastructure := []string{"blob-storage"}
+	if resolved.PostgresImageReference != "" {
+		infrastructure = append([]string{"platform-postgres"}, infrastructure...)
+	}
+	if resolved.MessageBrokerChartPath != "" {
+		infrastructure = append(infrastructure, "message-broker")
+	}
 	core := []string{
-		"ace-infra (platform-postgres, blob-storage, message-broker)",
+		fmt.Sprintf("ace-infra (%s)", strings.Join(infrastructure, ", ")),
 		"ace-control (controlplane)",
-		"ace-app-core",
+		"ace-core",
 	}
 	apps := []string{"ui-server"}
 	if resolved.ApplicationAuthEnabled {
