@@ -1259,7 +1259,7 @@ func TestInstall_AppliesApplicationCoreBetweenSystemAndApps(t *testing.T) {
 		t.Fatalf("missing rollout release calls (system=%d app-core=%d apps=%d): %v", systemIndex, appCoreIndex, appsIndex, fcli.calls)
 	}
 	if !(systemIndex < appCoreIndex && appCoreIndex < appsIndex) {
-		t.Fatalf("expected ace-control -> ace-app-core -> ace-apps order (system=%d app-core=%d apps=%d): %v", systemIndex, appCoreIndex, appsIndex, fcli.calls)
+		t.Fatalf("expected ace-control -> ace-core -> ace-apps order (system=%d app-core=%d apps=%d): %v", systemIndex, appCoreIndex, appsIndex, fcli.calls)
 	}
 }
 

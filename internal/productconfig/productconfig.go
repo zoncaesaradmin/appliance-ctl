@@ -31,7 +31,7 @@ const (
 	// ApplicationCoreNamespace hosts shared application prerequisites such as
 	// the future platform authentication service. It is deliberately separate
 	// from ace-apps so those prerequisites can be enabled or moved as a unit.
-	ApplicationCoreNamespace = "ace-app-core"
+	ApplicationCoreNamespace = "ace-core"
 	InfrastructureNamespace  = "ace-infra"
 	// Fixed product namespaces for capability-scoped charts (in addition to
 	// the control-plane release namespace and ControlPlaneAppsNamespace).

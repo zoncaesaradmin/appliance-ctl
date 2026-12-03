@@ -224,7 +224,7 @@ func run(args []string) int {
 	var tlsSANs stringListFlag
 	fs.Var(&tlsSANs, "tls-san", "additional TLS subjectAltName to include on the appliance certificate; repeatable (for example a raw IP)")
 	preserveFailedState := fs.Bool("preserve-failed-state", false, "debug mode: do not roll back a failed install or upgrade; preserve the partial target state for investigation")
-	applicationOnly := fs.Bool("application-only", false, "internal: refresh application-owned Deployments in ace-control, ace-app-core, ace-apps, and enabled ace-app-geo without reconciling infrastructure")
+	applicationOnly := fs.Bool("application-only", false, "internal: refresh application-owned Deployments in ace-control, ace-core, ace-apps, and enabled ace-app-geo without reconciling infrastructure")
 	backupID := fs.String("backup-id", "", "backup identifier to restore from (required for restore; optionally the verified recovery point for factory-reset)")
 	confirm := fs.String("confirm", "", "confirmation token acknowledging this destructive operation (required for uninstall, factory-reset, and cluster-node-remove)")
 	acknowledgeDataLoss := fs.Bool("acknowledge-data-loss", false, "explicitly acknowledge permanent data loss (required for factory-reset)")

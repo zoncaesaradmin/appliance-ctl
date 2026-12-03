@@ -19,7 +19,7 @@ func AceInfraOverlay() map[string]any {
 
 func AceAppCoreOverlay() map[string]any {
 	overlay := rolloutOverlay(false, false, true, false, false, false)
-	overlay["appCoreNamespace"] = map[string]any{"create": false, "name": "ace-app-core"}
+	overlay["appCoreNamespace"] = map[string]any{"create": false, "name": "ace-core"}
 	return overlay
 }
 

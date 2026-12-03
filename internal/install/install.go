@@ -1123,7 +1123,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	defer cleanupAceInfraValues()
 	aceAppCoreValuesPath, cleanupAceAppCoreValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceAppCoreOverlay())
 	if err != nil {
-		return nil, checks, failInstall(fmt.Errorf("install: prepare ace-app-core values: %w", err), runRollbacks())
+		return nil, checks, failInstall(fmt.Errorf("install: prepare ace-core values: %w", err), runRollbacks())
 	}
 	defer cleanupAceAppCoreValues()
 	aceAppsValuesPath, cleanupAceAppsValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceAppsOverlay())

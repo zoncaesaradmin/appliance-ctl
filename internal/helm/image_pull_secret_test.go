@@ -72,14 +72,14 @@ func TestEnsureImagePullSecretsCreatesInAllProductNamespaces(t *testing.T) {
 func TestProductNamespacesExcludesSystemNamespaces(t *testing.T) {
 	got := productconfig.ProductNamespaces("ace-control")
 	want := map[string]bool{
-		"ace-infra":    true,
-		"ace-control":  true,
-		"ace-app-core": true,
-		"ace-apps":     true,
-		"artifacts":    true,
-		"dns":          true,
-		"inference":    true,
-		"ace-app-geo":  true,
+		"ace-infra":   true,
+		"ace-control": true,
+		"ace-core":    true,
+		"ace-apps":    true,
+		"artifacts":   true,
+		"dns":         true,
+		"inference":   true,
+		"ace-app-geo": true,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("ProductNamespaces = %v", got)
