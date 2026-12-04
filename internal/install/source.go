@@ -602,10 +602,14 @@ func requiredOfferingSvcImageReference(b entrySource) (string, error) {
 		if !isOfferingSvcImageReference(e.ImageReference) {
 			continue
 		}
-		if found != "" {
+		candidate := strings.TrimSpace(e.ImageReference)
+		// provider-stack and app-stack intentionally share the offering
+		// service image. Repeated identical entries are valid after pack
+		// merge; conflicting digests are still rejected below.
+		if found != "" && found != candidate {
 			return "", fmt.Errorf("bundle has multiple offering-svc image references")
 		}
-		found = strings.TrimSpace(e.ImageReference)
+		found = candidate
 	}
 	if found == "" {
 		return "", fmt.Errorf("bundle has no registry.local/offering-svc@sha256 image")
