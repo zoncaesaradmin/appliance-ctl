@@ -38,6 +38,9 @@ func installationReadinessSummary(resolved Resolved, webUIEnabled bool) evidence
 	if resolved.CommerceEnabled {
 		apps = append(apps, "offering-svc")
 	}
+	if resolved.ProviderManagementEnabled {
+		apps = append(apps, "provider-svc")
+	}
 	if resolved.ApplicationIdentityEnabled {
 		apps = append(apps, "application-identity")
 	}

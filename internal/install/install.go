@@ -594,7 +594,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		openWebUIImageReference = resolved.OpenWebUIImageReference
 		openWebUIGatewayImageReference = resolved.OpenWebUIGatewayImageReference
 	}
-	preparedValuesPath, cleanupPreparedValues, err := productconfig.PrepareValuesFileForRuntimeWithPublicOriginsAndAuthDeliveryModeAndModules(resolved.ConfigurationPath, effectiveProfile, resolved.ProfileCatalog, resolved.Modules, resolved.HostAgentImageReference, identity.Name, identity.Zone, nodeIPv4, selectedInferenceRuntime, webUIEnabled, opts.PublicOrigin, opts.ChannelIntegrationOrigin, opts.TLSTermination, opts.AuthServiceOTPDeliveryMode, resolved.ArtifactServerImageReference, resolved.BlobStorageImageReference, resolved.PostgresImageReference, resolved.ChannelIntegrationImageReference, resolved.OfferingSvcImageReference, resolved.ApplicationIdentityImageReference, resolved.AuthServiceImageReference, resolved.PostGISImageReference)
+	preparedValuesPath, cleanupPreparedValues, err := productconfig.PrepareValuesFileForRuntimeWithPublicOriginsAndAuthDeliveryModeAndModules(resolved.ConfigurationPath, effectiveProfile, resolved.ProfileCatalog, resolved.Modules, resolved.HostAgentImageReference, identity.Name, identity.Zone, nodeIPv4, selectedInferenceRuntime, webUIEnabled, opts.PublicOrigin, opts.ChannelIntegrationOrigin, opts.TLSTermination, opts.AuthServiceOTPDeliveryMode, resolved.ArtifactServerImageReference, resolved.BlobStorageImageReference, resolved.PostgresImageReference, resolved.ChannelIntegrationImageReference, resolved.OfferingSvcImageReference, resolved.ApplicationIdentityImageReference, resolved.AuthServiceImageReference, resolved.PostGISImageReference, resolved.ProviderSvcImageReference)
 	if err != nil {
 		return nil, checks, fmt.Errorf("install: %w", err)
 	}
@@ -1409,7 +1409,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	// reference appliance-tls. Create both before the ace-control release so the
 	// Deployment can schedule and Traefik has a secret to attach.
 	appsTLSNamespace := ""
-	if resolved.ChannelIntegrationsEnabled || resolved.CommerceEnabled || resolved.ApplicationIdentityEnabled || resolved.ApplicationAuthEnabled {
+	if resolved.ChannelIntegrationsEnabled || resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled || resolved.ApplicationAuthEnabled {
 		appsTLSNamespace = productconfig.ControlPlaneAppsNamespace
 	}
 	tlsPrepared, tlsErr := helm.EnsureApplianceTLSSecrets(ctx, o.HelmRun, opts.KubeconfigPath, helm.ApplianceTLSOptions{
@@ -1470,7 +1470,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.ApplicationCoreNamespace, helm.RestrictedNamespaceLabels()); err != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: prepare application-core namespace %s: %w", productconfig.ApplicationCoreNamespace, err), cleanupOnFailure())
 	}
-	if resolved.PostgresImageReference != "" && (resolved.ApplicationAuthEnabled || resolved.ApplicationIdentityEnabled || resolved.CommerceEnabled) {
+	if resolved.PostgresImageReference != "" && (resolved.ApplicationAuthEnabled || resolved.ApplicationIdentityEnabled || resolved.CommerceEnabled || resolved.ProviderManagementEnabled) {
 		databaseCoreReplica, databaseCoreErr := helm.EnsureControlPlaneDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath,
 			productconfig.InfrastructureNamespace, productconfig.ApplicationCoreNamespace, "controlplane-database-connection")
 		checks = append(checks, databaseCoreReplica.Checks...)
@@ -1552,7 +1552,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		rollbacks = append(rollbacks, runtimeSecret.Cleanup)
 	}
-	if (resolved.CommerceEnabled || resolved.ApplicationIdentityEnabled) && resolved.PostgresImageReference != "" {
+	if (resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled) && resolved.PostgresImageReference != "" {
 		dbReplica, dbReplicaErr := helm.EnsureControlPlaneDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "controlplane-database-connection")
 		checks = append(checks, dbReplica.Checks...)
 		if dbReplicaErr != nil {
@@ -1637,6 +1637,13 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			id        string
 			namespace string
 		}{deploy: "offering-svc", id: "offering-svc-ready", namespace: productconfig.ControlPlaneAppsNamespace})
+	}
+	if resolved.ProviderManagementEnabled {
+		waits = append(waits, struct {
+			deploy    string
+			id        string
+			namespace string
+		}{deploy: "provider-svc", id: "provider-svc-ready", namespace: productconfig.ControlPlaneAppsNamespace})
 	}
 	if resolved.ApplicationIdentityEnabled {
 		waits = append(waits, struct {

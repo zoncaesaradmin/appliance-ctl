@@ -16,6 +16,7 @@ func TestDeliveryPacksAreDisjoint(t *testing.T) {
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/open-webui-gateway@sha256:pin"}, PackOpenWebUI},
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/channel-integration@sha256:pin"}, PackAppStack},
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/offering-svc@sha256:pin"}, PackAppStack},
+		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/provider-svc@sha256:pin"}, PackProviderStack},
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/geo-zone@sha256:pin"}, PackGeoStack},
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/postgis@sha256:pin"}, PackFoundation},
 		{EntryConfig{Component: "chart", TargetPath: "chart/geo-zone-0.1.0.tgz"}, PackGeoStack},
@@ -27,11 +28,21 @@ func TestDeliveryPacksAreDisjoint(t *testing.T) {
 		{EntryConfig{Component: "chart", TargetPath: "chart/appliance-dns-1.tgz"}, PackDeviceUser},
 	}
 	for _, tc := range cases {
-		for _, pack := range []string{PackFoundation, PackAppStack, PackGeoStack, PackStorageNetwork, PackDeviceUser, PackStdLLM, PackOpenWebUI} {
+		for _, pack := range []string{PackFoundation, PackAppStack, PackProviderStack, PackGeoStack, PackStorageNetwork, PackDeviceUser, PackStdLLM, PackOpenWebUI} {
 			if got := entryBelongsToPack(tc.entry, pack); got != (pack == tc.pack) {
 				t.Errorf("entry %+v belongs to %s = %v, want owner %s", tc.entry, pack, got, tc.pack)
 			}
 		}
+	}
+}
+
+func TestProviderStackPackRequiresProviderService(t *testing.T) {
+	if err := validateInstallableBundle(nil, PackProviderStack); err == nil {
+		t.Fatal("empty provider-stack pack accepted")
+	}
+	entries := []manifestEntry{{Component: "oci-images", ImageReference: "registry.local/provider-svc@sha256:" + strings.Repeat("a", 64)}}
+	if err := validateInstallableBundle(entries, PackProviderStack); err != nil {
+		t.Fatalf("provider-stack pack rejected: %v", err)
 	}
 }
 

@@ -102,6 +102,7 @@ const (
 	CapabilityActions             Capability = "actions"
 	CapabilityChannelIntegrations Capability = "channel-integrations"
 	CapabilityCommerce            Capability = "commerce"
+	CapabilityProviderManagement  Capability = "provider-management"
 	CapabilityApplicationAuth     Capability = "application-auth"
 	CapabilityApplicationIdentity Capability = "application-identity"
 	CapabilityLANDiscovery        Capability = "lan-discovery"
@@ -396,6 +397,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	applicationIdentityImageReference := ""
 	authServiceImageReference := ""
 	postGISImageReference := ""
+	providerSvcImageReference := ""
 	if len(registry) > 0 {
 		artifactServerImageReference = strings.TrimSpace(registry[0])
 	}
@@ -420,6 +422,9 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	if len(registry) > 7 {
 		postGISImageReference = strings.TrimSpace(registry[7])
 	}
+	if len(registry) > 8 {
+		providerSvcImageReference = strings.TrimSpace(registry[8])
+	}
 	if artifactEnabled && len(registry) > 0 && !validArtifactServerImageDigest(artifactServerImageReference) {
 		return "", func() {}, fmt.Errorf("product config: artifact capability requires bundled registry.local/artifact-server@sha256 image reference; got %q", artifactServerImageReference)
 	}
@@ -436,6 +441,10 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	commerceEnabled := HasCapabilityInCatalog(effectiveProfile, CapabilityCommerce, profileCatalog)
 	if commerceEnabled && !validOfferingSvcImageDigest(offeringSvcImageReference) {
 		return "", func() {}, fmt.Errorf("product config: commerce capability requires a bundled registry.local/offering-svc@sha256 image reference; got %q", offeringSvcImageReference)
+	}
+	providerManagementEnabled := HasCapabilityInCatalog(effectiveProfile, CapabilityProviderManagement, profileCatalog)
+	if providerManagementEnabled && !validProviderSvcImageDigest(providerSvcImageReference) {
+		return "", func() {}, fmt.Errorf("product config: provider-management capability requires a bundled registry.local/provider-svc@sha256 image reference; got %q", providerSvcImageReference)
 	}
 	identityEnabled := HasCapabilityInCatalog(effectiveProfile, CapabilityApplicationIdentity, profileCatalog)
 	if identityEnabled && !validApplicationIdentityImageDigest(applicationIdentityImageReference) {
@@ -644,6 +653,34 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		offeringSvcImage["reference"] = offeringSvcImageReference
 	}
 	offeringSvc["image"] = offeringSvcImage
+	providerSvc, _ := applicationServices["providerSvc"].(map[string]any)
+	if providerSvc == nil {
+		providerSvc = map[string]any{}
+	}
+	providerSvc["enabled"] = providerManagementEnabled
+	providerSvcIngress, _ := providerSvc["ingress"].(map[string]any)
+	if providerSvcIngress == nil {
+		providerSvcIngress = map[string]any{}
+	}
+	if providerManagementEnabled {
+		providerSvcIngress["host"] = "provider.zonited.com"
+		if tlsTermination == "cloudflare" {
+			providerSvcIngress["entryPoints"] = []string{"web"}
+			providerSvcIngress["tls"] = map[string]any{"enabled": false}
+		} else {
+			providerSvcIngress["entryPoints"] = []string{"websecure"}
+			providerSvcIngress["tls"] = map[string]any{"enabled": true}
+		}
+	}
+	providerSvc["ingress"] = providerSvcIngress
+	providerSvcImage, _ := providerSvc["image"].(map[string]any)
+	if providerSvcImage == nil {
+		providerSvcImage = map[string]any{}
+	}
+	if providerManagementEnabled {
+		providerSvcImage["reference"] = providerSvcImageReference
+	}
+	providerSvc["image"] = providerSvcImage
 	identityService, _ := applicationServices["identity"].(map[string]any)
 	if identityService == nil {
 		identityService = map[string]any{}
@@ -686,6 +723,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	applicationServices["auth"] = authService
 	applicationServices["identity"] = identityService
 	applicationServices["offeringSvc"] = offeringSvc
+	applicationServices["providerSvc"] = providerSvc
 	values["applicationServices"] = applicationServices
 	geo, _ := values["geo"].(map[string]any)
 	if geo == nil {
@@ -1538,6 +1576,10 @@ func validChannelIntegrationImageDigest(image string) bool {
 
 func validOfferingSvcImageDigest(image string) bool {
 	return validRegistryLocalImageDigest(image, "offering-svc")
+}
+
+func validProviderSvcImageDigest(image string) bool {
+	return validRegistryLocalImageDigest(image, "provider-svc")
 }
 
 func validApplicationIdentityImageDigest(image string) bool {

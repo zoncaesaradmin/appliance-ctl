@@ -39,6 +39,7 @@ type EntryConfig struct {
 const (
 	PackFoundation     = "foundation"
 	PackAppStack       = "app-stack"
+	PackProviderStack  = "provider-stack"
 	PackGeoStack       = "geo-stack"
 	PackStorageNetwork = "storage-network"
 	PackDeviceUser     = "deviceuser"
@@ -120,9 +121,9 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("releasebundle: hostBaseline.os, hostBaseline.osVersion, and hostBaseline.arch are required")
 	}
 	switch cfg.Pack {
-	case "", PackFoundation, PackAppStack, PackGeoStack, PackStorageNetwork, PackDeviceUser, PackStdLLM, PackAccLLM, PackOpenWebUI:
+	case "", PackFoundation, PackAppStack, PackProviderStack, PackGeoStack, PackStorageNetwork, PackDeviceUser, PackStdLLM, PackAccLLM, PackOpenWebUI:
 	default:
-		return Config{}, fmt.Errorf("releasebundle: pack must be empty, %q, %q, %q, %q, %q, %q, %q, or %q", PackFoundation, PackAppStack, PackGeoStack, PackStorageNetwork, PackDeviceUser, PackStdLLM, PackAccLLM, PackOpenWebUI)
+		return Config{}, fmt.Errorf("releasebundle: pack must be empty, %q, %q, %q, %q, %q, %q, %q, %q, or %q", PackFoundation, PackAppStack, PackProviderStack, PackGeoStack, PackStorageNetwork, PackDeviceUser, PackStdLLM, PackAccLLM, PackOpenWebUI)
 	}
 	if len(cfg.Entries) == 0 {
 		return Config{}, fmt.Errorf("releasebundle: at least one entry is required")
@@ -966,6 +967,17 @@ func validateInstallableBundle(entries []manifestEntry, pack string) error {
 			return fmt.Errorf("releasebundle: app-stack pack requires channel-integration and offering-svc images")
 		}
 		return nil
+	case PackProviderStack:
+		var hasProviderSvc bool
+		for _, entry := range entries {
+			if entry.Component == "oci-images" && isCanonicalProviderSvcReference(entry.ImageReference) {
+				hasProviderSvc = true
+			}
+		}
+		if !hasProviderSvc {
+			return fmt.Errorf("releasebundle: provider-stack pack requires provider-svc image")
+		}
+		return nil
 	case PackGeoStack:
 		var hasGeoImage, hasGeoChart bool
 		for _, entry := range entries {
@@ -1037,9 +1049,11 @@ func entryBelongsToPack(entry EntryConfig, pack string) bool {
 	case "":
 		return true
 	case PackFoundation:
-		return !entryIsAppStack(entry) && !entryIsGeo(entry) && !entryIsStorageNetwork(entry) && !entryIsDeviceUser(entry) && !entryIsInference(entry) && !entryIsOpenWebUI(entry)
+		return !entryIsAppStack(entry) && !entryIsProviderStack(entry) && !entryIsGeo(entry) && !entryIsStorageNetwork(entry) && !entryIsDeviceUser(entry) && !entryIsInference(entry) && !entryIsOpenWebUI(entry)
 	case PackAppStack:
 		return entryIsAppStack(entry)
+	case PackProviderStack:
+		return entryIsProviderStack(entry)
 	case PackGeoStack:
 		return entryIsGeo(entry)
 	case PackStorageNetwork:
@@ -1120,12 +1134,23 @@ func entryIsAppStack(entry EntryConfig) bool {
 		strings.Contains(ref, "/offering-svc@") || strings.Contains(target, "offering-svc") || strings.Contains(sourceBase, "offering-svc")
 }
 
+func entryIsProviderStack(entry EntryConfig) bool {
+	target := strings.ToLower(filepath.ToSlash(entry.TargetPath))
+	ref := strings.ToLower(strings.TrimSpace(entry.ImageReference))
+	sourceBase := strings.ToLower(filepath.Base(entry.SourcePath))
+	return strings.Contains(ref, "/provider-svc@") || strings.Contains(target, "provider-svc") || strings.Contains(sourceBase, "provider-svc")
+}
+
 func isCanonicalChannelIntegrationReference(ref string) bool {
 	return isCanonicalRegistryLocalReference(strings.ToLower(strings.TrimSpace(ref)), "channel-integration")
 }
 
 func isCanonicalOfferingSvcReference(ref string) bool {
 	return isCanonicalRegistryLocalReference(strings.ToLower(strings.TrimSpace(ref)), "offering-svc")
+}
+
+func isCanonicalProviderSvcReference(ref string) bool {
+	return isCanonicalRegistryLocalReference(strings.ToLower(strings.TrimSpace(ref)), "provider-svc")
 }
 
 func isCanonicalAuthServiceReference(ref string) bool {

@@ -33,6 +33,7 @@ type Resolved struct {
 	ActionsEnabled             bool
 	ChannelIntegrationsEnabled bool
 	CommerceEnabled            bool
+	ProviderManagementEnabled  bool
 	ApplicationIdentityEnabled bool
 	ApplicationAuthEnabled     bool
 	LANDiscoveryEnabled        bool
@@ -84,6 +85,7 @@ type Resolved struct {
 	MessageBrokerImageReference       string
 	ChannelIntegrationImageReference  string
 	OfferingSvcImageReference         string
+	ProviderSvcImageReference         string
 	ApplicationIdentityImageReference string
 	AuthServiceImageReference         string
 
@@ -300,7 +302,7 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 	for _, e := range view.Entries("oci-images") {
 		name, requireReference := imageName(e)
 		category := images.CategoryApplication
-		if isArtifactServerImageReference(e.ImageReference) || isBlobStorageImageReference(e.ImageReference) || isPostgresImageReference(e.ImageReference) || isPostGISImageReference(e.ImageReference) || isChannelIntegrationImageReference(e.ImageReference) || isOfferingSvcImageReference(e.ImageReference) || isApplicationIdentityImageReference(e.ImageReference) || isAuthServiceImageReference(e.ImageReference) || isDNSImageReference(e.ImageReference) || isInferenceRuntimeImageReference(e.ImageReference) || isInferenceManagerImageReference(e.ImageReference) || isOpenWebUIImageReference(e.ImageReference) || isOpenWebUIGatewayImageReference(e.ImageReference) || isMessageBrokerImageReference(e.ImageReference) {
+		if isArtifactServerImageReference(e.ImageReference) || isBlobStorageImageReference(e.ImageReference) || isPostgresImageReference(e.ImageReference) || isPostGISImageReference(e.ImageReference) || isChannelIntegrationImageReference(e.ImageReference) || isOfferingSvcImageReference(e.ImageReference) || isProviderSvcImageReference(e.ImageReference) || isApplicationIdentityImageReference(e.ImageReference) || isAuthServiceImageReference(e.ImageReference) || isDNSImageReference(e.ImageReference) || isInferenceRuntimeImageReference(e.ImageReference) || isInferenceManagerImageReference(e.ImageReference) || isOpenWebUIImageReference(e.ImageReference) || isOpenWebUIGatewayImageReference(e.ImageReference) || isMessageBrokerImageReference(e.ImageReference) {
 			category = images.CategoryDependency
 		}
 		ociImages = append(ociImages, images.Image{Name: name, ArchivePath: e.Path, ExpectedDigest: e.Digest, Category: category, RequireReference: requireReference})
@@ -381,6 +383,14 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 			return Resolved{}, checks, fmt.Errorf("install: profile %q requires commerce capability but its image is missing: %w", effectiveProfile, err)
 		}
 	}
+	providerManagementEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityProviderManagement, profileCatalog)
+	providerSvcImageReference := ""
+	if providerManagementEnabled {
+		providerSvcImageReference, err = requiredProviderSvcImageReference(view)
+		if err != nil {
+			return Resolved{}, checks, fmt.Errorf("install: profile %q requires provider-management capability but its image is missing: %w", effectiveProfile, err)
+		}
+	}
 	applicationIdentityEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityApplicationIdentity, profileCatalog)
 	applicationIdentityImageReference := ""
 	if applicationIdentityEnabled {
@@ -410,6 +420,7 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		ActionsEnabled:                    actionsEnabled,
 		ChannelIntegrationsEnabled:        channelIntegrationsEnabled,
 		CommerceEnabled:                   commerceEnabled,
+		ProviderManagementEnabled:         providerManagementEnabled,
 		ApplicationIdentityEnabled:        applicationIdentityEnabled,
 		ApplicationAuthEnabled:            applicationAuthEnabled,
 		LANDiscoveryEnabled:               lanDiscoveryEnabled,
@@ -445,6 +456,7 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		MessageBrokerImageReference:       messageBrokerImageReference,
 		ChannelIntegrationImageReference:  channelIntegrationImageReference,
 		OfferingSvcImageReference:         offeringSvcImageReference,
+		ProviderSvcImageReference:         providerSvcImageReference,
 		ApplicationIdentityImageReference: applicationIdentityImageReference,
 		AuthServiceImageReference:         authServiceImageReference,
 		K3sImages:                         k3sImages,
@@ -521,12 +533,33 @@ func isOfferingSvcImageReference(ref string) bool {
 	return strings.HasPrefix(strings.TrimSpace(ref), "registry.local/offering-svc@sha256:")
 }
 
+func isProviderSvcImageReference(ref string) bool {
+	return strings.HasPrefix(strings.TrimSpace(ref), "registry.local/provider-svc@sha256:")
+}
+
 func isApplicationIdentityImageReference(ref string) bool {
 	return strings.HasPrefix(strings.TrimSpace(ref), "registry.local/application-identity@sha256:")
 }
 
 func isAuthServiceImageReference(ref string) bool {
 	return strings.HasPrefix(strings.TrimSpace(ref), "registry.local/auth-service@sha256:")
+}
+
+func requiredProviderSvcImageReference(b entrySource) (string, error) {
+	var found string
+	for _, e := range b.Entries("oci-images") {
+		if !isProviderSvcImageReference(e.ImageReference) {
+			continue
+		}
+		if found != "" {
+			return "", fmt.Errorf("bundle has multiple provider-svc image references")
+		}
+		found = strings.TrimSpace(e.ImageReference)
+	}
+	if found == "" {
+		return "", fmt.Errorf("bundle has no registry.local/provider-svc@sha256 image")
+	}
+	return found, nil
 }
 
 func requiredAuthServiceImageReference(b entrySource) (string, error) {
@@ -994,6 +1027,9 @@ func (r Resolved) FilterOCIImages(all []images.Image) []images.Image {
 		if strings.HasPrefix(image.Name, "registry.local/offering-svc@") && !r.CommerceEnabled {
 			continue
 		}
+		if strings.HasPrefix(image.Name, "registry.local/provider-svc@") && !r.ProviderManagementEnabled {
+			continue
+		}
 		if strings.HasPrefix(image.Name, "registry.local/application-identity@") && !r.ApplicationIdentityEnabled {
 			continue
 		}
@@ -1032,6 +1068,7 @@ func (r Resolved) FilterApplicationOCIImages(all []images.Image) []images.Image 
 		r.PostGISImageReference,
 		r.ChannelIntegrationImageReference,
 		r.OfferingSvcImageReference,
+		r.ProviderSvcImageReference,
 		r.ApplicationIdentityImageReference,
 		r.AuthServiceImageReference,
 	} {
