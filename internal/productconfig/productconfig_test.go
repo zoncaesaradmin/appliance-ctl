@@ -107,9 +107,9 @@ func TestPrepareValuesFile_DNSCapabilityInjectsReadyURL(t *testing.T) {
 	}
 }
 
-func TestPrepareValuesFile_ActionRuntimeFollowsCapability(t *testing.T) {
+func TestPrepareValuesFile_AutomationRuntimeFollowsCapability(t *testing.T) {
 	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(valuesPath, []byte("config: {}\nactionRuntime: {}\n"), 0o640); err != nil {
+	if err := os.WriteFile(valuesPath, []byte("config: {}\nautomationRuntime: {}\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	catalog := productconfig.ProfileCatalog{

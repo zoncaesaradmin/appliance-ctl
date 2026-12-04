@@ -52,10 +52,10 @@ const (
 	// from HostAgentDirOwnerUID even though both are non-root appliance
 	// identities — never reuse service UIDs across components.
 	InferenceDirOwnerUID = 10006
-	// ActionRuntimeDirOwnerUID is the fixed numeric identity for the
-	// action-runtime pod (metadata-bundle + DSL execution). Distinct from
+	// AutomationRuntimeDirOwnerUID is the fixed numeric identity for the
+	// automation-runtime pod (metadata-bundle + DSL execution). Distinct from
 	// InferenceDirOwnerUID — never reuse service UIDs across components.
-	ActionRuntimeDirOwnerUID = 10007
+	AutomationRuntimeDirOwnerUID = 10007
 	// GeoDataAPIDirOwnerUID is the fixed numeric identity for the Geo API pod.
 	GeoDataAPIDirOwnerUID = 10008
 	// BlobStorageDirOwnerUID is the fixed numeric identity for the local
@@ -108,9 +108,9 @@ const (
 	// GeoDataAPILogDir is the host-visible Geo data API log directory under
 	// the shared appliance log tree.
 	GeoDataAPILogDir = "/data/zon/logs/geo-data-api"
-	// ActionRuntimeLogDir is the host-visible action-runtime log
+	// AutomationRuntimeLogDir is the host-visible automation-runtime log
 	// directory under the shared appliance log tree.
-	ActionRuntimeLogDir = "/data/zon/logs/action-runtime"
+	AutomationRuntimeLogDir = "/data/zon/logs/automation-runtime"
 	// InferenceModelsDir is the host-visible model-weight tree mounted into
 	// the inference runtime at /models (filled by zonctl models-import).
 	InferenceModelsDir = "/data/zon/inference/models"
@@ -171,9 +171,9 @@ func ServiceLogDirs(includeArtifact, includeFiles, includeDNS, includeInference 
 	}
 	if actionsEnabled {
 		dirs = append(dirs, OwnedDir{
-			CheckID: "action-runtime-log-directory-owned",
-			Path:    ActionRuntimeLogDir,
-			UID:     ActionRuntimeDirOwnerUID,
+			CheckID: "automation-runtime-log-directory-owned",
+			Path:    AutomationRuntimeLogDir,
+			UID:     AutomationRuntimeDirOwnerUID,
 			GID:     ApplianceSharedFSGID,
 			Mode:    ServiceLogDirMode,
 		})

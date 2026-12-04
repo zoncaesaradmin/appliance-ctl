@@ -25,7 +25,7 @@ const (
 	ProfileTraining      = "training"
 
 	// ControlPlaneAppsNamespace hosts ui-server, host-agent, and
-	// action-runtime. controlplane itself uses defaultChartNamespace
+	// automation-runtime. controlplane itself uses defaultChartNamespace
 	// (ace-control).
 	ControlPlaneAppsNamespace = "ace-apps"
 	// ApplicationCoreNamespace hosts shared application prerequisites such as
@@ -577,12 +577,12 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	delete(config, "buildCatalog")
 	delete(config, "allowedGitSourceHosts")
 	values["config"] = config
-	actionRuntime, _ := values["actionRuntime"].(map[string]any)
-	if actionRuntime == nil {
-		actionRuntime = map[string]any{}
+	automationRuntime, _ := values["automationRuntime"].(map[string]any)
+	if automationRuntime == nil {
+		automationRuntime = map[string]any{}
 	}
-	actionRuntime["enabled"] = HasCapabilityInCatalog(effectiveProfile, CapabilityAutomations, profileCatalog)
-	values["actionRuntime"] = actionRuntime
+	automationRuntime["enabled"] = HasCapabilityInCatalog(effectiveProfile, CapabilityAutomations, profileCatalog)
+	values["automationRuntime"] = automationRuntime
 	channelIntegration, _ := values["channelIntegration"].(map[string]any)
 	if channelIntegration == nil {
 		channelIntegration = map[string]any{}

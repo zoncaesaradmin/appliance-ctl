@@ -689,12 +689,12 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if metadataBundlesDir == "" {
 		metadataBundlesDir = hostdirs.MetadataBundlesDir
 	}
-	if err := o.EnsureOwnedDir(metadataBundlesDir, hostdirs.ActionRuntimeDirOwnerUID, hostdirs.ApplianceSharedFSGID, hostdirs.SharedWritableDirMode); err != nil {
+	if err := o.EnsureOwnedDir(metadataBundlesDir, hostdirs.AutomationRuntimeDirOwnerUID, hostdirs.ApplianceSharedFSGID, hostdirs.SharedWritableDirMode); err != nil {
 		return nil, checks, fmt.Errorf("install: prepare metadata-bundles directory: %w", err)
 	}
 	checks = append(checks, evidence.Check{
 		ID: "metadata-bundles-directory-owned", Category: "host", Status: evidence.StatusPass,
-		Message:   fmt.Sprintf("%s owned by %d:%d", metadataBundlesDir, hostdirs.ActionRuntimeDirOwnerUID, hostdirs.ApplianceSharedFSGID),
+		Message:   fmt.Sprintf("%s owned by %d:%d", metadataBundlesDir, hostdirs.AutomationRuntimeDirOwnerUID, hostdirs.ApplianceSharedFSGID),
 		Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 	})
 	metadataVersion, metadataDigest, err := stageMetadataBundle(
@@ -1525,10 +1525,10 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 	}
 
-	// ui-server / host-agent / action-runtime live in ace-apps (chart appsNamespace).
+	// ui-server / host-agent / automation-runtime live in ace-apps (chart appsNamespace).
 
 	if resolved.AutomationsEnabled {
-		// action-runtime mounts secrets.keysSecretName in the apps namespace; K8s
+		// automation-runtime mounts secrets.keysSecretName in the apps namespace; K8s
 		// Secrets are namespaced, so mirror the control-plane keys Secret only after
 		// the ace-control release has created the source namespace/secret.
 		keysReplica, keysReplicaErr := helm.EnsureKeysSecretReplica(ctx, o.HelmRun, opts.KubeconfigPath,
@@ -1620,7 +1620,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			deploy    string
 			id        string
 			namespace string
-		}{deploy: "action-runtime", id: "appliance-action-runtime-ready", namespace: productconfig.ControlPlaneAppsNamespace})
+		}{deploy: "automation-runtime", id: "appliance-automation-runtime-ready", namespace: productconfig.ControlPlaneAppsNamespace})
 	}
 	if resolved.ChannelIntegrationsEnabled {
 		waits = append(waits, struct {
