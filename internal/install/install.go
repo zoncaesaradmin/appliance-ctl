@@ -1484,6 +1484,22 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.ControlPlaneAppsNamespace, nil); err != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: prepare apps namespace %s: %w", productconfig.ControlPlaneAppsNamespace, err), cleanupOnFailure())
 	}
+	if resolved.ProviderManagementEnabled {
+		providerDatabaseReplica, providerDatabaseErr := helm.EnsureProviderDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "provider-database-connection")
+		checks = append(checks, providerDatabaseReplica.Checks...)
+		if providerDatabaseErr != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", providerDatabaseErr), cleanupOnFailure(providerDatabaseReplica.Cleanup))
+		}
+		rollbacks = append(rollbacks, providerDatabaseReplica.Cleanup)
+	}
+	if resolved.CommerceEnabled || resolved.ProviderManagementEnabled {
+		offeringDatabaseReplica, offeringDatabaseErr := helm.EnsureOfferingDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "offering-database-connection")
+		checks = append(checks, offeringDatabaseReplica.Checks...)
+		if offeringDatabaseErr != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", offeringDatabaseErr), cleanupOnFailure(offeringDatabaseReplica.Cleanup))
+		}
+		rollbacks = append(rollbacks, offeringDatabaseReplica.Cleanup)
+	}
 	if resolved.ApplicationIdentityEnabled {
 		identitySecret, identityErr := helm.EnsureApplicationIdentitySecret(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.ControlPlaneAppsNamespace, "application-identity-secrets")
 		checks = append(checks, identitySecret.Checks...)

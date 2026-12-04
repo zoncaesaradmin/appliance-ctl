@@ -148,10 +148,12 @@ func databaseDumpCommand() string {
 	return `set -eu
 pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /tmp/controlplane.dump
 files=controlplane.dump
-if psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT 1 FROM pg_database WHERE datname = 'geodata'" | grep -q 1; then
-  pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d geodata -f /tmp/geodata.dump
-  files="$files geodata.dump"
-fi
+for database in geodata provider offering; do
+  if psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT 1 FROM pg_database WHERE datname = '$database'" | grep -q 1; then
+    pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$database" -f "/tmp/$database.dump"
+    files="$files $database.dump"
+  fi
+done
 tar -C /tmp -cf - $files`
 }
 
@@ -178,18 +180,24 @@ if tar -tf /tmp/recovery-set.dump >/dev/null 2>&1; then
   psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE IF EXISTS \"$POSTGRES_DB\";"
   psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\";"
   pg_restore --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" /tmp/recovery-dbs/controlplane.dump
-  if [ -s /tmp/recovery-dbs/geodata.dump ]; then
-    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'geodata' AND pid <> pg_backend_pid();"
-    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'DROP DATABASE IF EXISTS geodata'
-    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'CREATE DATABASE geodata OWNER geo'
-    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d geodata -c 'CREATE EXTENSION IF NOT EXISTS postgis'
-    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d geodata -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
-      # The freshly created PostGIS extension already owns and seeds
-      # spatial_ref_sys.  Do not ask the non-superuser geo role to restore
-      # that extension-owned table's data.
-      pg_restore -l /tmp/recovery-dbs/geodata.dump | grep -v ' EXTENSION ' | grep -v ' TABLE DATA public spatial_ref_sys ' > /tmp/recovery-dbs/geodata.list
-    pg_restore --use-list=/tmp/recovery-dbs/geodata.list --no-owner --no-acl --role=geo -U "$POSTGRES_USER" -d geodata /tmp/recovery-dbs/geodata.dump
-  fi
+  for database in geodata provider offering; do
+    if [ -s "/tmp/recovery-dbs/$database.dump" ]; then
+      owner="$database"
+      [ "$database" = geodata ] && owner=geo
+      psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$database' AND pid <> pg_backend_pid();"
+      psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP DATABASE IF EXISTS \"$database\""
+      psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE DATABASE \"$database\" OWNER \"$owner\""
+      if [ "$database" = geodata ]; then
+        psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$database" -c 'CREATE EXTENSION IF NOT EXISTS postgis'
+        psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$database" -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
+        pg_restore -l "/tmp/recovery-dbs/$database.dump" | grep -v ' EXTENSION ' | grep -v ' TABLE DATA public spatial_ref_sys ' > "/tmp/recovery-dbs/$database.list"
+        pg_restore --use-list="/tmp/recovery-dbs/$database.list" --no-owner --no-acl --role="$owner" -U "$POSTGRES_USER" -d "$database" "/tmp/recovery-dbs/$database.dump"
+      else
+        psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$database" -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
+        pg_restore --no-owner --no-acl --role="$owner" -U "$POSTGRES_USER" -d "$database" "/tmp/recovery-dbs/$database.dump"
+      fi
+    fi
+  done
   rm -rf /tmp/recovery-set.dump /tmp/recovery-dbs
 else
   psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$POSTGRES_DB' AND pid <> pg_backend_pid();"
@@ -206,10 +214,14 @@ func databaseVerifyRestoreCommand() string {
   tar -xf /tmp/database.dump -C /tmp/recovery-dbs
   pg_restore --list /tmp/recovery-dbs/controlplane.dump >/dev/null
   pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/recovery-dbs/controlplane.dump
-  if [ -s /tmp/recovery-dbs/geodata.dump ]; then
-    psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'CREATE DATABASE geodata'
-    pg_restore --no-owner --no-acl -U postgres -d geodata /tmp/recovery-dbs/geodata.dump
-  fi
+  for database in geodata provider offering; do
+    if [ -s "/tmp/recovery-dbs/$database.dump" ]; then
+      owner="$database"
+      [ "$database" = geodata ] && owner=geo
+      psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE \"$database\" OWNER \"$owner\""
+      pg_restore --no-owner --no-acl --role="$owner" -U postgres -d "$database" "/tmp/recovery-dbs/$database.dump"
+    fi
+  done
 else
   pg_restore --list /tmp/database.dump >/dev/null && pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/database.dump
 fi`

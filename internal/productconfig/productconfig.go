@@ -439,10 +439,11 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		return "", func() {}, fmt.Errorf("product config: channel-integrations capability requires a bundled registry.local/channel-integration@sha256 image reference; got %q", channelIntegrationImageReference)
 	}
 	commerceEnabled := HasCapabilityInCatalog(effectiveProfile, CapabilityCommerce, profileCatalog)
-	if commerceEnabled && !validOfferingSvcImageDigest(offeringSvcImageReference) {
-		return "", func() {}, fmt.Errorf("product config: commerce capability requires a bundled registry.local/offering-svc@sha256 image reference; got %q", offeringSvcImageReference)
-	}
 	providerManagementEnabled := HasCapabilityInCatalog(effectiveProfile, CapabilityProviderManagement, profileCatalog)
+	offeringEnabled := commerceEnabled || providerManagementEnabled
+	if offeringEnabled && !validOfferingSvcImageDigest(offeringSvcImageReference) {
+		return "", func() {}, fmt.Errorf("product config: offering or provider capability requires a bundled registry.local/offering-svc@sha256 image reference; got %q", offeringSvcImageReference)
+	}
 	if providerManagementEnabled && !validProviderSvcImageDigest(providerSvcImageReference) {
 		return "", func() {}, fmt.Errorf("product config: provider-management capability requires a bundled registry.local/provider-svc@sha256 image reference; got %q", providerSvcImageReference)
 	}
@@ -629,12 +630,19 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	if offeringSvc == nil {
 		offeringSvc = map[string]any{}
 	}
-	offeringSvc["enabled"] = commerceEnabled
+	offeringSvc["enabled"] = offeringEnabled
+	offeringDatabase, _ := offeringSvc["database"].(map[string]any)
+	if offeringDatabase == nil {
+		offeringDatabase = map[string]any{}
+	}
+	offeringDatabase["connectionSecretName"] = "offering-database-connection"
+	offeringDatabase["connectionSecretKey"] = "dsn"
+	offeringSvc["database"] = offeringDatabase
 	offeringSvcIngress, _ := offeringSvc["ingress"].(map[string]any)
 	if offeringSvcIngress == nil {
 		offeringSvcIngress = map[string]any{}
 	}
-	if commerceEnabled {
+	if offeringEnabled {
 		offeringSvcIngress["host"] = publicOriginHost
 		if tlsTermination == "cloudflare" {
 			offeringSvcIngress["entryPoints"] = []string{"web"}
@@ -649,7 +657,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	if offeringSvcImage == nil {
 		offeringSvcImage = map[string]any{}
 	}
-	if commerceEnabled {
+	if offeringEnabled {
 		offeringSvcImage["reference"] = offeringSvcImageReference
 	}
 	offeringSvc["image"] = offeringSvcImage
@@ -658,6 +666,13 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		providerSvc = map[string]any{}
 	}
 	providerSvc["enabled"] = providerManagementEnabled
+	providerDatabase, _ := providerSvc["database"].(map[string]any)
+	if providerDatabase == nil {
+		providerDatabase = map[string]any{}
+	}
+	providerDatabase["connectionSecretName"] = "provider-database-connection"
+	providerDatabase["connectionSecretKey"] = "dsn"
+	providerSvc["database"] = providerDatabase
 	providerSvcIngress, _ := providerSvc["ingress"].(map[string]any)
 	if providerSvcIngress == nil {
 		providerSvcIngress = map[string]any{}
@@ -784,6 +799,20 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		geoDatabase["username"] = "geo"
 		geoDatabase["credentialsSecretName"] = "geo-database-connection"
 		local["geoDatabase"] = geoDatabase
+		providerDatabase := map[string]any{
+			"enabled":               providerManagementEnabled,
+			"name":                  "provider",
+			"username":              "provider",
+			"credentialsSecretName": "provider-database-connection",
+		}
+		offeringDatabase := map[string]any{
+			"enabled":               offeringEnabled,
+			"name":                  "offering",
+			"username":              "offering",
+			"credentialsSecretName": "offering-database-connection",
+		}
+		local["providerDatabase"] = providerDatabase
+		local["offeringDatabase"] = offeringDatabase
 		postgres["local"] = local
 		database["postgres"] = postgres
 		values["database"] = database

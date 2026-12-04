@@ -936,6 +936,19 @@ func EnsureGeoDatabaseConnectionReplica(ctx context.Context, run cli.Runner, kub
 		[]string{"password", "dsn"}, "geodata database connection", "chart-prereq-geodata-connection-replica")
 }
 
+// EnsureProviderDatabaseConnectionReplica and EnsureOfferingDatabaseConnectionReplica
+// keep the logical service databases isolated while the appliance uses one
+// local PostgreSQL instance. The source credentials remain infrastructure-owned.
+func EnsureProviderDatabaseConnectionReplica(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, targetNamespace, secretName string) (PreparedRelease, error) {
+	return ensureSecretDataReplica(ctx, run, kubeconfig, sourceNamespace, targetNamespace, secretName,
+		[]string{"password", "dsn"}, "provider database connection", "chart-prereq-provider-database-connection-replica")
+}
+
+func EnsureOfferingDatabaseConnectionReplica(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, targetNamespace, secretName string) (PreparedRelease, error) {
+	return ensureSecretDataReplica(ctx, run, kubeconfig, sourceNamespace, targetNamespace, secretName,
+		[]string{"password", "dsn"}, "offering database connection", "chart-prereq-offering-database-connection-replica")
+}
+
 func ensureSecretDataReplica(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, targetNamespace, secretName string, keys []string, description, checkID string) (PreparedRelease, error) {
 	return ensureSecretDataReplicaNamed(ctx, run, kubeconfig, sourceNamespace, secretName, targetNamespace, secretName, keys, description, checkID)
 }

@@ -818,6 +818,30 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, failErr
 		}
 	}
+	if resolved.ProviderManagementEnabled {
+		providerDatabaseReplica, providerDatabaseErr := helm.EnsureProviderDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "provider-database-connection")
+		checks = append(checks, providerDatabaseReplica.Checks...)
+		if providerDatabaseErr != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", providerDatabaseErr), func() []evidence.Check {
+				_ = providerDatabaseReplica.Cleanup()
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+	}
+	if resolved.CommerceEnabled || resolved.ProviderManagementEnabled {
+		offeringDatabaseReplica, offeringDatabaseErr := helm.EnsureOfferingDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "offering-database-connection")
+		checks = append(checks, offeringDatabaseReplica.Checks...)
+		if offeringDatabaseErr != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", offeringDatabaseErr), func() []evidence.Check {
+				_ = offeringDatabaseReplica.Cleanup()
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+	}
 
 	keysReplica, keysReplicaErr := helm.EnsureKeysSecretReplica(ctx, o.HelmRun, opts.KubeconfigPath,
 		opts.ChartNamespace, productconfig.ControlPlaneAppsNamespace, "appliance-keys")

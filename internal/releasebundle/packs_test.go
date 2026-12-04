@@ -29,7 +29,8 @@ func TestDeliveryPacksAreDisjoint(t *testing.T) {
 	}
 	for _, tc := range cases {
 		for _, pack := range []string{PackFoundation, PackAppStack, PackProviderStack, PackGeoStack, PackStorageNetwork, PackDeviceUser, PackStdLLM, PackOpenWebUI} {
-			if got := entryBelongsToPack(tc.entry, pack); got != (pack == tc.pack) {
+			sharedOffering := strings.Contains(tc.entry.ImageReference, "offering-svc") && (pack == PackAppStack || pack == PackProviderStack)
+			if got := entryBelongsToPack(tc.entry, pack); got != (pack == tc.pack || sharedOffering) {
 				t.Errorf("entry %+v belongs to %s = %v, want owner %s", tc.entry, pack, got, tc.pack)
 			}
 		}
@@ -40,7 +41,7 @@ func TestProviderStackPackRequiresProviderService(t *testing.T) {
 	if err := validateInstallableBundle(nil, PackProviderStack); err == nil {
 		t.Fatal("empty provider-stack pack accepted")
 	}
-	entries := []manifestEntry{{Component: "oci-images", ImageReference: "registry.local/provider-svc@sha256:" + strings.Repeat("a", 64)}}
+	entries := []manifestEntry{{Component: "oci-images", ImageReference: "registry.local/provider-svc@sha256:" + strings.Repeat("a", 64)}, {Component: "oci-images", ImageReference: "registry.local/offering-svc@sha256:" + strings.Repeat("b", 64)}}
 	if err := validateInstallableBundle(entries, PackProviderStack); err != nil {
 		t.Fatalf("provider-stack pack rejected: %v", err)
 	}

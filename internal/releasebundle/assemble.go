@@ -968,14 +968,17 @@ func validateInstallableBundle(entries []manifestEntry, pack string) error {
 		}
 		return nil
 	case PackProviderStack:
-		var hasProviderSvc bool
+		var hasProviderSvc, hasOfferingSvc bool
 		for _, entry := range entries {
 			if entry.Component == "oci-images" && isCanonicalProviderSvcReference(entry.ImageReference) {
 				hasProviderSvc = true
 			}
+			if entry.Component == "oci-images" && isCanonicalOfferingSvcReference(entry.ImageReference) {
+				hasOfferingSvc = true
+			}
 		}
-		if !hasProviderSvc {
-			return fmt.Errorf("releasebundle: provider-stack pack requires provider-svc image")
+		if !hasProviderSvc || !hasOfferingSvc {
+			return fmt.Errorf("releasebundle: provider-stack pack requires provider-svc and offering-svc images")
 		}
 		return nil
 	case PackGeoStack:
@@ -1138,7 +1141,8 @@ func entryIsProviderStack(entry EntryConfig) bool {
 	target := strings.ToLower(filepath.ToSlash(entry.TargetPath))
 	ref := strings.ToLower(strings.TrimSpace(entry.ImageReference))
 	sourceBase := strings.ToLower(filepath.Base(entry.SourcePath))
-	return strings.Contains(ref, "/provider-svc@") || strings.Contains(target, "provider-svc") || strings.Contains(sourceBase, "provider-svc")
+	return strings.Contains(ref, "/provider-svc@") || strings.Contains(target, "provider-svc") || strings.Contains(sourceBase, "provider-svc") ||
+		strings.Contains(ref, "/offering-svc@") || strings.Contains(target, "offering-svc") || strings.Contains(sourceBase, "offering-svc")
 }
 
 func isCanonicalChannelIntegrationReference(ref string) bool {
