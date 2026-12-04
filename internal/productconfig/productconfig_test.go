@@ -113,12 +113,12 @@ func TestPrepareValuesFile_ActionRuntimeFollowsCapability(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalog := productconfig.ProfileCatalog{
-		"with-actions":    {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityActions}},
-		"without-actions": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase}},
+		"with-automations":    {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityAutomations}},
+		"without-automations": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase}},
 	}
 	for profile, want := range map[string]string{
-		"with-actions":    "enabled: true",
-		"without-actions": "enabled: false",
+		"with-automations":    "enabled: true",
+		"without-automations": "enabled: false",
 	} {
 		t.Run(profile, func(t *testing.T) {
 			rendered, cleanup, err := productconfig.PrepareValuesFile(
@@ -193,7 +193,7 @@ func TestPrepareValuesFileForRuntimeWithPublicOrigin_CloudflareUsesHTTPChannelRo
 		t.Fatal(err)
 	}
 	catalog := productconfig.ProfileCatalog{
-		"application-core": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityHost, productconfig.CapabilityActions, productconfig.CapabilityChannelIntegrations}},
+		"application-core": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityHost, productconfig.CapabilityAutomations, productconfig.CapabilityChannelIntegrations}},
 	}
 	runtime := runtimeconfig.Selection{}
 	rendered, cleanup, err := productconfig.PrepareValuesFileForRuntimeWithPublicOrigin(valuesPath, "application-core", catalog, hostAgentImage, "big-machine", "appliance.internal", "", runtime, false, "https://local-app.zonited.com", "cloudflare", "", blobStorageImage, "", channelIntegrationImage)
@@ -222,7 +222,7 @@ func TestPrepareValuesFileForRuntimeWithPublicOriginsSeparatesChannelHost(t *tes
 		t.Fatal(err)
 	}
 	catalog := productconfig.ProfileCatalog{
-		"application-core": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityHost, productconfig.CapabilityActions, productconfig.CapabilityChannelIntegrations}},
+		"application-core": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityHost, productconfig.CapabilityAutomations, productconfig.CapabilityChannelIntegrations}},
 	}
 	runtime := runtimeconfig.Selection{}
 	rendered, cleanup, err := productconfig.PrepareValuesFileForRuntimeWithPublicOrigins(valuesPath, "application-core", catalog, hostAgentImage, "big-machine", "appliance.internal", "", runtime, false, "https://app.zonited.com", "https://channels.zonited.com", "cloudflare", "", blobStorageImage, "", channelIntegrationImage)

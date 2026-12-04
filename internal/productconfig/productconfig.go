@@ -99,7 +99,7 @@ type Capability string
 
 const (
 	CapabilityBase                Capability = "base"
-	CapabilityActions             Capability = "actions"
+	CapabilityAutomations         Capability = "automations"
 	CapabilityChannelIntegrations Capability = "channel-integrations"
 	CapabilityCommerce            Capability = "commerce"
 	CapabilityProviderManagement  Capability = "provider-management"
@@ -581,7 +581,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	if actionRuntime == nil {
 		actionRuntime = map[string]any{}
 	}
-	actionRuntime["enabled"] = HasCapabilityInCatalog(effectiveProfile, CapabilityActions, profileCatalog)
+	actionRuntime["enabled"] = HasCapabilityInCatalog(effectiveProfile, CapabilityAutomations, profileCatalog)
 	values["actionRuntime"] = actionRuntime
 	channelIntegration, _ := values["channelIntegration"].(map[string]any)
 	if channelIntegration == nil {

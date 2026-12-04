@@ -139,7 +139,7 @@ func TestServiceLogDirs_OmitsActionRuntimeLogDirectoryWithoutCapability(t *testi
 	dirs := hostdirs.ServiceLogDirs(false, false, false, false, false, false)
 	for _, dir := range dirs {
 		if dir.Path == hostdirs.ActionRuntimeLogDir {
-			t.Fatalf("action runtime log directory must be absent without actions capability: %#v", dirs)
+			t.Fatalf("action runtime log directory must be absent without automations capability: %#v", dirs)
 		}
 	}
 }

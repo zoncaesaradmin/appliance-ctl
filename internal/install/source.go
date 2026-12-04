@@ -30,7 +30,7 @@ type Resolved struct {
 	EffectiveProfile           string
 	ProfileCatalog             productconfig.ProfileCatalog
 	Modules                    []productconfig.ModuleDescriptor
-	ActionsEnabled             bool
+	AutomationsEnabled         bool
 	ChannelIntegrationsEnabled bool
 	CommerceEnabled            bool
 	ProviderManagementEnabled  bool
@@ -209,7 +209,7 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		return Resolved{}, checks, fmt.Errorf("install: %w", err)
 	}
 	resolvedModules := productconfig.ResolveModulesWithCatalog(effectiveProfile, profileCatalog, productconfig.AlwaysEntitled{}, moduleCatalog)
-	actionsEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityActions, profileCatalog)
+	automationsEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityAutomations, profileCatalog)
 	lanDiscoveryEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityLANDiscovery, profileCatalog)
 	// Direct application endpoints require the same deviceuser host-agent
 	// boundary as Wi-Fi and host details, even when the profile omits the
@@ -417,7 +417,7 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		EffectiveProfile:                  effectiveProfile,
 		ProfileCatalog:                    profileCatalog,
 		Modules:                           moduleCatalog,
-		ActionsEnabled:                    actionsEnabled,
+		AutomationsEnabled:                automationsEnabled,
 		ChannelIntegrationsEnabled:        channelIntegrationsEnabled,
 		CommerceEnabled:                   commerceEnabled,
 		ProviderManagementEnabled:         providerManagementEnabled,

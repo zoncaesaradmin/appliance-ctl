@@ -1147,7 +1147,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		resolved.DNSEnabled,
 		resolved.InferenceEnabled,
 		resolved.HostEnabled,
-		resolved.ActionsEnabled,
+		resolved.AutomationsEnabled,
 		resolved.GeoEnabled,
 	) {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
@@ -1527,7 +1527,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 
 	// ui-server / host-agent / action-runtime live in ace-apps (chart appsNamespace).
 
-	if resolved.ActionsEnabled {
+	if resolved.AutomationsEnabled {
 		// action-runtime mounts secrets.keysSecretName in the apps namespace; K8s
 		// Secrets are namespaced, so mirror the control-plane keys Secret only after
 		// the ace-control release has created the source namespace/secret.
@@ -1615,7 +1615,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	}{
 		{deploy: "ui-server", id: "appliance-ui-ready", namespace: productconfig.ControlPlaneAppsNamespace},
 	}
-	if resolved.ActionsEnabled {
+	if resolved.AutomationsEnabled {
 		waits = append(waits, struct {
 			deploy    string
 			id        string

@@ -17,12 +17,12 @@ import (
 // install/upgrade fixtures.
 func InstallTestProfileCatalog() map[string][]string {
 	return map[string][]string{
-		"core":           {"base", "actions", "lan-discovery", "files"},
-		"storage":        {"base", "actions", "lan-discovery", "host", "files", "artifact"},
-		"landns":         {"base", "actions", "lan-discovery", "host", "files", "dns"},
-		"storage-landns": {"base", "actions", "lan-discovery", "host", "files", "artifact", "dns"},
-		"lanllm":         {"base", "actions", "lan-discovery", "inference"},
-		"training":       {"base", "actions", "lan-discovery", "files", "video", "guest-access", "focus-content", "plaintext-http"},
+		"core":           {"base", "automations", "lan-discovery", "files"},
+		"storage":        {"base", "automations", "lan-discovery", "host", "files", "artifact"},
+		"landns":         {"base", "automations", "lan-discovery", "host", "files", "dns"},
+		"storage-landns": {"base", "automations", "lan-discovery", "host", "files", "artifact", "dns"},
+		"lanllm":         {"base", "automations", "lan-discovery", "inference"},
+		"training":       {"base", "automations", "lan-discovery", "files", "video", "guest-access", "focus-content", "plaintext-http"},
 	}
 }
 
@@ -108,8 +108,8 @@ func installTestCapabilitiesYAML() string {
   base:
     displayName: Base
     requires: []
-  actions:
-    displayName: Actions
+  automations:
+    displayName: Automations
     requires: [base]
   host:
     displayName: Host

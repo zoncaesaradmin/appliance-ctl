@@ -143,7 +143,7 @@ type OwnedDir struct {
 }
 
 // ServiceLogDirs returns the host-visible log directories the selected
-// capability set requires. Control-plane and UI always exist; actions
+// capability set requires. Control-plane and UI always exist; automations
 // runtime, host-agent, registry logs, DNS, and
 // inference logs are added only when those capabilities are enabled.
 // The files capability stores objects in foundation blob-storage, so it does

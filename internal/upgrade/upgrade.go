@@ -891,7 +891,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 
 	var keysReplica helm.PreparedRelease
-	if resolved.ActionsEnabled {
+	if resolved.AutomationsEnabled {
 		var keysReplicaErr error
 		keysReplica, keysReplicaErr = helm.EnsureKeysSecretReplica(ctx, o.HelmRun, opts.KubeconfigPath,
 			opts.ChartNamespace, productconfig.ControlPlaneAppsNamespace, "appliance-keys")
@@ -1490,7 +1490,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			release    helm.ChartRelease
 		}{deployment: "auth-service", checkID: "application-auth-ready", namespace: productconfig.ApplicationCoreNamespace, release: aceAppCoreRelease})
 	}
-	if resolved.ActionsEnabled {
+	if resolved.AutomationsEnabled {
 		applicationWaits = append(applicationWaits, struct {
 			deployment string
 			checkID    string

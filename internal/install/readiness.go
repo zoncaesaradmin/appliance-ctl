@@ -29,7 +29,7 @@ func installationReadinessSummary(resolved Resolved, webUIEnabled bool) evidence
 	if resolved.ApplicationAuthEnabled {
 		apps = append(apps, "auth-service")
 	}
-	if resolved.ActionsEnabled {
+	if resolved.AutomationsEnabled {
 		apps = append(apps, "action-runtime")
 	}
 	if resolved.ChannelIntegrationsEnabled {
