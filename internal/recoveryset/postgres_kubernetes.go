@@ -194,7 +194,8 @@ if tar -tf /tmp/recovery-set.dump >/dev/null 2>&1; then
         pg_restore --use-list="/tmp/recovery-dbs/$database.list" --no-owner --no-acl --role="$owner" -U "$POSTGRES_USER" -d "$database" "/tmp/recovery-dbs/$database.dump"
       else
         psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$database" -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
-        pg_restore --no-owner --no-acl --role="$owner" -U "$POSTGRES_USER" -d "$database" "/tmp/recovery-dbs/$database.dump"
+        pg_restore -l "/tmp/recovery-dbs/$database.dump" | grep -v ' EXTENSION ' > "/tmp/recovery-dbs/$database.list"
+        pg_restore --use-list="/tmp/recovery-dbs/$database.list" --no-owner --no-acl --role="$owner" -U "$POSTGRES_USER" -d "$database" "/tmp/recovery-dbs/$database.dump"
       fi
     fi
   done
@@ -231,7 +232,8 @@ func databaseVerifyRestoreCommand() string {
         pg_restore --use-list="/tmp/recovery-dbs/$database.list" --no-owner --no-acl --role="$owner" -U postgres -d "$database" "/tmp/recovery-dbs/$database.dump"
       else
         psql -v ON_ERROR_STOP=1 -U postgres -d "$database" -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
-        pg_restore --no-owner --no-acl --role="$owner" -U postgres -d "$database" "/tmp/recovery-dbs/$database.dump"
+        pg_restore -l "/tmp/recovery-dbs/$database.dump" | grep -v ' EXTENSION ' > "/tmp/recovery-dbs/$database.list"
+        pg_restore --use-list="/tmp/recovery-dbs/$database.list" --no-owner --no-acl --role="$owner" -U postgres -d "$database" "/tmp/recovery-dbs/$database.dump"
       fi
     fi
   done

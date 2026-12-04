@@ -139,6 +139,8 @@ func TestDatabaseRestoreRecreatesControlPlaneDatabase(t *testing.T) {
 		`DROP DATABASE IF EXISTS \"$POSTGRES_DB\"`,
 		`CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\"`,
 		`grep -v ' TABLE DATA public spatial_ref_sys '`,
+		`pg_restore -l "/tmp/recovery-dbs/$database.dump" | grep -v ' EXTENSION '`,
+		`--use-list="/tmp/recovery-dbs/$database.list"`,
 	} {
 		if !strings.Contains(command, want) {
 			t.Fatalf("database restore command missing %q:\n%s", want, command)
@@ -158,6 +160,7 @@ func TestDatabaseVerifyRestoreCreatesApplicationRoles(t *testing.T) {
 		`CREATE EXTENSION IF NOT EXISTS postgis`,
 		`CREATE EXTENSION IF NOT EXISTS pgcrypto`,
 		`--use-list="/tmp/recovery-dbs/$database.list"`,
+		`pg_restore -l "/tmp/recovery-dbs/$database.dump" | grep -v ' EXTENSION '`,
 		`grep -v ' TABLE DATA public spatial_ref_sys '`,
 	} {
 		if !strings.Contains(command, want) {

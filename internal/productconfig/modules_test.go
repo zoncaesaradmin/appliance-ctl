@@ -61,6 +61,24 @@ func TestResolveModulesIncludesArtifactWhenEnabled(t *testing.T) {
 	}
 }
 
+func TestResolveModulesIncludesChannelIntegrationRoute(t *testing.T) {
+	catalog := productconfig.ProfileCatalog{
+		"application-core": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityChannelIntegrations}},
+	}
+	modules := productconfig.ResolveModulesWithCatalog("application-core", catalog, productconfig.AlwaysEntitled{}, productconfig.BuiltInModuleCatalog())
+	module, ok := productconfig.ModuleNamed(modules, productconfig.ModuleNameChannelIntegration)
+	if !ok {
+		t.Fatal("application-core modules should include channel-integration")
+	}
+	if len(module.Routes) != 1 {
+		t.Fatalf("channel-integration routes = %#v, want one route", module.Routes)
+	}
+	route := module.Routes[0]
+	if route.Method != "POST" || route.ExternalPath != "/api/v1/outreach/zonity-onboarding" || route.UpstreamPath != "/internal/v1/channel/outreach/operator" || route.Permission != "outreach.send" {
+		t.Fatalf("channel-integration route = %+v", route)
+	}
+}
+
 func TestResolveModulesIncludesDNSWhenEnabled(t *testing.T) {
 	modules := productconfig.ResolveModulesWithCatalog(productconfig.ProfileLANDNS, testProfileCatalog(), productconfig.AlwaysEntitled{}, productconfig.BuiltInModuleCatalog())
 	if !productconfig.ModuleEnabled(modules, productconfig.ModuleNameLANDNS) {

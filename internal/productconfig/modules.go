@@ -10,12 +10,13 @@ const (
 )
 
 const (
-	ModuleNameHostAgent        = "host-agent"
-	ModuleNameFiles            = "files"
-	ModuleNameArtifactRegistry = "artifact-registry"
-	ModuleNameLANDNS           = "lan-dns"
-	ModuleNameInferenceRuntime = "inference-runtime"
-	ModuleNameGeoDataAPI       = "geo-data-api"
+	ModuleNameHostAgent          = "host-agent"
+	ModuleNameFiles              = "files"
+	ModuleNameArtifactRegistry   = "artifact-registry"
+	ModuleNameLANDNS             = "lan-dns"
+	ModuleNameChannelIntegration = "channel-integration"
+	ModuleNameInferenceRuntime   = "inference-runtime"
+	ModuleNameGeoDataAPI         = "geo-data-api"
 )
 
 type ExecutionMode string
@@ -92,6 +93,19 @@ func BuiltInModuleCatalog() []ModuleDescriptor {
 				{Method: "PATCH", ExternalPath: "/api/v1/geo/{path...}", UpstreamPath: "/api/v1/geo/{path...}", Permission: "geo.write"},
 				{Method: "DELETE", ExternalPath: "/api/v1/geo/{path...}", UpstreamPath: "/api/v1/geo/{path...}", Permission: "geo.write"},
 			},
+		},
+		{
+			Name:                 ModuleNameChannelIntegration,
+			Kind:                 ModuleKindPlatform,
+			RequiredCapabilities: []Capability{CapabilityChannelIntegrations},
+			ExecutionMode:        ExecutionModeClusterService,
+			EntitlementKey:       ModuleNameChannelIntegration,
+			BaseURL:              "http://channel-integration.ace-apps.svc.cluster.local:8080",
+			SecurityClass:        SecurityClassRestricted,
+			Routes: []ModuleRoute{{
+				Method: "POST", ExternalPath: "/api/v1/outreach/zonity-onboarding",
+				UpstreamPath: "/internal/v1/channel/outreach/operator", Permission: "outreach.send",
+			}},
 		},
 		{
 			Name:                 ModuleNameHostAgent,
