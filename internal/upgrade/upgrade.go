@@ -852,44 +852,6 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		checks = append(checks, rollbackChecks...)
 		return nil, checks, failErr
 	}
-	if resolved.PostgresImageReference != "" && (resolved.ApplicationAuthEnabled || resolved.ApplicationIdentityEnabled || resolved.CommerceEnabled || resolved.ProviderManagementEnabled) {
-		databaseCoreReplica, databaseCoreErr := helm.EnsureControlPlaneDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath,
-			productconfig.InfrastructureNamespace, productconfig.ApplicationCoreNamespace, "controlplane-database-connection")
-		checks = append(checks, databaseCoreReplica.Checks...)
-		if databaseCoreErr != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", databaseCoreErr), func() []evidence.Check {
-				_ = databaseCoreReplica.Cleanup()
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
-	}
-	if resolved.ProviderManagementEnabled {
-		providerDatabaseReplica, providerDatabaseErr := helm.EnsureProviderDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "provider-database-connection")
-		checks = append(checks, providerDatabaseReplica.Checks...)
-		if providerDatabaseErr != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", providerDatabaseErr), func() []evidence.Check {
-				_ = providerDatabaseReplica.Cleanup()
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
-	}
-	if resolved.CommerceEnabled || resolved.ProviderManagementEnabled {
-		offeringDatabaseReplica, offeringDatabaseErr := helm.EnsureOfferingDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "offering-database-connection")
-		checks = append(checks, offeringDatabaseReplica.Checks...)
-		if offeringDatabaseErr != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", offeringDatabaseErr), func() []evidence.Check {
-				_ = offeringDatabaseReplica.Cleanup()
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
-	}
-
 	var keysReplica helm.PreparedRelease
 	if resolved.AutomationsEnabled {
 		var keysReplicaErr error
@@ -962,21 +924,6 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		}
 		channelRuntimeRollback = runtimeSecret.Cleanup
 	}
-	if (resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled || resolved.ApplicationAuthEnabled) && resolved.PostgresImageReference != "" {
-		dbReplica, dbReplicaErr := helm.EnsureControlPlaneDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "controlplane-database-connection")
-		checks = append(checks, dbReplica.Checks...)
-		if dbReplicaErr != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", dbReplicaErr), func() []evidence.Check {
-				_ = dbReplica.Cleanup()
-				_ = keysReplica.Cleanup()
-				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
-	}
-
 	if !opts.ApplicationOnly && strings.TrimSpace(opts.ImagePullRegistry.Registry) != "" {
 		if err := productconfig.InjectImagePullSecrets(preparedValuesPath, productconfig.ImagePullSecretName); err != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: inject image-pull secrets into values: %w", err), func() []evidence.Check {
@@ -1223,6 +1170,63 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			})
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
+		}
+		// The remaining database connection replicas depend on the credentials
+		// rendered by ace-infra. Keep them after the infrastructure release has
+		// been applied and its PostgreSQL workload is ready, matching install's
+		// dependency order and allowing upgrades to repair missing source Secrets.
+		if resolved.PostgresImageReference != "" && (resolved.ApplicationAuthEnabled || resolved.ApplicationIdentityEnabled || resolved.CommerceEnabled || resolved.ProviderManagementEnabled) {
+			databaseCoreReplica, databaseCoreErr := helm.EnsureControlPlaneDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath,
+				productconfig.InfrastructureNamespace, productconfig.ApplicationCoreNamespace, "controlplane-database-connection")
+			checks = append(checks, databaseCoreReplica.Checks...)
+			if databaseCoreErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", databaseCoreErr), func() []evidence.Check {
+					_ = databaseCoreReplica.Cleanup()
+					_ = cleanupPrepared()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
+		if resolved.ProviderManagementEnabled {
+			providerDatabaseReplica, providerDatabaseErr := helm.EnsureProviderDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "provider-database-connection")
+			checks = append(checks, providerDatabaseReplica.Checks...)
+			if providerDatabaseErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", providerDatabaseErr), func() []evidence.Check {
+					_ = providerDatabaseReplica.Cleanup()
+					_ = cleanupPrepared()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
+		if resolved.CommerceEnabled || resolved.ProviderManagementEnabled {
+			offeringDatabaseReplica, offeringDatabaseErr := helm.EnsureOfferingDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "offering-database-connection")
+			checks = append(checks, offeringDatabaseReplica.Checks...)
+			if offeringDatabaseErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", offeringDatabaseErr), func() []evidence.Check {
+					_ = offeringDatabaseReplica.Cleanup()
+					_ = cleanupPrepared()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
+		if (resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled || resolved.ApplicationAuthEnabled) && resolved.PostgresImageReference != "" {
+			dbReplica, dbReplicaErr := helm.EnsureControlPlaneDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "controlplane-database-connection")
+			checks = append(checks, dbReplica.Checks...)
+			if dbReplicaErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", dbReplicaErr), func() []evidence.Check {
+					_ = dbReplica.Cleanup()
+					_ = cleanupPrepared()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
 		}
 	}
 	logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost := targetArtifact, targetFiles, targetDNS, targetInference, resolved.HostEnabled
