@@ -594,7 +594,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		openWebUIImageReference = resolved.OpenWebUIImageReference
 		openWebUIGatewayImageReference = resolved.OpenWebUIGatewayImageReference
 	}
-	preparedValuesPath, cleanupPreparedValues, err := productconfig.PrepareValuesFileForRuntimeWithPublicOriginsAndAuthDeliveryModeAndModules(resolved.ConfigurationPath, effectiveProfile, resolved.ProfileCatalog, resolved.Modules, resolved.HostAgentImageReference, identity.Name, identity.Zone, nodeIPv4, selectedInferenceRuntime, webUIEnabled, opts.PublicOrigin, opts.ChannelIntegrationOrigin, opts.TLSTermination, opts.AuthServiceOTPDeliveryMode, resolved.ArtifactServerImageReference, resolved.BlobStorageImageReference, resolved.PostgresImageReference, resolved.ChannelIntegrationImageReference, resolved.OrderingImageReference, resolved.ApplicationIdentityImageReference, resolved.AuthServiceImageReference, resolved.PostGISImageReference)
+	preparedValuesPath, cleanupPreparedValues, err := productconfig.PrepareValuesFileForRuntimeWithPublicOriginsAndAuthDeliveryModeAndModules(resolved.ConfigurationPath, effectiveProfile, resolved.ProfileCatalog, resolved.Modules, resolved.HostAgentImageReference, identity.Name, identity.Zone, nodeIPv4, selectedInferenceRuntime, webUIEnabled, opts.PublicOrigin, opts.ChannelIntegrationOrigin, opts.TLSTermination, opts.AuthServiceOTPDeliveryMode, resolved.ArtifactServerImageReference, resolved.BlobStorageImageReference, resolved.PostgresImageReference, resolved.ChannelIntegrationImageReference, resolved.OfferingSvcImageReference, resolved.ApplicationIdentityImageReference, resolved.AuthServiceImageReference, resolved.PostGISImageReference)
 	if err != nil {
 		return nil, checks, fmt.Errorf("install: %w", err)
 	}
@@ -1636,7 +1636,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			deploy    string
 			id        string
 			namespace string
-		}{deploy: "ordering", id: "ordering-ready", namespace: productconfig.ControlPlaneAppsNamespace})
+		}{deploy: "offering-svc", id: "offering-svc-ready", namespace: productconfig.ControlPlaneAppsNamespace})
 	}
 	if resolved.ApplicationIdentityEnabled {
 		waits = append(waits, struct {

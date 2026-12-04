@@ -83,7 +83,7 @@ type Resolved struct {
 	OpenWebUIGatewayImageReference    string
 	MessageBrokerImageReference       string
 	ChannelIntegrationImageReference  string
-	OrderingImageReference            string
+	OfferingSvcImageReference         string
 	ApplicationIdentityImageReference string
 	AuthServiceImageReference         string
 
@@ -300,7 +300,7 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 	for _, e := range view.Entries("oci-images") {
 		name, requireReference := imageName(e)
 		category := images.CategoryApplication
-		if isArtifactServerImageReference(e.ImageReference) || isBlobStorageImageReference(e.ImageReference) || isPostgresImageReference(e.ImageReference) || isPostGISImageReference(e.ImageReference) || isChannelIntegrationImageReference(e.ImageReference) || isOrderingImageReference(e.ImageReference) || isApplicationIdentityImageReference(e.ImageReference) || isAuthServiceImageReference(e.ImageReference) || isDNSImageReference(e.ImageReference) || isInferenceRuntimeImageReference(e.ImageReference) || isInferenceManagerImageReference(e.ImageReference) || isOpenWebUIImageReference(e.ImageReference) || isOpenWebUIGatewayImageReference(e.ImageReference) || isMessageBrokerImageReference(e.ImageReference) {
+		if isArtifactServerImageReference(e.ImageReference) || isBlobStorageImageReference(e.ImageReference) || isPostgresImageReference(e.ImageReference) || isPostGISImageReference(e.ImageReference) || isChannelIntegrationImageReference(e.ImageReference) || isOfferingSvcImageReference(e.ImageReference) || isApplicationIdentityImageReference(e.ImageReference) || isAuthServiceImageReference(e.ImageReference) || isDNSImageReference(e.ImageReference) || isInferenceRuntimeImageReference(e.ImageReference) || isInferenceManagerImageReference(e.ImageReference) || isOpenWebUIImageReference(e.ImageReference) || isOpenWebUIGatewayImageReference(e.ImageReference) || isMessageBrokerImageReference(e.ImageReference) {
 			category = images.CategoryDependency
 		}
 		ociImages = append(ociImages, images.Image{Name: name, ArchivePath: e.Path, ExpectedDigest: e.Digest, Category: category, RequireReference: requireReference})
@@ -374,9 +374,9 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		}
 	}
 	commerceEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityCommerce, profileCatalog)
-	orderingImageReference := ""
+	offeringSvcImageReference := ""
 	if commerceEnabled {
-		orderingImageReference, err = requiredOrderingImageReference(view)
+		offeringSvcImageReference, err = requiredOfferingSvcImageReference(view)
 		if err != nil {
 			return Resolved{}, checks, fmt.Errorf("install: profile %q requires commerce capability but its image is missing: %w", effectiveProfile, err)
 		}
@@ -444,7 +444,7 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		OpenWebUIGatewayImageReference:    openWebUIGatewayImageReference,
 		MessageBrokerImageReference:       messageBrokerImageReference,
 		ChannelIntegrationImageReference:  channelIntegrationImageReference,
-		OrderingImageReference:            orderingImageReference,
+		OfferingSvcImageReference:         offeringSvcImageReference,
 		ApplicationIdentityImageReference: applicationIdentityImageReference,
 		AuthServiceImageReference:         authServiceImageReference,
 		K3sImages:                         k3sImages,
@@ -517,8 +517,8 @@ func isChannelIntegrationImageReference(ref string) bool {
 	return strings.HasPrefix(strings.TrimSpace(ref), "registry.local/channel-integration@sha256:")
 }
 
-func isOrderingImageReference(ref string) bool {
-	return strings.HasPrefix(strings.TrimSpace(ref), "registry.local/ordering@sha256:")
+func isOfferingSvcImageReference(ref string) bool {
+	return strings.HasPrefix(strings.TrimSpace(ref), "registry.local/offering-svc@sha256:")
 }
 
 func isApplicationIdentityImageReference(ref string) bool {
@@ -563,19 +563,19 @@ func requiredApplicationIdentityImageReference(b entrySource) (string, error) {
 	return found, nil
 }
 
-func requiredOrderingImageReference(b entrySource) (string, error) {
+func requiredOfferingSvcImageReference(b entrySource) (string, error) {
 	var found string
 	for _, e := range b.Entries("oci-images") {
-		if !isOrderingImageReference(e.ImageReference) {
+		if !isOfferingSvcImageReference(e.ImageReference) {
 			continue
 		}
 		if found != "" {
-			return "", fmt.Errorf("bundle has multiple ordering image references")
+			return "", fmt.Errorf("bundle has multiple offering-svc image references")
 		}
 		found = strings.TrimSpace(e.ImageReference)
 	}
 	if found == "" {
-		return "", fmt.Errorf("bundle has no registry.local/ordering@sha256 image")
+		return "", fmt.Errorf("bundle has no registry.local/offering-svc@sha256 image")
 	}
 	return found, nil
 }
@@ -991,7 +991,7 @@ func (r Resolved) FilterOCIImages(all []images.Image) []images.Image {
 		if isHostAgentImageReference(image.Name) && !r.HostEnabled {
 			continue
 		}
-		if strings.HasPrefix(image.Name, "registry.local/ordering@") && !r.CommerceEnabled {
+		if strings.HasPrefix(image.Name, "registry.local/offering-svc@") && !r.CommerceEnabled {
 			continue
 		}
 		if strings.HasPrefix(image.Name, "registry.local/application-identity@") && !r.ApplicationIdentityEnabled {
@@ -1031,7 +1031,7 @@ func (r Resolved) FilterApplicationOCIImages(all []images.Image) []images.Image 
 	for _, ref := range []string{
 		r.PostGISImageReference,
 		r.ChannelIntegrationImageReference,
-		r.OrderingImageReference,
+		r.OfferingSvcImageReference,
 		r.ApplicationIdentityImageReference,
 		r.AuthServiceImageReference,
 	} {

@@ -954,16 +954,16 @@ func validateInstallableBundle(entries []manifestEntry, pack string) error {
 		}
 		return nil
 	case PackAppStack:
-		var hasChannelIntegration, hasOrdering bool
+		var hasChannelIntegration, hasOfferingSvc bool
 		for _, entry := range entries {
 			if entry.Component != "oci-images" {
 				continue
 			}
 			hasChannelIntegration = hasChannelIntegration || isCanonicalChannelIntegrationReference(entry.ImageReference)
-			hasOrdering = hasOrdering || isCanonicalOrderingReference(entry.ImageReference)
+			hasOfferingSvc = hasOfferingSvc || isCanonicalOfferingSvcReference(entry.ImageReference)
 		}
-		if !hasChannelIntegration || !hasOrdering {
-			return fmt.Errorf("releasebundle: app-stack pack requires channel-integration and ordering images")
+		if !hasChannelIntegration || !hasOfferingSvc {
+			return fmt.Errorf("releasebundle: app-stack pack requires channel-integration and offering-svc images")
 		}
 		return nil
 	case PackGeoStack:
@@ -1117,15 +1117,15 @@ func entryIsAppStack(entry EntryConfig) bool {
 	ref := strings.ToLower(strings.TrimSpace(entry.ImageReference))
 	sourceBase := strings.ToLower(filepath.Base(entry.SourcePath))
 	return strings.Contains(ref, "channel-integration") || strings.Contains(target, "channel-integration") || strings.Contains(sourceBase, "channel-integration") ||
-		strings.Contains(ref, "/ordering@") || strings.Contains(target, "ordering") || strings.Contains(sourceBase, "ordering")
+		strings.Contains(ref, "/offering-svc@") || strings.Contains(target, "offering-svc") || strings.Contains(sourceBase, "offering-svc")
 }
 
 func isCanonicalChannelIntegrationReference(ref string) bool {
 	return isCanonicalRegistryLocalReference(strings.ToLower(strings.TrimSpace(ref)), "channel-integration")
 }
 
-func isCanonicalOrderingReference(ref string) bool {
-	return isCanonicalRegistryLocalReference(strings.ToLower(strings.TrimSpace(ref)), "ordering")
+func isCanonicalOfferingSvcReference(ref string) bool {
+	return isCanonicalRegistryLocalReference(strings.ToLower(strings.TrimSpace(ref)), "offering-svc")
 }
 
 func isCanonicalAuthServiceReference(ref string) bool {

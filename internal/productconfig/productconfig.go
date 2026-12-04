@@ -392,7 +392,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	blobStorageImageReference := ""
 	postgresImageReference := ""
 	channelIntegrationImageReference := ""
-	orderingImageReference := ""
+	offeringSvcImageReference := ""
 	applicationIdentityImageReference := ""
 	authServiceImageReference := ""
 	postGISImageReference := ""
@@ -409,7 +409,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		channelIntegrationImageReference = strings.TrimSpace(registry[3])
 	}
 	if len(registry) > 4 {
-		orderingImageReference = strings.TrimSpace(registry[4])
+		offeringSvcImageReference = strings.TrimSpace(registry[4])
 	}
 	if len(registry) > 5 {
 		applicationIdentityImageReference = strings.TrimSpace(registry[5])
@@ -434,8 +434,8 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		return "", func() {}, fmt.Errorf("product config: channel-integrations capability requires a bundled registry.local/channel-integration@sha256 image reference; got %q", channelIntegrationImageReference)
 	}
 	commerceEnabled := HasCapabilityInCatalog(effectiveProfile, CapabilityCommerce, profileCatalog)
-	if commerceEnabled && !validOrderingImageDigest(orderingImageReference) {
-		return "", func() {}, fmt.Errorf("product config: commerce capability requires a bundled registry.local/ordering@sha256 image reference; got %q", orderingImageReference)
+	if commerceEnabled && !validOfferingSvcImageDigest(offeringSvcImageReference) {
+		return "", func() {}, fmt.Errorf("product config: commerce capability requires a bundled registry.local/offering-svc@sha256 image reference; got %q", offeringSvcImageReference)
 	}
 	identityEnabled := HasCapabilityInCatalog(effectiveProfile, CapabilityApplicationIdentity, profileCatalog)
 	if identityEnabled && !validApplicationIdentityImageDigest(applicationIdentityImageReference) {
@@ -616,34 +616,34 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 		identityValues["deliveryMode"] = "local"
 	}
 	applicationServices["identity"] = identityValues
-	ordering, _ := applicationServices["ordering"].(map[string]any)
-	if ordering == nil {
-		ordering = map[string]any{}
+	offeringSvc, _ := applicationServices["offeringSvc"].(map[string]any)
+	if offeringSvc == nil {
+		offeringSvc = map[string]any{}
 	}
-	ordering["enabled"] = commerceEnabled
-	orderingIngress, _ := ordering["ingress"].(map[string]any)
-	if orderingIngress == nil {
-		orderingIngress = map[string]any{}
+	offeringSvc["enabled"] = commerceEnabled
+	offeringSvcIngress, _ := offeringSvc["ingress"].(map[string]any)
+	if offeringSvcIngress == nil {
+		offeringSvcIngress = map[string]any{}
 	}
 	if commerceEnabled {
-		orderingIngress["host"] = publicOriginHost
+		offeringSvcIngress["host"] = publicOriginHost
 		if tlsTermination == "cloudflare" {
-			orderingIngress["entryPoints"] = []string{"web"}
-			orderingIngress["tls"] = map[string]any{"enabled": false}
+			offeringSvcIngress["entryPoints"] = []string{"web"}
+			offeringSvcIngress["tls"] = map[string]any{"enabled": false}
 		} else {
-			orderingIngress["entryPoints"] = []string{"websecure"}
-			orderingIngress["tls"] = map[string]any{"enabled": true}
+			offeringSvcIngress["entryPoints"] = []string{"websecure"}
+			offeringSvcIngress["tls"] = map[string]any{"enabled": true}
 		}
 	}
-	ordering["ingress"] = orderingIngress
-	orderingImage, _ := ordering["image"].(map[string]any)
-	if orderingImage == nil {
-		orderingImage = map[string]any{}
+	offeringSvc["ingress"] = offeringSvcIngress
+	offeringSvcImage, _ := offeringSvc["image"].(map[string]any)
+	if offeringSvcImage == nil {
+		offeringSvcImage = map[string]any{}
 	}
 	if commerceEnabled {
-		orderingImage["reference"] = orderingImageReference
+		offeringSvcImage["reference"] = offeringSvcImageReference
 	}
-	ordering["image"] = orderingImage
+	offeringSvc["image"] = offeringSvcImage
 	identityService, _ := applicationServices["identity"].(map[string]any)
 	if identityService == nil {
 		identityService = map[string]any{}
@@ -685,7 +685,7 @@ func prepareValuesFileWithModules(baseValuesPath, profile string, profileCatalog
 	authService["image"] = authImage
 	applicationServices["auth"] = authService
 	applicationServices["identity"] = identityService
-	applicationServices["ordering"] = ordering
+	applicationServices["offeringSvc"] = offeringSvc
 	values["applicationServices"] = applicationServices
 	geo, _ := values["geo"].(map[string]any)
 	if geo == nil {
@@ -1536,8 +1536,8 @@ func validChannelIntegrationImageDigest(image string) bool {
 	return validRegistryLocalImageDigest(image, "channel-integration")
 }
 
-func validOrderingImageDigest(image string) bool {
-	return validRegistryLocalImageDigest(image, "ordering")
+func validOfferingSvcImageDigest(image string) bool {
+	return validRegistryLocalImageDigest(image, "offering-svc")
 }
 
 func validApplicationIdentityImageDigest(image string) bool {

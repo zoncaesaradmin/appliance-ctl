@@ -15,7 +15,7 @@ func TestDeliveryPacksAreDisjoint(t *testing.T) {
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/open-webui@sha256:pin"}, PackOpenWebUI},
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/open-webui-gateway@sha256:pin"}, PackOpenWebUI},
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/channel-integration@sha256:pin"}, PackAppStack},
-		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/ordering@sha256:pin"}, PackAppStack},
+		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/offering-svc@sha256:pin"}, PackAppStack},
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/geo-zone@sha256:pin"}, PackGeoStack},
 		{EntryConfig{Component: "oci-images", ImageReference: "registry.local/postgis@sha256:pin"}, PackFoundation},
 		{EntryConfig{Component: "chart", TargetPath: "chart/geo-zone-0.1.0.tgz"}, PackGeoStack},
@@ -41,7 +41,7 @@ func TestAppStackPackRequiresItsServices(t *testing.T) {
 	}
 	entries := []manifestEntry{
 		{Component: "oci-images", ImageReference: "registry.local/channel-integration@sha256:" + strings.Repeat("a", 64)},
-		{Component: "oci-images", ImageReference: "registry.local/ordering@sha256:" + strings.Repeat("b", 64)},
+		{Component: "oci-images", ImageReference: "registry.local/offering-svc@sha256:" + strings.Repeat("b", 64)},
 	}
 	if err := validateInstallableBundle(entries, PackAppStack); err != nil {
 		t.Fatalf("complete app-stack pack rejected: %v", err)
