@@ -189,7 +189,12 @@ func decodeEd25519Seed(fileBytes []byte) ([]byte, error) {
 // installer/upgrader should run if a later step fails. The cleanup is
 // intentionally idempotent so reruns can reuse the same code path.
 type PreparedRelease struct {
-	Checks   []evidence.Check
+	Checks []evidence.Check
+	// Changed reports that this preparation created or updated an object that
+	// an already-running workload may have to reload. It is intentionally
+	// separate from Checks so callers can make a deterministic rollout decision
+	// without parsing human-readable evidence messages.
+	Changed  bool
 	cleanups []func() error
 }
 
@@ -405,6 +410,40 @@ func deleteSecret(ctx context.Context, run cli.Runner, kubeconfig, namespace, se
 	return nil
 }
 
+// applyOpaqueSecretData replaces the data payload of an installer-managed
+// Secret through a protected temporary manifest. Secret values never appear
+// in kubectl arguments or evidence output.
+func applyOpaqueSecretData(ctx context.Context, run cli.Runner, kubeconfig, namespace, secretName string, data map[string]string) error {
+	manifest, err := json.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]string{"name": secretName, "namespace": namespace},
+		"type":     "Opaque",
+		"data":     data,
+	})
+	if err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp("", "zon-secret-*.json")
+	if err != nil {
+		return err
+	}
+	manifestPath := tmpFile.Name()
+	defer os.Remove(manifestPath)
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(manifest); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	_, err = run(ctx, "kubectl", "--kubeconfig", kubeconfig, "apply", "-f", manifestPath)
+	return err
+}
+
 // EnsureSecretFromFile installs a protected operator-provided file as a
 // namespaced Secret without putting its contents in command arguments or logs.
 func EnsureSecretFromFile(ctx context.Context, run cli.Runner, kubeconfig, namespace, secretName, key, path string) (PreparedRelease, error) {
@@ -437,35 +476,17 @@ func EnsureSecretFromFile(ctx context.Context, run cli.Runner, kubeconfig, names
 		// The supplied protected file is authoritative on an upgrade. Apply a
 		// complete Secret manifest so a newly added provider channel or changed
 		// template is not masked by a stale Secret from an older install.
-		manifest, marshalErr := json.Marshal(map[string]any{
-			"apiVersion": "v1", "kind": "Secret",
-			"metadata": map[string]string{"name": secretName, "namespace": namespace},
-			"type":     "Opaque",
-			"data":     map[string]string{key: want},
-		})
-		if marshalErr != nil {
-			return prepared, fmt.Errorf("helm: encode Secret %s/%s update: %w", namespace, secretName, marshalErr)
+		previousData := make(map[string]string, len(current.Data))
+		for name, value := range current.Data {
+			previousData[name] = value
 		}
-		tmpFile, tempErr := os.CreateTemp("", "zon-runtime-secret-*.json")
-		if tempErr != nil {
-			return prepared, fmt.Errorf("helm: stage Secret %s/%s update: %w", namespace, secretName, tempErr)
-		}
-		manifestPath := tmpFile.Name()
-		defer os.Remove(manifestPath)
-		if err := tmpFile.Chmod(0o600); err != nil {
-			_ = tmpFile.Close()
-			return prepared, fmt.Errorf("helm: protect Secret %s/%s update: %w", namespace, secretName, err)
-		}
-		if _, err := tmpFile.Write(manifest); err != nil {
-			_ = tmpFile.Close()
-			return prepared, fmt.Errorf("helm: stage Secret %s/%s update: %w", namespace, secretName, err)
-		}
-		if err := tmpFile.Close(); err != nil {
-			return prepared, fmt.Errorf("helm: close Secret %s/%s update: %w", namespace, secretName, err)
-		}
-		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "apply", "-f", manifestPath); err != nil {
+		if err := applyOpaqueSecretData(ctx, run, kubeconfig, namespace, secretName, map[string]string{key: want}); err != nil {
 			return prepared, fmt.Errorf("helm: update Secret %s/%s: %w", namespace, secretName, err)
 		}
+		prepared.Changed = true
+		prepared.cleanups = append(prepared.cleanups, func() error {
+			return applyOpaqueSecretData(ctx, run, kubeconfig, namespace, secretName, previousData)
+		})
 		prepared.Checks = append(prepared.Checks, evidence.Check{ID: "chart-prereq-secret-" + evidence.SanitizeIDSegment(secretName), Category: "chart", Status: evidence.StatusPass, Message: "updated operator-provided channel integration Secret from the supplied file", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 		return prepared, nil
 	}
@@ -479,6 +500,7 @@ func EnsureSecretFromFile(ctx context.Context, run cli.Runner, kubeconfig, names
 		}
 		return prepared, fmt.Errorf("helm: create Secret %s/%s: %w", namespace, secretName, err)
 	}
+	prepared.Changed = true
 	prepared.cleanups = append(prepared.cleanups, func() error { return deleteSecret(ctx, run, kubeconfig, namespace, secretName) })
 	prepared.Checks = append(prepared.Checks, evidence.Check{ID: "chart-prereq-secret-" + evidence.SanitizeIDSegment(secretName), Category: "chart", Status: evidence.StatusPass, Message: "created operator-provided channel integration Secret", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 	return prepared, nil

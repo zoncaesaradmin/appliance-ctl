@@ -1271,6 +1271,14 @@ func TestInstall_AppliesApplicationCoreBetweenSystemAndApps(t *testing.T) {
 	if brokerReadyIndex < 0 || brokerReadyIndex >= systemIndex {
 		t.Fatalf("expected message-broker readiness before ace-control release (broker=%d system=%d): %v", brokerReadyIndex, systemIndex, fcli.calls)
 	}
+	legacyCleanupIndex := findCallIndex(fcli.calls, func(call string) bool {
+		return strings.Contains(call, "helm ") &&
+			strings.Contains(call, "uninstall message-broker") &&
+			strings.Contains(call, "--namespace "+opts.ChartNamespace)
+	})
+	if legacyCleanupIndex < 0 || legacyCleanupIndex <= appsIndex {
+		t.Fatalf("expected legacy broker cleanup after ace-apps release (apps=%d cleanup=%d): %v", appsIndex, legacyCleanupIndex, fcli.calls)
+	}
 	var sawSummary bool
 	for _, check := range checks {
 		if check.ID == "installation-readiness-summary" {

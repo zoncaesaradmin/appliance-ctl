@@ -40,8 +40,12 @@ func TestEnsureSecretFromFileUpdatesStaleRuntimeSecret(t *testing.T) {
 			return "", fmt.Errorf("unexpected call: %s", call)
 		}
 	}
-	if _, err := helm.EnsureSecretFromFile(context.Background(), run, "/kubeconfig", "ace-apps", "channel-integration-runtime", "runtime.json", path); err != nil {
+	prepared, err := helm.EnsureSecretFromFile(context.Background(), run, "/kubeconfig", "ace-apps", "channel-integration-runtime", "runtime.json", path)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !prepared.Changed {
+		t.Fatal("stale runtime Secret update must report Changed")
 	}
 	var manifest struct {
 		Data map[string]string `json:"data"`
@@ -52,5 +56,14 @@ func TestEnsureSecretFromFileUpdatesStaleRuntimeSecret(t *testing.T) {
 	want := base64.StdEncoding.EncodeToString(runtime)
 	if manifest.Data["runtime.json"] != want {
 		t.Fatalf("updated runtime Secret data = %q, want %q", manifest.Data["runtime.json"], want)
+	}
+	if err := prepared.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(applied, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Data["runtime.json"] != old {
+		t.Fatalf("rollback runtime Secret data = %q, want %q", manifest.Data["runtime.json"], old)
 	}
 }

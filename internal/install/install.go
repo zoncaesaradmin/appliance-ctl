@@ -1785,6 +1785,17 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	}
 	rollbacks = append(rollbacks, zonctlRollback)
 
+	// Older releases installed message-broker in ace-control. The canonical
+	// topology is ace-infra, and all application workloads are ready before this
+	// final migration step. Missing releases are tolerated by Helm so fresh
+	// installs and reruns share the same convergent path.
+	if resolved.MessageBrokerChartPath != "" {
+		if err := applier.UninstallInNamespace(ctx, messageBrokerReleaseName, opts.ChartNamespace); err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: remove legacy message broker from %s: %w", opts.ChartNamespace, err), runRollbacks())
+		}
+		checks = append(checks, evidence.Check{ID: "install-legacy-message-broker-removed", Category: "chart", Status: evidence.StatusPass, Message: fmt.Sprintf("removed legacy message-broker release from %s after the ace-infra broker became ready", opts.ChartNamespace), Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+	}
+
 	now := time.Now().UTC()
 	instanceID := newApplianceInstanceID()
 	clusterRecord := state.NewSingleServerCluster(instanceID, opts.NodeName, k3s.DefaultClusterCIDR, k3s.DefaultServiceCIDR)

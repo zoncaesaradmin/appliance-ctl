@@ -390,6 +390,26 @@ func TestUpgrade_MessageBrokerUsesInfrastructureNamespace(t *testing.T) {
 	if strings.Contains(brokerCall, "--namespace ace-control") {
 		t.Fatalf("message broker must not be upgraded in ace-control, got: %s", brokerCall)
 	}
+	legacyCleanup := -1
+	for i, call := range fcli.calls {
+		if strings.Contains(call, "helm ") && strings.Contains(call, "uninstall message-broker") && strings.Contains(call, "--namespace ace-control") {
+			legacyCleanup = i
+			break
+		}
+	}
+	if legacyCleanup < 0 {
+		t.Fatalf("upgrade must remove the legacy ace-control message broker release; calls: %v", fcli.calls)
+	}
+	appsRelease := -1
+	for i, call := range fcli.calls {
+		if strings.Contains(call, "upgrade --install appliance-ace-apps") {
+			appsRelease = i
+			break
+		}
+	}
+	if appsRelease < 0 || legacyCleanup <= appsRelease {
+		t.Fatalf("legacy broker cleanup must happen after ace-apps, apps=%d cleanup=%d calls=%v", appsRelease, legacyCleanup, fcli.calls)
+	}
 }
 
 func TestUpgrade_FullRefreshUsesInstallReleaseOrder(t *testing.T) {

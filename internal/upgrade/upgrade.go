@@ -603,6 +603,8 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	var hostAgentRollback func() error
 	var cloudflaredRollback func() error
 	var channelRuntimeRollback func() error
+	channelRuntimeChanged := false
+	legacyMessageBrokerRemoved := false
 	rollback := func() []evidence.Check {
 		var rc []evidence.Check
 		var rollbackErrs []error
@@ -923,6 +925,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, failErr
 		}
 		channelRuntimeRollback = runtimeSecret.Cleanup
+		channelRuntimeChanged = runtimeSecret.Changed
 	}
 	if !opts.ApplicationOnly && strings.TrimSpace(opts.ImagePullRegistry.Registry) != "" {
 		if err := productconfig.InjectImagePullSecrets(preparedValuesPath, productconfig.ImagePullSecretName); err != nil {
@@ -1421,6 +1424,13 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		defer snapshotSecret.Cleanup()
 	}
 	rollbackApplicationReleases := func() {
+		// Once the legacy broker has been removed, rolling application releases
+		// back to their old ace-control broker endpoint would create a second
+		// outage. Leave the coordinated application topology in place; the next
+		// idempotent run will reconcile any later failed optional step.
+		if legacyMessageBrokerRemoved {
+			return
+		}
 		for _, release := range []helm.ChartRelease{aceAppsRelease, aceAppCoreRelease, aceSystemRelease} {
 			_ = applier.RollbackInNamespace(ctx, release.Name, release.Namespace, false)
 		}
@@ -1440,6 +1450,25 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	for _, applicationRelease := range applicationReleases {
 		if err := applyRelease(applicationRelease.release, applicationRelease.label); err != nil {
 			rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
+				_ = cleanupPrepared()
+				rollbackApplicationReleases()
+				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+	}
+	// Secret volumes update asynchronously, but channel-integration reads its
+	// protected runtime descriptor only during process startup. A full upgrade
+	// must therefore restart it when the authoritative operator file changed;
+	// application-only refreshes already restart every application Deployment.
+	if !opts.ApplicationOnly && channelRuntimeChanged {
+		restartCheck, restartErr := helm.RestartDeployment(ctx, o.HelmRun, opts.KubeconfigPath,
+			productconfig.ControlPlaneAppsNamespace, "channel-integration", "upgrade-channel-integration-runtime-restart")
+		checks = append(checks, restartCheck)
+		if restartErr != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: restart channel-integration after runtime Secret update: %w", restartErr), func() []evidence.Check {
 				_ = cleanupPrepared()
 				rollbackApplicationReleases()
 				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
@@ -1777,6 +1806,22 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
+	}
+	// Older releases installed message-broker in ace-control. The canonical
+	// topology is ace-infra, and the new application release has already been
+	// applied and made ready before this migration runs. Remove the legacy
+	// release only at the end of the coordinated workflow so earlier failures
+	// can still roll back to the old topology safely.
+	if !opts.ApplicationOnly && resolved.MessageBrokerChartPath != "" {
+		if err := applier.UninstallInNamespace(ctx, messageBrokerReleaseName, opts.ChartNamespace); err != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: remove legacy message broker from %s: %w", opts.ChartNamespace, err), func() []evidence.Check {
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+		legacyMessageBrokerRemoved = true
+		checks = append(checks, evidence.Check{ID: "upgrade-legacy-message-broker-removed", Category: "chart", Status: evidence.StatusPass, Message: fmt.Sprintf("removed legacy message-broker release from %s after the ace-infra broker became ready", opts.ChartNamespace), Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 	}
 
 	now := time.Now().UTC()
