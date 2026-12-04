@@ -1400,6 +1400,8 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
+	}
+	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
 		var snapshotSecret helm.PreparedRelease
 		var snapshotErr error
 		if strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
