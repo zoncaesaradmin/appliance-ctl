@@ -148,3 +148,19 @@ func TestDatabaseRestoreRecreatesControlPlaneDatabase(t *testing.T) {
 		t.Fatalf("database restore must not leave non-public PostGIS schemas behind:\n%s", command)
 	}
 }
+
+func TestDatabaseVerifyRestoreCreatesApplicationRoles(t *testing.T) {
+	command := databaseVerifyRestoreCommand()
+	for _, want := range []string{
+		"for role in geo provider offering; do",
+		`SELECT 1 FROM pg_roles WHERE rolname = '$role'`,
+		`CREATE ROLE \"$role\" NOLOGIN`,
+	} {
+		if !strings.Contains(command, want) {
+			t.Fatalf("database verifier command missing %q:\n%s", want, command)
+		}
+	}
+	if strings.Index(command, "CREATE ROLE") > strings.Index(command, "for database in geodata provider offering; do") {
+		t.Fatalf("database verifier must create application roles before creating databases:\n%s", command)
+	}
+}

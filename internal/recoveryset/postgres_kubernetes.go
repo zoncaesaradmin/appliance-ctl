@@ -214,6 +214,11 @@ func databaseVerifyRestoreCommand() string {
   tar -xf /tmp/database.dump -C /tmp/recovery-dbs
   pg_restore --list /tmp/recovery-dbs/controlplane.dump >/dev/null
   pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/recovery-dbs/controlplane.dump
+  for role in geo provider offering; do
+    if ! psql -v ON_ERROR_STOP=1 -U postgres -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$role'" | grep -q 1; then
+      psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE ROLE \"$role\" NOLOGIN"
+    fi
+  done
   for database in geodata provider offering; do
     if [ -s "/tmp/recovery-dbs/$database.dump" ]; then
       owner="$database"
