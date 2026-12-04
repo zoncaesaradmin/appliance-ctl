@@ -155,6 +155,10 @@ func TestDatabaseVerifyRestoreCreatesApplicationRoles(t *testing.T) {
 		"for role in geo provider offering; do",
 		`SELECT 1 FROM pg_roles WHERE rolname = '$role'`,
 		`CREATE ROLE \"$role\" NOLOGIN`,
+		`CREATE EXTENSION IF NOT EXISTS postgis`,
+		`CREATE EXTENSION IF NOT EXISTS pgcrypto`,
+		`--use-list="/tmp/recovery-dbs/$database.list"`,
+		`grep -v ' TABLE DATA public spatial_ref_sys '`,
 	} {
 		if !strings.Contains(command, want) {
 			t.Fatalf("database verifier command missing %q:\n%s", want, command)

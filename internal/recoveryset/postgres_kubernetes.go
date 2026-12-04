@@ -224,7 +224,15 @@ func databaseVerifyRestoreCommand() string {
       owner="$database"
       [ "$database" = geodata ] && owner=geo
       psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE \"$database\" OWNER \"$owner\""
-      pg_restore --no-owner --no-acl --role="$owner" -U postgres -d "$database" "/tmp/recovery-dbs/$database.dump"
+      if [ "$database" = geodata ]; then
+        psql -v ON_ERROR_STOP=1 -U postgres -d "$database" -c 'CREATE EXTENSION IF NOT EXISTS postgis'
+        psql -v ON_ERROR_STOP=1 -U postgres -d "$database" -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
+        pg_restore -l "/tmp/recovery-dbs/$database.dump" | grep -v ' EXTENSION ' | grep -v ' TABLE DATA public spatial_ref_sys ' > "/tmp/recovery-dbs/$database.list"
+        pg_restore --use-list="/tmp/recovery-dbs/$database.list" --no-owner --no-acl --role="$owner" -U postgres -d "$database" "/tmp/recovery-dbs/$database.dump"
+      else
+        psql -v ON_ERROR_STOP=1 -U postgres -d "$database" -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
+        pg_restore --no-owner --no-acl --role="$owner" -U postgres -d "$database" "/tmp/recovery-dbs/$database.dump"
+      fi
     fi
   done
 else
