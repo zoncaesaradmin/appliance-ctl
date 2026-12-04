@@ -419,9 +419,62 @@ func EnsureSecretFromFile(ctx context.Context, run cli.Runner, kubeconfig, names
 	if strings.TrimSpace(namespace) == "" || strings.TrimSpace(secretName) == "" || strings.TrimSpace(key) == "" {
 		return prepared, fmt.Errorf("helm: secret source namespace, name, and key are required")
 	}
+	runtime, err := os.ReadFile(path)
+	if err != nil {
+		return prepared, fmt.Errorf("helm: read secret source file %s: %w", path, err)
+	}
+	existing, getErr := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "get", "secret", secretName, "-o", "json")
+	if getErr == nil {
+		var current secretJSON
+		if payloadErr := json.Unmarshal([]byte(existing), &current); payloadErr != nil {
+			return prepared, fmt.Errorf("helm: parse Secret %s/%s: %w", namespace, secretName, payloadErr)
+		}
+		want := base64.StdEncoding.EncodeToString(runtime)
+		if current.Data[key] == want {
+			prepared.Checks = append(prepared.Checks, evidence.Check{ID: "chart-prereq-secret-" + evidence.SanitizeIDSegment(secretName), Category: "chart", Status: evidence.StatusPass, Message: "operator-provided channel integration Secret already matches the supplied file", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+			return prepared, nil
+		}
+		// The supplied protected file is authoritative on an upgrade. Apply a
+		// complete Secret manifest so a newly added provider channel or changed
+		// template is not masked by a stale Secret from an older install.
+		manifest, marshalErr := json.Marshal(map[string]any{
+			"apiVersion": "v1", "kind": "Secret",
+			"metadata": map[string]string{"name": secretName, "namespace": namespace},
+			"type":     "Opaque",
+			"data":     map[string]string{key: want},
+		})
+		if marshalErr != nil {
+			return prepared, fmt.Errorf("helm: encode Secret %s/%s update: %w", namespace, secretName, marshalErr)
+		}
+		tmpFile, tempErr := os.CreateTemp("", "zon-runtime-secret-*.json")
+		if tempErr != nil {
+			return prepared, fmt.Errorf("helm: stage Secret %s/%s update: %w", namespace, secretName, tempErr)
+		}
+		manifestPath := tmpFile.Name()
+		defer os.Remove(manifestPath)
+		if err := tmpFile.Chmod(0o600); err != nil {
+			_ = tmpFile.Close()
+			return prepared, fmt.Errorf("helm: protect Secret %s/%s update: %w", namespace, secretName, err)
+		}
+		if _, err := tmpFile.Write(manifest); err != nil {
+			_ = tmpFile.Close()
+			return prepared, fmt.Errorf("helm: stage Secret %s/%s update: %w", namespace, secretName, err)
+		}
+		if err := tmpFile.Close(); err != nil {
+			return prepared, fmt.Errorf("helm: close Secret %s/%s update: %w", namespace, secretName, err)
+		}
+		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "apply", "-f", manifestPath); err != nil {
+			return prepared, fmt.Errorf("helm: update Secret %s/%s: %w", namespace, secretName, err)
+		}
+		prepared.Checks = append(prepared.Checks, evidence.Check{ID: "chart-prereq-secret-" + evidence.SanitizeIDSegment(secretName), Category: "chart", Status: evidence.StatusPass, Message: "updated operator-provided channel integration Secret from the supplied file", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+		return prepared, nil
+	}
+	if !secretNotFound(getErr) {
+		return prepared, fmt.Errorf("helm: inspect Secret %s/%s: %w", namespace, secretName, getErr)
+	}
 	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "create", "secret", "generic", secretName, "--from-file="+key+"="+path); err != nil {
 		if secretAlreadyExists(err) {
-			prepared.Checks = append(prepared.Checks, evidence.Check{ID: "chart-prereq-secret-" + evidence.SanitizeIDSegment(secretName), Category: "chart", Status: evidence.StatusPass, Message: "operator-provided channel integration Secret already exists", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+			prepared.Checks = append(prepared.Checks, evidence.Check{ID: "chart-prereq-secret-" + evidence.SanitizeIDSegment(secretName), Category: "chart", Status: evidence.StatusPass, Message: "operator-provided channel integration Secret was created concurrently", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 			return prepared, nil
 		}
 		return prepared, fmt.Errorf("helm: create Secret %s/%s: %w", namespace, secretName, err)
