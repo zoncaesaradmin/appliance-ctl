@@ -25,11 +25,12 @@ import (
 )
 
 type bundleSpec struct {
-	bundleVersion    string
-	k3sVersion       string
-	chartVersion     string
-	supportedSources []string
-	profiles         map[string][]string
+	bundleVersion        string
+	k3sVersion           string
+	chartVersion         string
+	supportedSources     []string
+	profiles             map[string][]string
+	includeMessageBroker bool
 }
 
 func healthyUpgradeHostFacts(host.Options) (host.Facts, error) {
@@ -89,6 +90,16 @@ func buildBundle(t *testing.T, spec bundleSpec) (dir string, pub verify.PublicKe
 	}{
 		relPath: "host-packages/ubuntu/24.04/amd64/avahi-daemon.deb", component: "host-packages", content: "fake avahi deb",
 	})
+	if spec.includeMessageBroker {
+		entries = append(entries, struct {
+			relPath        string
+			component      string
+			content        string
+			imageReference string
+		}{
+			relPath: "charts/appliance-message-broker-1.0.0.tgz", component: "chart", content: "fake message broker chart",
+		})
+	}
 
 	var manifestEntries []map[string]any
 	for _, e := range entries {
@@ -349,6 +360,69 @@ func TestUpgrade_SupportedSourceMatrix(t *testing.T) {
 	}
 }
 
+func TestUpgrade_MessageBrokerUsesInfrastructureNamespace(t *testing.T) {
+	env := setupEnvironment(t, "2.3.0", "v1.30.0+k3s1", "2.3.0", "core")
+	bundleDir, pub := buildBundle(t, bundleSpec{
+		bundleVersion: "2.4.0", k3sVersion: "v1.30.4+k3s1", chartVersion: "2.4.0",
+		supportedSources: []string{"2.3.0"}, includeMessageBroker: true,
+	})
+
+	fake := &fakeK3s{}
+	fcli := &fakeCLI{}
+	orch := newUpgradeOrchestrator(fake, fcli)
+	if _, _, err := orch.Upgrade(context.Background(), install.OfflineSource{BundleDir: bundleDir, PublicKey: &pub}, env.options("2.4.0")); err != nil {
+		t.Fatalf("expected upgrade to succeed, got: %v", err)
+	}
+
+	var brokerCall string
+	for _, call := range fcli.calls {
+		if strings.Contains(call, "upgrade --install message-broker") {
+			brokerCall = call
+			break
+		}
+	}
+	if brokerCall == "" {
+		t.Fatalf("message broker Helm release was not upgraded; calls: %v", fcli.calls)
+	}
+	if !strings.Contains(brokerCall, "--namespace ace-infra") {
+		t.Fatalf("message broker must be upgraded in ace-infra, got: %s", brokerCall)
+	}
+	if strings.Contains(brokerCall, "--namespace ace-control") {
+		t.Fatalf("message broker must not be upgraded in ace-control, got: %s", brokerCall)
+	}
+}
+
+func TestUpgrade_FullRefreshUsesInstallReleaseOrder(t *testing.T) {
+	env := setupEnvironment(t, "2.3.0", "v1.30.0+k3s1", "2.3.0", "core")
+	bundleDir, pub := buildBundle(t, bundleSpec{
+		bundleVersion: "2.4.0", k3sVersion: "v1.30.4+k3s1", chartVersion: "2.4.0",
+		supportedSources: []string{"2.3.0"}, includeMessageBroker: true,
+	})
+
+	fake := &fakeK3s{}
+	fcli := &fakeCLI{}
+	orch := newUpgradeOrchestrator(fake, fcli)
+	if _, _, err := orch.Upgrade(context.Background(), install.OfflineSource{BundleDir: bundleDir, PublicKey: &pub}, env.options("2.4.0")); err != nil {
+		t.Fatalf("expected upgrade to succeed, got: %v", err)
+	}
+
+	var releases []string
+	for _, call := range fcli.calls {
+		if strings.HasPrefix(call, "helm ") && helmReleaseNameFromCall(call) != "" {
+			releases = append(releases, helmReleaseNameFromCall(call))
+		}
+	}
+	want := []string{"appliance-ace-infra", "message-broker", "appliance", "appliance-ace-app-core", "appliance-ace-apps"}
+	if len(releases) < len(want) {
+		t.Fatalf("expected split application releases in Helm calls, got %v", releases)
+	}
+	for i, release := range want {
+		if releases[i] != release {
+			t.Fatalf("Helm release order = %v, want prefix %v", releases, want)
+		}
+	}
+}
+
 func TestUpgrade_UsesBundleVersionAsTargetVersion(t *testing.T) {
 	env := setupEnvironment(t, "2.3.0", "v1.30.0+k3s1", "2.3.0", "core")
 	bundleDir, pub := buildBundle(t, bundleSpec{
@@ -480,8 +554,8 @@ func TestUpgrade_PreservesInstalledApplianceProfileWhenFlagOmitted(t *testing.T)
 		t.Fatalf("legacy single-node receipt was not migrated to cluster state: %+v", updated.Cluster)
 	}
 
-	if !strings.Contains(fcli.lastHelmValues, "applianceProfile: storage") {
-		t.Fatalf("prepared values file missing storage profile: %s", fcli.lastHelmValues)
+	if !strings.Contains(fcli.helmValues["appliance"], "applianceProfile: storage") {
+		t.Fatalf("prepared values file missing storage profile: %s", fcli.helmValues["appliance"])
 	}
 }
 
@@ -559,8 +633,8 @@ func TestUpgrade_AllowsSameVersionRefreshForOwnedInstall(t *testing.T) {
 	if strings.Contains(strings.Join(fake.calls, " "), "install-binary") {
 		t.Fatalf("expected same-version refresh not to replace the k3s binary, got calls %v", fake.calls)
 	}
-	if !strings.Contains(fcli.lastHelmValues, "applianceProfile: storage") {
-		t.Fatalf("prepared values file missing storage profile: %s", fcli.lastHelmValues)
+	if !strings.Contains(fcli.helmValues["appliance"], "applianceProfile: storage") {
+		t.Fatalf("prepared values file missing storage profile: %s", fcli.helmValues["appliance"])
 	}
 
 	var importCalls int
@@ -835,8 +909,8 @@ func TestUpgrade_ArtifactProfileUsesApplianceIdentityForRegistry(t *testing.T) {
 	if strings.Contains(registryValues, "host: 192.168.1.101") {
 		t.Fatalf("registry ingress host should remain empty by default so /v2 matches appliance IP access too:\n%s", registryValues)
 	}
-	if !strings.Contains(fcli.lastHelmValues, "canonicalOrigin: https://registry1.appliance.internal") {
-		t.Fatalf("prepared values file missing canonical origin override:\n%s", fcli.lastHelmValues)
+	if !strings.Contains(fcli.helmValues["appliance"], "canonicalOrigin: https://registry1.appliance.internal") {
+		t.Fatalf("prepared values file missing canonical origin override:\n%s", fcli.helmValues["appliance"])
 	}
 }
 
@@ -1084,6 +1158,19 @@ func (f *fakeCLI) Run(_ context.Context, name string, args ...string) (string, e
 			})
 			return string(payload), nil
 		}
+		secretData := map[string]string{}
+		switch secretName {
+		case "blob-storage-credentials":
+			secretData = map[string]string{"accessKey": "test-access", "secretKey": "test-secret"}
+		case "controlplane-database-connection", "provider-database-connection", "offering-database-connection":
+			secretData = map[string]string{"password": "test-password", "dsn": "postgres://test"}
+		case "application-identity-secrets", "auth-service-secrets":
+			secretData = map[string]string{"clientId": "test-client", "clientSecret": "test-secret"}
+		}
+		if len(secretData) > 0 {
+			payload, _ := json.Marshal(map[string]any{"data": secretData})
+			return string(payload), nil
+		}
 		return "", fmt.Errorf("simulated secret not found")
 	case name == "kubectl" && contains(args, "get") && contains(args, "secret") && strings.Contains(call, "registry_ed25519_private.key"):
 		seedFile := base64.StdEncoding.EncodeToString(make([]byte, ed25519.SeedSize))
@@ -1126,6 +1213,8 @@ func (f *fakeCLI) Run(_ context.Context, name string, args ...string) (string, e
 		return "storageclass.storage.k8s.io/local-path", nil
 	case name == "kubectl" && contains(args, "get") && contains(args, "deployment"):
 		// availableReplicas polls: coredns, local-path-provisioner, dns-server, …
+		return "1", nil
+	case name == "kubectl" && contains(args, "get") && contains(args, "statefulset"):
 		return "1", nil
 	case name == "kubectl" && contains(args, "get") && contains(args, "svc") && contains(args, "traefik"):
 		return `{"spec":{"externalIPs":["10.42.0.1"]}}`, nil

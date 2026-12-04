@@ -116,7 +116,7 @@ type Options struct {
 const (
 	registryReleaseName      = "appliance-registry"
 	messageBrokerReleaseName = "message-broker"
-	messageBrokerNamespace   = "ace-control"
+	messageBrokerNamespace   = productconfig.InfrastructureNamespace
 	registryNamespace        = "artifacts"
 	dnsReleaseName           = "appliance-dns"
 	dnsNamespace             = "dns"
@@ -433,6 +433,11 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		return nil, checks, fmt.Errorf("upgrade: prepare ace-control values: %w", err)
 	}
 	defer cleanupAceSystemValues()
+	aceInfraValuesPath, cleanupAceInfraValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceInfraOverlay())
+	if err != nil {
+		return nil, checks, fmt.Errorf("upgrade: prepare ace-infra values: %w", err)
+	}
+	defer cleanupAceInfraValues()
 	aceAppCoreValuesPath, cleanupAceAppCoreValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceAppCoreOverlay())
 	if err != nil {
 		return nil, checks, fmt.Errorf("upgrade: prepare ace-core values: %w", err)
@@ -443,12 +448,27 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		return nil, checks, fmt.Errorf("upgrade: prepare ace-apps values: %w", err)
 	}
 	defer cleanupAceAppsValues()
+	dnsSupportValuesPath := ""
+	cleanupDNSSupportValues := func() {}
+	if !opts.ApplicationOnly && targetDNS {
+		dnsSupportValuesPath, cleanupDNSSupportValues, err = productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.DNSSupportOverlay())
+		if err != nil {
+			return nil, checks, fmt.Errorf("upgrade: prepare dns-support values: %w", err)
+		}
+		defer cleanupDNSSupportValues()
+	}
 	aceSystemRelease := helm.ChartRelease{
 		Name:       opts.ChartReleaseName,
 		ChartPath:  chartPath,
 		Namespace:  opts.ChartNamespace,
 		ValuesPath: aceSystemValuesPath,
 		GeoEnabled: resolved.GeoEnabled,
+	}
+	aceInfraRelease := helm.ChartRelease{
+		Name:       rolloutsets.AceInfraReleaseName,
+		ChartPath:  chartPath,
+		Namespace:  opts.ChartNamespace,
+		ValuesPath: aceInfraValuesPath,
 	}
 	aceAppCoreRelease := helm.ChartRelease{
 		Name:       rolloutsets.AceAppCoreReleaseName,
@@ -462,6 +482,12 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		Namespace:  opts.ChartNamespace,
 		ValuesPath: aceAppsValuesPath,
 		GeoEnabled: resolved.GeoEnabled,
+	}
+	dnsSupportRelease := helm.ChartRelease{
+		Name:       rolloutsets.DNSSupportReleaseName,
+		ChartPath:  chartPath,
+		Namespace:  opts.ChartNamespace,
+		ValuesPath: dnsSupportValuesPath,
 	}
 	if !opts.ApplicationOnly && targetInference {
 		if err := o.EnsureOwnedDir(hostdirs.InferenceModelsDir, hostdirs.InferenceDirOwnerUID, hostdirs.ApplianceSharedFSGID, hostdirs.WorkspaceDirMode); err != nil {
@@ -763,25 +789,46 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		})
 	}
 
-	prereqRelease := helm.ChartRelease{
-		Name:       opts.ChartReleaseName,
-		ChartPath:  chartPath,
-		Namespace:  opts.ChartNamespace,
-		ValuesPath: preparedValuesPath,
-		GeoEnabled: resolved.GeoEnabled,
+	var preparedReleases []helm.PreparedRelease
+	cleanupPrepared := func() error {
+		var cleanupErrs []error
+		for i := len(preparedReleases) - 1; i >= 0; i-- {
+			if err := preparedReleases[i].Cleanup(); err != nil {
+				cleanupErrs = append(cleanupErrs, err)
+			}
+		}
+		return errors.Join(cleanupErrs...)
+	}
+	prepareRelease := func(rel helm.ChartRelease) error {
+		prepared, prepareErr := helm.EnsureReleasePrereqs(ctx, o.HelmRun, opts.KubeconfigPath, rel)
+		checks = append(checks, prepared.Checks...)
+		if prepareErr != nil {
+			return prepareErr
+		}
+		preparedReleases = append(preparedReleases, prepared)
+		return nil
 	}
 	if opts.ApplicationOnly {
-		prereqRelease = aceAppCoreRelease
-	}
-	prepared, err := helm.EnsureReleasePrereqs(ctx, o.HelmRun, opts.KubeconfigPath, prereqRelease)
-	checks = append(checks, prepared.Checks...)
-	if err != nil {
-		rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", err), func() []evidence.Check {
-			_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-			return rollback()
-		})
-		checks = append(checks, rollbackChecks...)
-		return nil, checks, failErr
+		if err := prepareRelease(aceAppCoreRelease); err != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", err), func() []evidence.Check {
+				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+	} else {
+		for _, release := range []helm.ChartRelease{aceInfraRelease, aceSystemRelease, aceAppCoreRelease, aceAppsRelease} {
+			if err := prepareRelease(release); err != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare %s: %w", release.Name, err), func() []evidence.Check {
+					_ = cleanupPrepared()
+					_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
 	}
 
 	if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.ControlPlaneAppsNamespace, nil); err != nil {
@@ -843,17 +890,21 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		}
 	}
 
-	keysReplica, keysReplicaErr := helm.EnsureKeysSecretReplica(ctx, o.HelmRun, opts.KubeconfigPath,
-		opts.ChartNamespace, productconfig.ControlPlaneAppsNamespace, "appliance-keys")
-	checks = append(checks, keysReplica.Checks...)
-	if keysReplicaErr != nil {
-		rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", keysReplicaErr), func() []evidence.Check {
-			_ = keysReplica.Cleanup()
-			_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-			return rollback()
-		})
-		checks = append(checks, rollbackChecks...)
-		return nil, checks, failErr
+	var keysReplica helm.PreparedRelease
+	if resolved.ActionsEnabled {
+		var keysReplicaErr error
+		keysReplica, keysReplicaErr = helm.EnsureKeysSecretReplica(ctx, o.HelmRun, opts.KubeconfigPath,
+			opts.ChartNamespace, productconfig.ControlPlaneAppsNamespace, "appliance-keys")
+		checks = append(checks, keysReplica.Checks...)
+		if keysReplicaErr != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", keysReplicaErr), func() []evidence.Check {
+				_ = keysReplica.Cleanup()
+				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
 	}
 
 	if resolved.ApplicationIdentityEnabled {
@@ -936,7 +987,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
-		for _, valuesPath := range []string{registryValuesPath, dnsValuesPath, inferenceValuesPath} {
+		for _, valuesPath := range []string{aceInfraValuesPath, aceSystemValuesPath, aceAppCoreValuesPath, aceAppsValuesPath, dnsSupportValuesPath, registryValuesPath, dnsValuesPath, inferenceValuesPath} {
 			if strings.TrimSpace(valuesPath) == "" {
 				continue
 			}
@@ -1079,11 +1130,97 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		}
 		return rel
 	}
-	if !opts.ApplicationOnly && resolved.MessageBrokerChartPath != "" {
-		messageBrokerCheck, messageBrokerErr := applier.InstallOrUpgrade(ctx, coordinatedChart(helm.ChartRelease{Name: messageBrokerReleaseName, ChartPath: resolved.MessageBrokerChartPath, Namespace: messageBrokerNamespace}))
-		checks = append(checks, messageBrokerCheck)
-		if messageBrokerErr != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: message broker: %w", messageBrokerErr), rollback)
+	applyRelease := func(rel helm.ChartRelease, label string) error {
+		check, applyErr := applier.InstallOrUpgrade(ctx, coordinatedChart(rel))
+		checks = append(checks, check)
+		if applyErr != nil {
+			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, rel)...)
+			return fmt.Errorf("upgrade: %s: %w", label, applyErr)
+		}
+		return nil
+	}
+	if !opts.ApplicationOnly {
+		if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, helm.RestrictedNamespaceLabels()); err != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare infrastructure namespace: %w", err), rollback)
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+		if err := applyRelease(aceInfraRelease, "ace-infra release"); err != nil {
+			rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
+				_ = cleanupPrepared()
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+		if resolved.MessageBrokerChartPath != "" {
+			if err := applyRelease(helm.ChartRelease{
+				Name:      messageBrokerReleaseName,
+				ChartPath: resolved.MessageBrokerChartPath,
+				Namespace: messageBrokerNamespace,
+			}, "message broker"); err != nil {
+				rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
+					_ = cleanupPrepared()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
+		ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready")
+		checks = append(checks, ready)
+		if waitErr != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for blob storage: %w", waitErr), func() []evidence.Check {
+				_ = cleanupPrepared()
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+		if resolved.PostgresImageReference != "" {
+			ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, "platform-postgres", "platform-postgres-ready")
+			checks = append(checks, ready)
+			if waitErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for PostgreSQL: %w", waitErr), func() []evidence.Check {
+					_ = cleanupPrepared()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+			if replica, replicaErr := helm.EnsureControlPlaneDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath,
+				productconfig.InfrastructureNamespace, opts.ChartNamespace, "controlplane-database-connection"); replicaErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", replicaErr), func() []evidence.Check {
+					_ = cleanupPrepared()
+					return rollback()
+				})
+				checks = append(checks, replica.Checks...)
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			} else {
+				checks = append(checks, replica.Checks...)
+			}
+		}
+		if resolved.MessageBrokerChartPath != "" {
+			ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, messageBrokerNamespace, "message-broker", "message-broker-ready")
+			checks = append(checks, ready)
+			if waitErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for message broker: %w", waitErr), func() []evidence.Check {
+					_ = cleanupPrepared()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
+		blobReplica, blobReplicaErr := helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath,
+			productconfig.InfrastructureNamespace, opts.ChartNamespace, "blob-storage-credentials")
+		checks = append(checks, blobReplica.Checks...)
+		if blobReplicaErr != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", blobReplicaErr), func() []evidence.Check {
+				_ = cleanupPrepared()
+				return rollback()
+			})
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
@@ -1216,126 +1353,6 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			}
 			checks = append(checks, evidence.Check{ID: "cloudflared-installed", Category: "host", Status: evidence.StatusPass, Message: "local Cloudflare Tunnel connector installed with a release-owned localhost origin redirect to the K3s Traefik ServiceLB; tunnel token remains redacted", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 		}
-		if !opts.ApplicationOnly && targetArtifact {
-			registryKeys, keyErr := helm.EnsureRegistryPublicKeySecret(ctx, o.HelmRun, opts.KubeconfigPath,
-				opts.ChartNamespace, "appliance-keys", registryNamespace, productconfig.DefaultRegistryPublicKeySecret)
-			checks = append(checks, registryKeys.Checks...)
-			if keyErr != nil {
-				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", keyErr), rollback)
-				checks = append(checks, rollbackChecks...)
-				return nil, checks, failErr
-			}
-			registryCheck, registryErr := applier.InstallOrUpgrade(ctx, coordinatedChart(helm.ChartRelease{
-				Name: registryReleaseName, ChartPath: resolved.RegistryChartPath, Namespace: registryNamespace, ValuesPath: registryValuesPath,
-			}))
-			checks = append(checks, registryCheck)
-			if registryErr != nil {
-				checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, helm.ChartRelease{
-					Name:       registryReleaseName,
-					ChartPath:  resolved.RegistryChartPath,
-					Namespace:  registryNamespace,
-					ValuesPath: registryValuesPath,
-				})...)
-				registryWasFreshInstall := !hadArtifactBefore
-				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", registryErr), func() []evidence.Check {
-					_ = registryKeys.Cleanup()
-					if registryWasFreshInstall {
-						_ = applier.Uninstall(ctx, registryReleaseName)
-					} else {
-						_ = applier.Rollback(ctx, registryReleaseName, false)
-					}
-					return rollback()
-				})
-				checks = append(checks, rollbackChecks...)
-				return nil, checks, failErr
-			}
-		}
-		if !opts.ApplicationOnly && targetDNS {
-			// Free :53 immediately before DNS Helm so early upgrade validation
-			// failures do not leave systemd-resolved reconfigured. Only roll the
-			// host change back when this upgrade is newly adding DNS.
-			if o.PrepareHostDNS != nil {
-				hostname := strings.TrimSpace(opts.NodeName)
-				if hostname == "" {
-					if h, err := os.Hostname(); err == nil {
-						hostname = strings.TrimSpace(h)
-					}
-				}
-				prep, prepErr := o.PrepareHostDNS(hostdns.PrepareConfig{
-					Hostname: hostname,
-					IPv4:     nodeIPv4,
-					Aliases:  append([]string(nil), tlsSANs...),
-				})
-				if prepErr != nil {
-					rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare host for LAN DNS on port 53: %w", prepErr), rollback)
-					checks = append(checks, rollbackChecks...)
-					return nil, checks, failErr
-				}
-				if prep.Changed && !hadDNSBefore {
-					restoreHostDNSOnRollback = true
-					checks = append(checks, evidence.Check{
-						ID: "host-dns-stub-disabled", Category: "host", Status: evidence.StatusPass,
-						Message:   "prepared host for LAN DNS (systemd-resolved stub disabled and/or node hostname seeded in /etc/hosts)",
-						Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
-					})
-				}
-			}
-			if err := hostpackages.QuiesceConflictingHostDaemons(); err != nil {
-				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: free port 53 from stock DNS packages: %w", err), rollback)
-				checks = append(checks, rollbackChecks...)
-				return nil, checks, failErr
-			}
-			dnsCheck, dnsErr := applier.InstallOrUpgrade(ctx, coordinatedChart(helm.ChartRelease{
-				Name: dnsReleaseName, ChartPath: resolved.DNSChartPath, Namespace: dnsNamespace, ValuesPath: dnsValuesPath,
-				NamespaceLabels: helm.PrivilegedNamespaceLabels(),
-			}))
-			checks = append(checks, dnsCheck)
-			if dnsErr != nil {
-				checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, helm.ChartRelease{
-					Name:       dnsReleaseName,
-					ChartPath:  resolved.DNSChartPath,
-					Namespace:  dnsNamespace,
-					ValuesPath: dnsValuesPath,
-				})...)
-				dnsWasFreshInstall := !hadDNSBefore
-				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", dnsErr), func() []evidence.Check {
-					if dnsWasFreshInstall {
-						_ = applier.Uninstall(ctx, dnsReleaseName)
-					} else {
-						_ = applier.Rollback(ctx, dnsReleaseName, false)
-					}
-					return rollback()
-				})
-				checks = append(checks, rollbackChecks...)
-				return nil, checks, failErr
-			}
-		}
-		if !opts.ApplicationOnly && targetInference {
-			inferenceCheck, inferenceErr := applier.InstallOrUpgrade(ctx, coordinatedChart(helm.ChartRelease{
-				Name: inferenceReleaseName, ChartPath: resolved.InferenceChartPath, Namespace: inferenceNamespace, ValuesPath: inferenceValuesPath,
-				NamespaceLabels: helm.RestrictedNamespaceLabels(),
-			}))
-			checks = append(checks, inferenceCheck)
-			if inferenceErr != nil {
-				checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, helm.ChartRelease{
-					Name:       inferenceReleaseName,
-					ChartPath:  resolved.InferenceChartPath,
-					Namespace:  inferenceNamespace,
-					ValuesPath: inferenceValuesPath,
-				})...)
-				inferenceWasFreshInstall := !hadInferenceBefore
-				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", inferenceErr), func() []evidence.Check {
-					if inferenceWasFreshInstall {
-						_ = applier.Uninstall(ctx, inferenceReleaseName)
-					} else {
-						_ = applier.Rollback(ctx, inferenceReleaseName, false)
-					}
-					return rollback()
-				})
-				checks = append(checks, rollbackChecks...)
-				return nil, checks, failErr
-			}
-		}
 	}
 	if (opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "") && !resolved.GeoEnabled {
 		rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: Geo snapshot configuration requires the application-core Geo capabilities"), rollback)
@@ -1373,7 +1390,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			}
 		}
 	}
-	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
+	if resolved.GeoEnabled || opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
 		if err := helm.EnsureHelmNamespaceOwnership(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, rolloutsets.AceAppsReleaseName, opts.ChartNamespace); err != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare Geo namespace ownership: %w", err), rollback)
 			checks = append(checks, rollbackChecks...)
@@ -1398,55 +1415,35 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		defer snapshotSecret.Cleanup()
 	}
 	rollbackApplicationReleases := func() {
-		if opts.ApplicationOnly {
-			_ = applier.Rollback(ctx, aceAppsRelease.Name, false)
-			_ = applier.Rollback(ctx, aceAppCoreRelease.Name, false)
-			_ = applier.Rollback(ctx, aceSystemRelease.Name, false)
-			return
+		for _, release := range []helm.ChartRelease{aceAppsRelease, aceAppCoreRelease, aceSystemRelease} {
+			_ = applier.RollbackInNamespace(ctx, release.Name, release.Namespace, false)
 		}
-		_ = applier.Rollback(ctx, opts.ChartReleaseName, false)
+		if !opts.ApplicationOnly {
+			_ = applier.RollbackInNamespace(ctx, messageBrokerReleaseName, messageBrokerNamespace, false)
+			_ = applier.RollbackInNamespace(ctx, aceInfraRelease.Name, aceInfraRelease.Namespace, false)
+		}
+	}
+	applicationReleases := []struct {
+		release helm.ChartRelease
+		label   string
+	}{
+		{release: aceSystemRelease, label: "ace-control application release"},
+		{release: aceAppCoreRelease, label: "application core"},
+		{release: aceAppsRelease, label: "application workloads"},
+	}
+	for _, applicationRelease := range applicationReleases {
+		if err := applyRelease(applicationRelease.release, applicationRelease.label); err != nil {
+			rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
+				_ = cleanupPrepared()
+				rollbackApplicationReleases()
+				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
 	}
 	if opts.ApplicationOnly {
-		systemCheck, systemErr := applier.InstallOrUpgrade(ctx, coordinatedChart(aceSystemRelease))
-		checks = append(checks, systemCheck)
-		if systemErr != nil {
-			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, aceSystemRelease)...)
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: ace-control application release: %w", systemErr), func() []evidence.Check {
-				_ = prepared.Cleanup()
-				rollbackApplicationReleases()
-				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
-		appCoreCheck, appCoreErr := applier.InstallOrUpgrade(ctx, coordinatedChart(aceAppCoreRelease))
-		checks = append(checks, appCoreCheck)
-		if appCoreErr != nil {
-			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, aceAppCoreRelease)...)
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: application core: %w", appCoreErr), func() []evidence.Check {
-				_ = prepared.Cleanup()
-				rollbackApplicationReleases()
-				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
-		appsCheck, appsErr := applier.InstallOrUpgrade(ctx, coordinatedChart(aceAppsRelease))
-		checks = append(checks, appsCheck)
-		if appsErr != nil {
-			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, aceAppsRelease)...)
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: application workloads: %w", appsErr), func() []evidence.Check {
-				_ = prepared.Cleanup()
-				rollbackApplicationReleases()
-				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
-
 		applicationNamespaces := []struct {
 			namespace string
 			checkID   string
@@ -1466,7 +1463,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, restartCheck)
 			if restartErr != nil {
 				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: restart application deployments in %s: %w", applicationNamespace.namespace, restartErr), func() []evidence.Check {
-					_ = prepared.Cleanup()
+					_ = cleanupPrepared()
 					rollbackApplicationReleases()
 					_ = importer.Rollback(ctx, preloadResult.NewlyImported)
 					return rollback()
@@ -1475,59 +1472,267 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				return nil, checks, failErr
 			}
 		}
-	} else {
-		chartCheck, chartErr := applier.InstallOrUpgrade(ctx, coordinatedChart(helm.ChartRelease{
-			Name:       opts.ChartReleaseName,
-			ChartPath:  chartPath,
-			Namespace:  opts.ChartNamespace,
-			ValuesPath: preparedValuesPath,
-			GeoEnabled: resolved.GeoEnabled,
-		}))
-		checks = append(checks, chartCheck)
-		if chartErr != nil {
-			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, helm.ChartRelease{
-				Name:       opts.ChartReleaseName,
-				ChartPath:  chartPath,
-				Namespace:  opts.ChartNamespace,
-				ValuesPath: preparedValuesPath,
-				GeoEnabled: resolved.GeoEnabled,
-			})...)
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", chartErr), func() []evidence.Check {
-				_ = prepared.Cleanup()
-				rollbackApplicationReleases()
-				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
+	}
+	applicationWaits := []struct {
+		deployment string
+		checkID    string
+		namespace  string
+		release    helm.ChartRelease
+	}{
+		{deployment: "controlplane", checkID: "appliance-controlplane-ready", namespace: opts.ChartNamespace, release: aceSystemRelease},
+		{deployment: "ui-server", checkID: "appliance-ui-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease},
 	}
 	if resolved.ApplicationAuthEnabled {
-		ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.ApplicationCoreNamespace, "auth-service", "application-auth-ready")
+		applicationWaits = append(applicationWaits, struct {
+			deployment string
+			checkID    string
+			namespace  string
+			release    helm.ChartRelease
+		}{deployment: "auth-service", checkID: "application-auth-ready", namespace: productconfig.ApplicationCoreNamespace, release: aceAppCoreRelease})
+	}
+	if resolved.ActionsEnabled {
+		applicationWaits = append(applicationWaits, struct {
+			deployment string
+			checkID    string
+			namespace  string
+			release    helm.ChartRelease
+		}{deployment: "action-runtime", checkID: "appliance-action-runtime-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
+	}
+	if resolved.ChannelIntegrationsEnabled {
+		applicationWaits = append(applicationWaits, struct {
+			deployment string
+			checkID    string
+			namespace  string
+			release    helm.ChartRelease
+		}{deployment: "channel-integration", checkID: "channel-integration-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
+	}
+	if resolved.CommerceEnabled {
+		applicationWaits = append(applicationWaits, struct {
+			deployment string
+			checkID    string
+			namespace  string
+			release    helm.ChartRelease
+		}{deployment: "offering-svc", checkID: "offering-svc-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
+	}
+	if resolved.ProviderManagementEnabled {
+		applicationWaits = append(applicationWaits, struct {
+			deployment string
+			checkID    string
+			namespace  string
+			release    helm.ChartRelease
+		}{deployment: "provider-svc", checkID: "provider-svc-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
+	}
+	if resolved.ApplicationIdentityEnabled {
+		applicationWaits = append(applicationWaits, struct {
+			deployment string
+			checkID    string
+			namespace  string
+			release    helm.ChartRelease
+		}{deployment: "identity", checkID: "identity-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
+	}
+	if resolved.GeoEnabled {
+		applicationWaits = append(applicationWaits, struct {
+			deployment string
+			checkID    string
+			namespace  string
+			release    helm.ChartRelease
+		}{deployment: "geo-data-api", checkID: "geo-data-api-ready", namespace: productconfig.GeoNamespace, release: aceAppsRelease})
+	}
+	if resolved.HostEnabled {
+		applicationWaits = append(applicationWaits, struct {
+			deployment string
+			checkID    string
+			namespace  string
+			release    helm.ChartRelease
+		}{deployment: "host-agent", checkID: "appliance-host-agent-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
+	}
+	for _, wait := range applicationWaits {
+		ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, wait.namespace, wait.deployment, wait.checkID)
 		checks = append(checks, ready)
 		if waitErr != nil {
-			appCoreDiag := aceAppCoreRelease
-			if !opts.ApplicationOnly {
-				appCoreDiag = helm.ChartRelease{Name: opts.ChartReleaseName, ChartPath: chartPath, Namespace: opts.ChartNamespace, ValuesPath: preparedValuesPath}
-			}
-			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, appCoreDiag)...)
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for auth-service: %w", waitErr), rollback)
+			diagnosticRelease := wait.release
+			diagnosticRelease.Namespace = wait.namespace
+			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, diagnosticRelease)...)
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for %s: %w", wait.deployment, waitErr), rollback)
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
 	}
-	if resolved.ProviderManagementEnabled {
-		ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.ApplicationCoreNamespace, "provider-svc", "provider-svc-ready")
-		checks = append(checks, ready)
-		if waitErr != nil {
-			appCoreDiag := aceAppCoreRelease
-			if !opts.ApplicationOnly {
-				appCoreDiag = helm.ChartRelease{Name: opts.ChartReleaseName, ChartPath: chartPath, Namespace: opts.ChartNamespace, ValuesPath: preparedValuesPath}
+
+	// Optional releases follow the same application readiness gate as fresh
+	// install. Keeping this phase after ace-control/ace-core/ace-apps prevents
+	// artifact, DNS, or inference workloads from becoming the first visible
+	// workload after an upgrade.
+	if !opts.ApplicationOnly {
+		if targetArtifact {
+			registryKeys, keyErr := helm.EnsureRegistryPublicKeySecret(ctx, o.HelmRun, opts.KubeconfigPath,
+				opts.ChartNamespace, "appliance-keys", registryNamespace, productconfig.DefaultRegistryPublicKeySecret)
+			checks = append(checks, registryKeys.Checks...)
+			if keyErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", keyErr), rollback)
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
 			}
-			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, appCoreDiag)...)
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for provider-svc: %w", waitErr), rollback)
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
+			registryRelease := helm.ChartRelease{Name: registryReleaseName, ChartPath: resolved.RegistryChartPath, Namespace: registryNamespace, ValuesPath: registryValuesPath}
+			if err := applyRelease(registryRelease, "artifact registry"); err != nil {
+				registryWasFreshInstall := !hadArtifactBefore
+				rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
+					_ = registryKeys.Cleanup()
+					if registryWasFreshInstall {
+						_ = applier.Uninstall(ctx, registryReleaseName)
+					} else {
+						_ = applier.Rollback(ctx, registryReleaseName, false)
+					}
+					rollbackApplicationReleases()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+			ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, registryNamespace, "artifact-server", "artifact-server-ready")
+			checks = append(checks, ready)
+			if waitErr != nil {
+				registryWasFreshInstall := !hadArtifactBefore
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for artifact-server: %w", waitErr), func() []evidence.Check {
+					_ = registryKeys.Cleanup()
+					if registryWasFreshInstall {
+						_ = applier.Uninstall(ctx, registryReleaseName)
+					} else {
+						_ = applier.Rollback(ctx, registryReleaseName, false)
+					}
+					rollbackApplicationReleases()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
+		if targetDNS {
+			if err := applyRelease(dnsSupportRelease, "DNS support"); err != nil {
+				dnsSupportWasFreshInstall := !hadDNSBefore
+				rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
+					if dnsSupportWasFreshInstall {
+						_ = applier.Uninstall(ctx, dnsSupportRelease.Name)
+					} else {
+						_ = applier.Rollback(ctx, dnsSupportRelease.Name, false)
+					}
+					rollbackApplicationReleases()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+			if o.PrepareHostDNS != nil {
+				hostname := strings.TrimSpace(opts.NodeName)
+				if hostname == "" {
+					if h, err := os.Hostname(); err == nil {
+						hostname = strings.TrimSpace(h)
+					}
+				}
+				prep, prepErr := o.PrepareHostDNS(hostdns.PrepareConfig{Hostname: hostname, IPv4: nodeIPv4, Aliases: append([]string(nil), tlsSANs...)})
+				if prepErr != nil {
+					rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare host for LAN DNS on port 53: %w", prepErr), rollback)
+					checks = append(checks, rollbackChecks...)
+					return nil, checks, failErr
+				}
+				if prep.Changed && !hadDNSBefore {
+					restoreHostDNSOnRollback = true
+					checks = append(checks, evidence.Check{ID: "host-dns-stub-disabled", Category: "host", Status: evidence.StatusPass, Message: "prepared host for LAN DNS (systemd-resolved stub disabled and/or node hostname seeded in /etc/hosts)", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+				}
+			}
+			if err := hostpackages.QuiesceConflictingHostDaemons(); err != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: free port 53 from stock DNS packages: %w", err), rollback)
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+			dnsRelease := helm.ChartRelease{Name: dnsReleaseName, ChartPath: resolved.DNSChartPath, Namespace: dnsNamespace, ValuesPath: dnsValuesPath, NamespaceLabels: helm.PrivilegedNamespaceLabels()}
+			if err := applyRelease(dnsRelease, "LAN DNS"); err != nil {
+				dnsWasFreshInstall := !hadDNSBefore
+				rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
+					if dnsWasFreshInstall {
+						_ = applier.Uninstall(ctx, dnsReleaseName)
+					} else {
+						_ = applier.Rollback(ctx, dnsReleaseName, false)
+					}
+					if dnsWasFreshInstall {
+						_ = applier.Uninstall(ctx, dnsSupportRelease.Name)
+					} else {
+						_ = applier.Rollback(ctx, dnsSupportRelease.Name, false)
+					}
+					rollbackApplicationReleases()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+			ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, dnsNamespace, "dns-server", "appliance-dns-ready")
+			checks = append(checks, ready)
+			if waitErr != nil {
+				dnsWasFreshInstall := !hadDNSBefore
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for dns-server: %w", waitErr), func() []evidence.Check {
+					if dnsWasFreshInstall {
+						_ = applier.Uninstall(ctx, dnsReleaseName)
+					} else {
+						_ = applier.Rollback(ctx, dnsReleaseName, false)
+					}
+					if dnsWasFreshInstall {
+						_ = applier.Uninstall(ctx, dnsSupportRelease.Name)
+					} else {
+						_ = applier.Rollback(ctx, dnsSupportRelease.Name, false)
+					}
+					rollbackApplicationReleases()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
+		if targetInference {
+			inferenceRelease := helm.ChartRelease{Name: inferenceReleaseName, ChartPath: resolved.InferenceChartPath, Namespace: inferenceNamespace, ValuesPath: inferenceValuesPath, NamespaceLabels: helm.RestrictedNamespaceLabels()}
+			if err := applyRelease(inferenceRelease, "inference"); err != nil {
+				inferenceWasFreshInstall := !hadInferenceBefore
+				rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
+					if inferenceWasFreshInstall {
+						_ = applier.Uninstall(ctx, inferenceReleaseName)
+					} else {
+						_ = applier.Rollback(ctx, inferenceReleaseName, false)
+					}
+					rollbackApplicationReleases()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+			waitOptional := func(deployment, checkID string) error {
+				ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, inferenceNamespace, deployment, checkID)
+				checks = append(checks, ready)
+				return waitErr
+			}
+			if waitErr := waitOptional("inference-gateway", "inference-gateway-ready"); waitErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for inference-gateway: %w", waitErr), func() []evidence.Check {
+					if !hadInferenceBefore {
+						_ = applier.Uninstall(ctx, inferenceReleaseName)
+					} else {
+						_ = applier.Rollback(ctx, inferenceReleaseName, false)
+					}
+					rollbackApplicationReleases()
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+			if webUIEnabled {
+				for _, wait := range []struct{ deployment, checkID string }{
+					{deployment: "inference-gateway-open-webui", checkID: "inference-open-webui-ready"},
+					{deployment: "inference-gateway-open-webui-gateway", checkID: "inference-open-webui-gateway-ready"},
+				} {
+					if waitErr := waitOptional(wait.deployment, wait.checkID); waitErr != nil {
+						rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for %s: %w", wait.deployment, waitErr), rollback)
+						checks = append(checks, rollbackChecks...)
+						return nil, checks, failErr
+					}
+				}
+			}
 		}
 	}
 
@@ -1538,7 +1743,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		checks = append(checks, reconcilePull.Checks...)
 		if reconcileErr != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: reconcile image-pull secrets: %w", reconcileErr), func() []evidence.Check {
-				_ = prepared.Cleanup()
+				_ = cleanupPrepared()
 				rollbackApplicationReleases()
 				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
 				return rollback()
@@ -1558,7 +1763,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		})
 		if err != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: install host zonctl: %w", err), func() []evidence.Check {
-				_ = prepared.Cleanup()
+				_ = cleanupPrepared()
 				rollbackApplicationReleases()
 				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
 				return rollback()
@@ -1640,7 +1845,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if err := state.Save(opts.InstalledStatePath, updated); err != nil {
 		rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", err), func() []evidence.Check {
 			_ = zonctlRollback()
-			_ = prepared.Cleanup()
+			_ = cleanupPrepared()
 			rollbackApplicationReleases()
 			_ = importer.Rollback(ctx, preloadResult.NewlyImported)
 			return rollback()

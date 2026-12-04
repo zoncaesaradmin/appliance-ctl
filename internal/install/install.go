@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -1325,33 +1324,16 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			Namespace: messageBrokerNamespace,
 		})
 	}
-	set1Results := make(chan freshReleaseResult, len(set1Releases))
-	var set1WG sync.WaitGroup
 	for _, rel := range set1Releases {
-		rel := rel
-		set1WG.Add(1)
-		go func() {
-			defer set1WG.Done()
-			set1Results <- applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, rel)
-		}()
-	}
-	set1WG.Wait()
-	close(set1Results)
-	var set1Rollbacks []func() error
-	var set1Err error
-	for result := range set1Results {
+		result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, rel)
 		checks = append(checks, result.checks...)
+		if result.err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", result.err), cleanupOnFailure(result.rollback))
+		}
 		if result.rollback != nil {
-			set1Rollbacks = append(set1Rollbacks, result.rollback)
-		}
-		if result.err != nil && set1Err == nil {
-			set1Err = result.err
+			rollbacks = append(rollbacks, result.rollback)
 		}
 	}
-	if set1Err != nil {
-		return nil, checks, failInstall(fmt.Errorf("install: %w", set1Err), cleanupOnFailure(set1Rollbacks...))
-	}
-	rollbacks = append(rollbacks, set1Rollbacks...)
 
 	ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready")
 	checks = append(checks, ready)
@@ -1696,174 +1678,84 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 	}
 
-	type parallelSetResult struct {
-		checks    []evidence.Check
-		rollbacks []func() error
-		err       error
-	}
-
 	if resolved.DNSEnabled {
 		if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, dnsNamespace, nil); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: prepare dns namespace %s: %w", dnsNamespace, err), cleanupOnFailure())
 		}
 	}
-
-	taskCount := 0
-	if resolved.ArtifactEnabled || resolved.DNSEnabled || resolved.InferenceEnabled {
-		taskCount++
-	}
-
-	parallelResults := make(chan parallelSetResult, taskCount)
-	var parallelWG sync.WaitGroup
-
-	if resolved.ArtifactEnabled || resolved.DNSEnabled || resolved.InferenceEnabled {
-		parallelWG.Add(1)
-		go func() {
-			defer parallelWG.Done()
-			var out parallelSetResult
-			if resolved.ArtifactEnabled {
-				registryKeys, keyErr := helm.EnsureRegistryPublicKeySecret(ctx, o.HelmRun, opts.KubeconfigPath,
-					opts.ChartNamespace, "appliance-keys", registryNamespace, productconfig.DefaultRegistryPublicKeySecret)
-				out.checks = append(out.checks, registryKeys.Checks...)
-				if keyErr != nil {
-					out.err = keyErr
-					parallelResults <- out
-					return
-				}
-				if cleanup := registryKeys.Cleanup; cleanup != nil {
-					out.rollbacks = append(out.rollbacks, cleanup)
-				}
-				result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, helm.ChartRelease{
-					Name:       registryReleaseName,
-					ChartPath:  resolved.RegistryChartPath,
-					Namespace:  registryNamespace,
-					ValuesPath: registryValuesPath,
-				})
-				out.checks = append(out.checks, result.checks...)
-				if result.rollback != nil {
-					out.rollbacks = append(out.rollbacks, result.rollback)
-				}
-				if result.err != nil {
-					out.err = result.err
-					parallelResults <- out
-					return
-				}
-				ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, registryNamespace, "artifact-server", "artifact-server-ready")
-				out.checks = append(out.checks, ready)
-				if waitErr != nil {
-					registryDiag := helm.ChartRelease{Name: registryReleaseName, ChartPath: resolved.RegistryChartPath, Namespace: registryNamespace, ValuesPath: registryValuesPath}
-					out.checks = append(out.checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, registryDiag)...)
-					out.err = fmt.Errorf("install: wait for artifact-server: %w", waitErr)
-					parallelResults <- out
-					return
-				}
-			}
-			if resolved.DNSEnabled {
-				result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, dnsSupportRelease)
-				out.checks = append(out.checks, result.checks...)
-				if result.rollback != nil {
-					out.rollbacks = append(out.rollbacks, result.rollback)
-				}
-				if result.err != nil {
-					out.err = result.err
-					parallelResults <- out
-					return
-				}
-				if err := hostpackages.QuiesceConflictingHostDaemons(); err != nil {
-					out.err = err
-					parallelResults <- out
-					return
-				}
-				result = applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, helm.ChartRelease{
-					Name:            dnsReleaseName,
-					ChartPath:       resolved.DNSChartPath,
-					Namespace:       dnsNamespace,
-					ValuesPath:      dnsValuesPath,
-					NamespaceLabels: helm.PrivilegedNamespaceLabels(),
-				})
-				out.checks = append(out.checks, result.checks...)
-				if result.rollback != nil {
-					out.rollbacks = append(out.rollbacks, result.rollback)
-				}
-				if result.err != nil {
-					out.err = result.err
-					parallelResults <- out
-					return
-				}
-				ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, dnsNamespace, "dns-server", "appliance-dns-ready")
-				out.checks = append(out.checks, ready)
-				if waitErr != nil {
-					dnsDiag := helm.ChartRelease{Name: dnsReleaseName, ChartPath: resolved.DNSChartPath, Namespace: dnsNamespace, ValuesPath: dnsValuesPath}
-					out.checks = append(out.checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, dnsDiag)...)
-					out.err = fmt.Errorf("install: wait for dns-server: %w", waitErr)
-					parallelResults <- out
-					return
-				}
-			}
-			if resolved.InferenceEnabled {
-				result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, helm.ChartRelease{
-					Name:            inferenceReleaseName,
-					ChartPath:       resolved.InferenceChartPath,
-					Namespace:       inferenceNamespace,
-					ValuesPath:      inferenceValuesPath,
-					NamespaceLabels: helm.RestrictedNamespaceLabels(),
-				})
-				out.checks = append(out.checks, result.checks...)
-				if result.rollback != nil {
-					out.rollbacks = append(out.rollbacks, result.rollback)
-				}
-				if result.err != nil {
-					out.err = result.err
-					parallelResults <- out
-					return
-				}
-				inferenceDiag := helm.ChartRelease{Name: inferenceReleaseName, ChartPath: resolved.InferenceChartPath, Namespace: inferenceNamespace, ValuesPath: inferenceValuesPath}
-				waitInference := func(deployment, checkID string) error {
-					ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, inferenceNamespace, deployment, checkID)
-					out.checks = append(out.checks, ready)
-					if waitErr != nil {
-						out.checks = append(out.checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, inferenceDiag)...)
-						return waitErr
-					}
-					return nil
-				}
-				if waitErr := waitInference("inference-gateway", "inference-gateway-ready"); waitErr != nil {
-					out.err = fmt.Errorf("install: wait for inference-gateway: %w", waitErr)
-					parallelResults <- out
-					return
-				}
-				if webUIEnabled {
-					if waitErr := waitInference("inference-gateway-open-webui", "inference-open-webui-ready"); waitErr != nil {
-						out.err = fmt.Errorf("install: wait for inference-gateway-open-webui: %w", waitErr)
-						parallelResults <- out
-						return
-					}
-					if waitErr := waitInference("inference-gateway-open-webui-gateway", "inference-open-webui-gateway-ready"); waitErr != nil {
-						out.err = fmt.Errorf("install: wait for inference-gateway-open-webui-gateway: %w", waitErr)
-						parallelResults <- out
-						return
-					}
-				}
-			}
-			parallelResults <- out
-		}()
-	}
-
-	parallelWG.Wait()
-	close(parallelResults)
-	var parallelRollbacks []func() error
-	var parallelErr error
-	for result := range parallelResults {
+	if resolved.ArtifactEnabled {
+		registryKeys, keyErr := helm.EnsureRegistryPublicKeySecret(ctx, o.HelmRun, opts.KubeconfigPath,
+			opts.ChartNamespace, "appliance-keys", registryNamespace, productconfig.DefaultRegistryPublicKeySecret)
+		checks = append(checks, registryKeys.Checks...)
+		if keyErr != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", keyErr), cleanupOnFailure())
+		}
+		result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, helm.ChartRelease{Name: registryReleaseName, ChartPath: resolved.RegistryChartPath, Namespace: registryNamespace, ValuesPath: registryValuesPath})
 		checks = append(checks, result.checks...)
-		parallelRollbacks = append(parallelRollbacks, result.rollbacks...)
-		if result.err != nil && parallelErr == nil {
-			parallelErr = result.err
+		if result.err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", result.err), cleanupOnFailure(registryKeys.Cleanup, result.rollback))
+		}
+		rollbacks = append(rollbacks, registryKeys.Cleanup, result.rollback)
+		ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, registryNamespace, "artifact-server", "artifact-server-ready")
+		checks = append(checks, ready)
+		if waitErr != nil {
+			registryDiag := helm.ChartRelease{Name: registryReleaseName, ChartPath: resolved.RegistryChartPath, Namespace: registryNamespace, ValuesPath: registryValuesPath}
+			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, registryDiag)...)
+			return nil, checks, failInstall(fmt.Errorf("install: wait for artifact-server: %w", waitErr), cleanupOnFailure())
 		}
 	}
-	if parallelErr != nil {
-		return nil, checks, failInstall(fmt.Errorf("install: %w", parallelErr), cleanupOnFailure(parallelRollbacks...))
+	if resolved.DNSEnabled {
+		result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, dnsSupportRelease)
+		checks = append(checks, result.checks...)
+		if result.err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", result.err), cleanupOnFailure(result.rollback))
+		}
+		rollbacks = append(rollbacks, result.rollback)
+		if err := hostpackages.QuiesceConflictingHostDaemons(); err != nil {
+			return nil, checks, failInstall(err, cleanupOnFailure())
+		}
+		result = applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, helm.ChartRelease{Name: dnsReleaseName, ChartPath: resolved.DNSChartPath, Namespace: dnsNamespace, ValuesPath: dnsValuesPath, NamespaceLabels: helm.PrivilegedNamespaceLabels()})
+		checks = append(checks, result.checks...)
+		if result.err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", result.err), cleanupOnFailure(result.rollback))
+		}
+		rollbacks = append(rollbacks, result.rollback)
+		ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, dnsNamespace, "dns-server", "appliance-dns-ready")
+		checks = append(checks, ready)
+		if waitErr != nil {
+			dnsDiag := helm.ChartRelease{Name: dnsReleaseName, ChartPath: resolved.DNSChartPath, Namespace: dnsNamespace, ValuesPath: dnsValuesPath}
+			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, dnsDiag)...)
+			return nil, checks, failInstall(fmt.Errorf("install: wait for dns-server: %w", waitErr), cleanupOnFailure())
+		}
 	}
-	rollbacks = append(rollbacks, parallelRollbacks...)
+	if resolved.InferenceEnabled {
+		inferenceRelease := helm.ChartRelease{Name: inferenceReleaseName, ChartPath: resolved.InferenceChartPath, Namespace: inferenceNamespace, ValuesPath: inferenceValuesPath, NamespaceLabels: helm.RestrictedNamespaceLabels()}
+		result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, inferenceRelease)
+		checks = append(checks, result.checks...)
+		if result.err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", result.err), cleanupOnFailure(result.rollback))
+		}
+		rollbacks = append(rollbacks, result.rollback)
+		waitInference := func(deployment, checkID string) error {
+			ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, inferenceNamespace, deployment, checkID)
+			checks = append(checks, ready)
+			if waitErr != nil {
+				checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, inferenceRelease)...)
+			}
+			return waitErr
+		}
+		if waitErr := waitInference("inference-gateway", "inference-gateway-ready"); waitErr != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: wait for inference-gateway: %w", waitErr), cleanupOnFailure())
+		}
+		if webUIEnabled {
+			if waitErr := waitInference("inference-gateway-open-webui", "inference-open-webui-ready"); waitErr != nil {
+				return nil, checks, failInstall(fmt.Errorf("install: wait for inference-gateway-open-webui: %w", waitErr), cleanupOnFailure())
+			}
+			if waitErr := waitInference("inference-gateway-open-webui-gateway", "inference-open-webui-gateway-ready"); waitErr != nil {
+				return nil, checks, failInstall(fmt.Errorf("install: wait for inference-gateway-open-webui-gateway: %w", waitErr), cleanupOnFailure())
+			}
+		}
+	}
 	checks = append(checks, installationReadinessSummary(resolved, webUIEnabled))
 
 	// Re-attach image-pull secrets to ServiceAccounts created by charts after the
