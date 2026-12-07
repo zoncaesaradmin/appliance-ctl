@@ -13,7 +13,6 @@
   },
   "data": {
     "dataLossAcknowledged": true,
-    "backupVerified": true,
-    "geoPostgresDataRemoved": false
+    "backupVerified": true
   }
 }
