@@ -1141,7 +1141,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		defer cleanupDNSSupportValues()
 	}
 
-	for _, dir := range hostdirs.ServiceLogDirs(
+	logDirs := hostdirs.ServiceLogDirs(
 		resolved.ArtifactEnabled,
 		resolved.FilesEnabled,
 		resolved.DNSEnabled,
@@ -1149,7 +1149,9 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		resolved.HostEnabled,
 		resolved.AutomationsEnabled,
 		resolved.GeoEnabled,
-	) {
+	)
+	logDirs = append(logDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
+	for _, dir := range logDirs {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
 			return nil, checks, fmt.Errorf("install: prepare service log directory %s: %w", dir.Path, err)
 		}
@@ -1629,7 +1631,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			namespace string
 		}{deploy: "channel-integration", id: "channel-integration-ready", namespace: productconfig.ControlPlaneAppsNamespace})
 	}
-	if resolved.CommerceEnabled {
+	if resolved.OfferingEnabled() {
 		waits = append(waits, struct {
 			deploy    string
 			id        string

@@ -64,6 +64,7 @@ func dependencySignals(ctx context.Context, run cli.Runner, stateDir, nodeName, 
 	if installed.Cluster != nil && installed.Cluster.ControlPlaneNode != "" && installed.Cluster.ControlPlaneNode != nodeName {
 		return sig, nil
 	}
+	sig.ApplicationLogs = applicationLogChecks(ctx, run, kubeconfig, os.Stat)
 	if installed.Cluster != nil {
 		inventory := cluster.ValidateInventory(ctx, run, kubeconfig, installed.Cluster.Nodes)
 		sig.ClusterInventory = diagnostics.ClusterInventoryHealth{Checked: inventory.Checked, Healthy: inventory.Healthy, Message: inventory.Message}

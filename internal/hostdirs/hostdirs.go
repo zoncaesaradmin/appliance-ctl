@@ -61,6 +61,9 @@ const (
 	// BlobStorageDirOwnerUID is the fixed numeric identity for the local
 	// S3-compatible blob-storage service.
 	BlobStorageDirOwnerUID = 10009
+	// Application services use distinct fixed identities matching the chart.
+	OfferingSvcDirOwnerUID = 10014
+	ProviderSvcDirOwnerUID = 10017
 	// ControlPlaneDatabaseDirOwnerUID is the fixed numeric identity of the
 	// PostGIS image (Debian postgres user). The server owns its data directory
 	// directly; unlike shared appliance storage, it must not be made writable
@@ -123,7 +126,9 @@ const (
 	ControlPlaneDatabaseDataDir = "/data/zon/controlplane-database"
 	// HostAgentLogDir is the host-visible appliance host agent log directory
 	// under the shared appliance log tree.
-	HostAgentLogDir = "/data/zon/logs/host-agent"
+	HostAgentLogDir   = "/data/zon/logs/host-agent"
+	OfferingSvcLogDir = "/data/zon/logs/offering-svc"
+	ProviderSvcLogDir = "/data/zon/logs/provider-svc"
 	// HostAgentDaemonLog is the host-side daemon log file under HostAgentLogDir.
 	HostAgentDaemonLog = HostAgentLogDir + "/host-agentd.log"
 	// MetadataBundlesDir is the host-visible tree of extracted appliance policy
@@ -140,6 +145,20 @@ type OwnedDir struct {
 	UID     int
 	GID     int
 	Mode    os.FileMode
+}
+
+// ApplicationLogDirs declares service-private host log mounts. Their group is
+// the service's own GID, not the shared workspace group. Logs survive lifecycle
+// reruns, upgrades, and rollback; preparation never truncates their contents.
+func ApplicationLogDirs(offering, provider bool) []OwnedDir {
+	var dirs []OwnedDir
+	if offering {
+		dirs = append(dirs, OwnedDir{CheckID: "offering-svc-log-directory-owned", Path: OfferingSvcLogDir, UID: OfferingSvcDirOwnerUID, GID: OfferingSvcDirOwnerUID, Mode: ServiceLogDirMode})
+	}
+	if provider {
+		dirs = append(dirs, OwnedDir{CheckID: "provider-svc-log-directory-owned", Path: ProviderSvcLogDir, UID: ProviderSvcDirOwnerUID, GID: ProviderSvcDirOwnerUID, Mode: ServiceLogDirMode})
+	}
+	return dirs
 }
 
 // ServiceLogDirs returns the host-visible log directories the selected

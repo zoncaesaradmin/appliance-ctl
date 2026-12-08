@@ -1236,7 +1236,9 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if opts.ApplicationOnly {
 		logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost = false, false, false, false, false
 	}
-	for _, dir := range hostdirs.ServiceLogDirs(logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost, true, resolved.GeoEnabled) {
+	logDirs := hostdirs.ServiceLogDirs(logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost, true, resolved.GeoEnabled)
+	logDirs = append(logDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
+	for _, dir := range logDirs {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare service log directory %s: %w", dir.Path, err), rollback)
 			checks = append(checks, rollbackChecks...)
@@ -1541,7 +1543,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			release    helm.ChartRelease
 		}{deployment: "channel-integration", checkID: "channel-integration-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
 	}
-	if resolved.CommerceEnabled {
+	if resolved.OfferingEnabled() {
 		applicationWaits = append(applicationWaits, struct {
 			deployment string
 			checkID    string

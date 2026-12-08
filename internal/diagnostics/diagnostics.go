@@ -40,6 +40,7 @@ type Signals struct {
 	DNSHealth        ChartHealth
 	IngressHealth    IngressHealth
 	ClusterInventory ClusterInventoryHealth
+	ApplicationLogs  []evidence.Check
 }
 
 // ChartHealth reports whether the appliance's Helm release is deployed.
@@ -195,5 +196,5 @@ func Evaluate(sig Signals) []evidence.Check {
 		})
 	}
 
-	return checks
+	return append(checks, sig.ApplicationLogs...)
 }

@@ -96,6 +96,12 @@ type Resolved struct {
 	OCIImages []images.Image
 }
 
+// OfferingEnabled matches the chart/productconfig runtime shared by commerce
+// and provider-management. It does not enable any additional capability.
+func (r Resolved) OfferingEnabled() bool {
+	return r.CommerceEnabled || r.ProviderManagementEnabled
+}
+
 // DatabaseEngine records the only production database engine represented by
 // this release input. Keeping this derived from the verified resolved source
 // avoids trusting an operator-supplied value when lifecycle code decides which
@@ -376,14 +382,14 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		}
 	}
 	commerceEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityCommerce, profileCatalog)
+	providerManagementEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityProviderManagement, profileCatalog)
 	offeringSvcImageReference := ""
-	if commerceEnabled {
+	if commerceEnabled || providerManagementEnabled {
 		offeringSvcImageReference, err = requiredOfferingSvcImageReference(view)
 		if err != nil {
-			return Resolved{}, checks, fmt.Errorf("install: profile %q requires commerce capability but its image is missing: %w", effectiveProfile, err)
+			return Resolved{}, checks, fmt.Errorf("install: profile %q requires the offering runtime but its image is missing: %w", effectiveProfile, err)
 		}
 	}
-	providerManagementEnabled := productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityProviderManagement, profileCatalog)
 	providerSvcImageReference := ""
 	if providerManagementEnabled {
 		providerSvcImageReference, err = requiredProviderSvcImageReference(view)
@@ -1028,7 +1034,7 @@ func (r Resolved) FilterOCIImages(all []images.Image) []images.Image {
 		if isHostAgentImageReference(image.Name) && !r.HostEnabled {
 			continue
 		}
-		if strings.HasPrefix(image.Name, "registry.local/offering-svc@") && !r.CommerceEnabled {
+		if strings.HasPrefix(image.Name, "registry.local/offering-svc@") && !r.OfferingEnabled() {
 			continue
 		}
 		if strings.HasPrefix(image.Name, "registry.local/provider-svc@") && !r.ProviderManagementEnabled {

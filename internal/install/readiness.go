@@ -35,7 +35,7 @@ func installationReadinessSummary(resolved Resolved, webUIEnabled bool) evidence
 	if resolved.ChannelIntegrationsEnabled {
 		apps = append(apps, "channel-integration")
 	}
-	if resolved.CommerceEnabled {
+	if resolved.OfferingEnabled() {
 		apps = append(apps, "offering-svc")
 	}
 	if resolved.ProviderManagementEnabled {
