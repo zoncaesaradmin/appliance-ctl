@@ -67,6 +67,8 @@ type cliOptions struct {
 	applianceName            string
 	dnsZone                  string
 	publicOrigin             string
+	providerOrigin           string
+	operatorOrigin           string
 	channelIntegrationOrigin string
 	tlsTermination           string
 	tlsSANs                  []string
@@ -215,7 +217,9 @@ func run(args []string) int {
 	nodeName := fs.String("node-name", "", "K3s node name (defaults to this host's appliance node from the local receipt, else hostname)")
 	applianceName := fs.String("appliance-name", "", "product LAN instance label (single DNS label); FQDN is the internal appliance identity (required for install; upgrade preserves installed value when omitted)")
 	dnsZone := fs.String("dns-zone", "", "LAN DNS zone for appliance identity and landns CoreDNS (default appliance.internal)")
-	publicOrigin := fs.String("public-origin", "", "external HTTPS origin for application callbacks (required with channel-integrations; independent of appliance-name/dns-zone)")
+	publicOrigin := fs.String("public-origin", "", "customer HTTPS origin, optionally including a port (required for application-facing capabilities; independent of LAN identity)")
+	providerOrigin := fs.String("provider-origin", "", "provider HTTPS origin; defaults from --public-origin; shared host uses /provider/login")
+	operatorOrigin := fs.String("operator-origin", "", "operator HTTPS origin; defaults from --public-origin; shared host uses /operator/login")
 	channelIntegrationOrigin := fs.String("channel-integration-origin", "", "external HTTPS origin for channel webhooks; defaults to --public-origin")
 	tlsTermination := fs.String("tls-termination", "", "public TLS termination for channel integrations: traefik or cloudflare (default traefik)")
 	tlsCertificateFile := fs.String("tls-cert-file", "", "protected public TLS certificate PEM for Traefik ingress (cloud/direct-TLS installs)")
@@ -290,6 +294,8 @@ func run(args []string) int {
 		applianceName:                 *applianceName,
 		dnsZone:                       *dnsZone,
 		publicOrigin:                  *publicOrigin,
+		providerOrigin:                *providerOrigin,
+		operatorOrigin:                *operatorOrigin,
 		channelIntegrationOrigin:      *channelIntegrationOrigin,
 		tlsTermination:                *tlsTermination,
 		tlsSANs:                       append([]string(nil), tlsSANs...),

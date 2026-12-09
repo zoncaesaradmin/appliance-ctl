@@ -577,6 +577,8 @@ func runInstall(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 		CloudflaredTokenDestPath:        defaultCloudflaredTokenPath,
 		ApplianceProfile:                opts.applianceProfile,
 		PublicOrigin:                    opts.publicOrigin,
+		ProviderOrigin:                  opts.providerOrigin,
+		OperatorOrigin:                  opts.operatorOrigin,
 		ChannelIntegrationOrigin:        opts.channelIntegrationOrigin,
 		TLSTermination:                  opts.tlsTermination,
 		TLSCertificatePath:              opts.tlsCertificateFile,

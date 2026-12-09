@@ -22,6 +22,9 @@ make unit-test
 make verify
 ```
 
+See [Product configuration](docs/product-configuration.md) for typed values and
+install-time customer/provider/operator origins.
+
 See [Backup and restore](docs/backup-restore.md) for the supported
 configuration-only and system-backup workflows.
 

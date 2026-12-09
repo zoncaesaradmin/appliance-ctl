@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/appliancetls"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cluster"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
@@ -1975,5 +1976,76 @@ func TestOfflineSourceRejectsWrongSignedInferenceRuntime(t *testing.T) {
 				t.Fatalf("invalid signed runtime accepted: %v", err)
 			}
 		})
+	}
+}
+
+func TestInstall_AudienceOriginsReachValuesAndTraefikCertificate(t *testing.T) {
+	for _, edge := range []string{"traefik", "cloudflare"} {
+		t.Run(edge, func(t *testing.T) {
+			dir, pub := buildFixtureBundle(t)
+			opts := baseOptions(t, dir, pub)
+			opts.PublicOrigin = "https://app.customer.example:8443"
+			opts.ProviderOrigin = "https://partners.other.test:9443"
+			opts.OperatorOrigin = "https://staff.other.test:7443"
+			opts.ChannelIntegrationOrigin = "https://channels.other.test:6443"
+			opts.TLSTermination = edge
+			fk3s := &fakeK3s{}
+			fcli := &fakeCLI{kubectlNodes: "appliance-node   Ready   control-plane   1m   v1.30.4+k3s1\n"}
+			seenCertificate := false
+			run := func(ctx context.Context, name string, args ...string) (string, error) {
+				if name == "kubectl" && contains(args, "tls") && contains(args, "appliance-tls") {
+					for _, arg := range args {
+						if strings.HasPrefix(arg, "--cert=") {
+							data, err := os.ReadFile(strings.TrimPrefix(arg, "--cert="))
+							if err != nil {
+								t.Fatal(err)
+							}
+							cert, err := appliancetls.ParseCertificatePEM(data)
+							if err != nil {
+								t.Fatal(err)
+							}
+							for _, host := range []string{"app.customer.example", "partners.other.test", "staff.other.test", "channels.other.test"} {
+								covered := cert.VerifyHostname(host) == nil
+								if covered != (edge == "traefik") {
+									t.Fatalf("certificate coverage for %s=%t edge=%s", host, covered, edge)
+								}
+							}
+							if err := cert.VerifyHostname(opts.ApplianceName + "." + opts.DNSZone); err != nil {
+								t.Fatal(err)
+							}
+							seenCertificate = true
+						}
+					}
+				}
+				return fcli.Run(ctx, name, args...)
+			}
+			orch := &install.Orchestrator{K3s: fk3s.ops(), ImagesRun: fcli.Run, HelmRun: run, ClusterRun: fcli.Run, DetectHost: healthyHostFacts, EnsureOwnedDir: func(string, int, int, os.FileMode) error { return nil }}
+			if _, _, err := orch.Install(context.Background(), install.OfflineSource{BundleDir: dir, PublicKey: &pub}, opts); err != nil {
+				t.Fatal(err)
+			}
+			if !seenCertificate {
+				t.Fatal("did not inspect emitted TLS certificate")
+			}
+			for _, want := range []string{"canonicalOrigin: " + opts.PublicOrigin, "providerOrigin: " + opts.ProviderOrigin, "operatorOrigin: " + opts.OperatorOrigin, "operatorHost: staff.other.test", "customerHost: app.customer.example"} {
+				if !strings.Contains(fcli.helmValues[opts.ChartReleaseName], want) {
+					t.Fatalf("values missing %s", want)
+				}
+			}
+		})
+	}
+}
+
+func TestInstall_InvalidAudienceOriginFailsBeforeClusterMutation(t *testing.T) {
+	dir, pub := buildFixtureBundle(t)
+	opts := baseOptions(t, dir, pub)
+	opts.ProviderOrigin = "https://provider.other.test/path"
+	fk3s := &fakeK3s{}
+	fcli := &fakeCLI{}
+	orch := &install.Orchestrator{K3s: fk3s.ops(), ImagesRun: fcli.Run, HelmRun: fcli.Run, ClusterRun: fcli.Run, DetectHost: healthyHostFacts, EnsureOwnedDir: func(string, int, int, os.FileMode) error { return nil }}
+	if _, _, err := orch.Install(context.Background(), install.OfflineSource{BundleDir: dir, PublicKey: &pub}, opts); err == nil || !strings.Contains(err.Error(), "provider origin") {
+		t.Fatalf("got %v", err)
+	}
+	if len(fcli.calls) != 0 || len(fk3s.calls) != 0 {
+		t.Fatalf("invalid origin reached mutating adapters: %v %v", fcli.calls, fk3s.calls)
 	}
 }

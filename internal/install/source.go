@@ -102,6 +102,18 @@ func (r Resolved) OfferingEnabled() bool {
 	return r.CommerceEnabled || r.ProviderManagementEnabled
 }
 
+// ProductImageReferences projects the verified source into typed values inputs.
+// It neither selects artifacts nor rewrites any signed image reference.
+func (r Resolved) ProductImageReferences() productconfig.ImageReferences {
+	return productconfig.ImageReferences{
+		HostAgent: r.HostAgentImageReference, ArtifactServer: r.ArtifactServerImageReference,
+		BlobStorage: r.BlobStorageImageReference, Postgres: r.PostgresImageReference,
+		ChannelIntegration: r.ChannelIntegrationImageReference, OfferingSvc: r.OfferingSvcImageReference,
+		ApplicationIdentity: r.ApplicationIdentityImageReference, AuthService: r.AuthServiceImageReference,
+		PostGIS: r.PostGISImageReference, ProviderSvc: r.ProviderSvcImageReference,
+	}
+}
+
 // DatabaseEngine records the only production database engine represented by
 // this release input. Keeping this derived from the verified resolved source
 // avoids trusting an operator-supplied value when lifecycle code decides which

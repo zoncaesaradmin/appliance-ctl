@@ -28,7 +28,14 @@ func TestPrepareValuesFile_ArtifactCapabilityInjectsRegistryConfig(t *testing.T)
 	if err := os.WriteFile(valuesPath, []byte("config: {}\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	rendered, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ProfileStorage, testProfileCatalog(), hostAgentImage, "registry1", "appliance.internal", "192.0.2.10", artifactServerImage, blobStorageImage)
+	rendered, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+		Profile:        productconfig.ProfileStorage,
+		ProfileCatalog: testProfileCatalog(),
+		ApplianceName:  "registry1",
+		DNSZone:        "appliance.internal",
+		NodeIPv4:       "192.0.2.10",
+		Images:         productconfig.ImageReferences{HostAgent: hostAgentImage, ArtifactServer: artifactServerImage, BlobStorage: blobStorageImage},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +75,14 @@ func TestPrepareValuesFile_DNSCapabilityInjectsReadyURL(t *testing.T) {
 	if err := os.WriteFile(valuesPath, []byte("config: {}\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	rendered, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ProfileLANDNS, testProfileCatalog(), hostAgentImage, "dns1", "appliance.internal", "192.0.2.10", "", blobStorageImage)
+	rendered, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+		Profile:        productconfig.ProfileLANDNS,
+		ProfileCatalog: testProfileCatalog(),
+		ApplianceName:  "dns1",
+		DNSZone:        "appliance.internal",
+		NodeIPv4:       "192.0.2.10",
+		Images:         productconfig.ImageReferences{HostAgent: hostAgentImage, BlobStorage: blobStorageImage},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,17 +135,14 @@ func TestPrepareValuesFile_AutomationRuntimeFollowsCapability(t *testing.T) {
 		"without-automations": "enabled: false",
 	} {
 		t.Run(profile, func(t *testing.T) {
-			rendered, cleanup, err := productconfig.PrepareValuesFile(
-				valuesPath,
-				profile,
-				catalog,
-				"",
-				"appliance",
-				"appliance.internal",
-				"",
-				"",
-				blobStorageImage,
-			)
+			rendered, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+				Profile:        profile,
+				ProfileCatalog: catalog,
+				ApplianceName:  "appliance",
+				DNSZone:        "appliance.internal",
+				NodeIPv4:       "",
+				Images:         productconfig.ImageReferences{HostAgent: "", BlobStorage: blobStorageImage},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -147,13 +158,22 @@ func TestPrepareValuesFile_AutomationRuntimeFollowsCapability(t *testing.T) {
 	}
 }
 
-func TestPrepareValuesFileForRuntime_EnablesWebUIOnlyForInferencePackPair(t *testing.T) {
+func TestPrepareValuesFile_RuntimeEnablesWebUIOnlyForInferencePackPair(t *testing.T) {
 	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
 	if err := os.WriteFile(valuesPath, []byte("config: {}\ningress: {}\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	runtime := runtimeconfig.Selection{Package: "std-llm", InferenceEngine: "ollama", Architecture: "amd64"}
-	rendered, cleanup, err := productconfig.PrepareValuesFileForRuntime(valuesPath, productconfig.ProfileLANLLM, testProfileCatalog(), "", "llm1", "appliance.internal", "", runtime, true, "", blobStorageImage)
+	rendered, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+		Profile:        productconfig.ProfileLANLLM,
+		ProfileCatalog: testProfileCatalog(),
+		ApplianceName:  "llm1",
+		DNSZone:        "appliance.internal",
+		NodeIPv4:       "",
+		Runtime:        &runtime,
+		WebUIEnabled:   true,
+		Images:         productconfig.ImageReferences{HostAgent: "", BlobStorage: blobStorageImage},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +190,16 @@ func TestPrepareValuesFileForRuntime_EnablesWebUIOnlyForInferencePackPair(t *tes
 		t.Fatalf("complete inference image pair must configure the session-bridge health gate:\n%s", text)
 	}
 
-	disabled, disabledCleanup, err := productconfig.PrepareValuesFileForRuntime(valuesPath, productconfig.ProfileLANLLM, testProfileCatalog(), "", "llm1", "appliance.internal", "", runtime, false, "", blobStorageImage)
+	disabled, disabledCleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+		Profile:        productconfig.ProfileLANLLM,
+		ProfileCatalog: testProfileCatalog(),
+		ApplianceName:  "llm1",
+		DNSZone:        "appliance.internal",
+		NodeIPv4:       "",
+		Runtime:        &runtime,
+		WebUIEnabled:   false,
+		Images:         productconfig.ImageReferences{HostAgent: "", BlobStorage: blobStorageImage},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +216,7 @@ func TestPrepareValuesFileForRuntime_EnablesWebUIOnlyForInferencePackPair(t *tes
 	}
 }
 
-func TestPrepareValuesFileForRuntimeWithPublicOrigin_CloudflareUsesHTTPChannelRoute(t *testing.T) {
+func TestPrepareValuesFile_PublicOriginCloudflareUsesHTTPChannelRoute(t *testing.T) {
 	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
 	if err := os.WriteFile(valuesPath, []byte("config: {}\nchannelIntegration:\n  ingress:\n    tlsSecretName: appliance-tls\n"), 0o640); err != nil {
 		t.Fatal(err)
@@ -196,7 +225,18 @@ func TestPrepareValuesFileForRuntimeWithPublicOrigin_CloudflareUsesHTTPChannelRo
 		"application-core": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityHost, productconfig.CapabilityAutomations, productconfig.CapabilityChannelIntegrations}},
 	}
 	runtime := runtimeconfig.Selection{}
-	rendered, cleanup, err := productconfig.PrepareValuesFileForRuntimeWithPublicOrigin(valuesPath, "application-core", catalog, hostAgentImage, "big-machine", "appliance.internal", "", runtime, false, "https://local-app.zonited.com", "cloudflare", "", blobStorageImage, "", channelIntegrationImage)
+	rendered, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+		Profile:        "application-core",
+		ProfileCatalog: catalog,
+		ApplianceName:  "big-machine",
+		DNSZone:        "appliance.internal",
+		NodeIPv4:       "",
+		Runtime:        &runtime,
+		WebUIEnabled:   false,
+		Origins:        productconfig.OriginConfig{PublicOrigin: "https://local-app.example.test"},
+		TLSTermination: "cloudflare",
+		Images:         productconfig.ImageReferences{HostAgent: hostAgentImage, BlobStorage: blobStorageImage, ChannelIntegration: channelIntegrationImage},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +246,7 @@ func TestPrepareValuesFileForRuntimeWithPublicOrigin_CloudflareUsesHTTPChannelRo
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{"canonicalOrigin: https://local-app.zonited.com", "host: local-app.zonited.com", "tlsTermination: cloudflare"} {
+	for _, want := range []string{"canonicalOrigin: https://local-app.example.test", "host: local-app.example.test", "tlsTermination: cloudflare"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("rendered values missing %q:\n%s", want, text)
 		}
@@ -216,7 +256,7 @@ func TestPrepareValuesFileForRuntimeWithPublicOrigin_CloudflareUsesHTTPChannelRo
 	}
 }
 
-func TestPrepareValuesFileForRuntimeWithPublicOriginsSeparatesChannelHost(t *testing.T) {
+func TestPrepareValuesFile_SeparateChannelOrigin(t *testing.T) {
 	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
 	if err := os.WriteFile(valuesPath, []byte("config: {}\nchannelIntegration:\n  ingress:\n    tlsSecretName: appliance-tls\n"), 0o640); err != nil {
 		t.Fatal(err)
@@ -225,7 +265,18 @@ func TestPrepareValuesFileForRuntimeWithPublicOriginsSeparatesChannelHost(t *tes
 		"application-core": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityHost, productconfig.CapabilityAutomations, productconfig.CapabilityChannelIntegrations}},
 	}
 	runtime := runtimeconfig.Selection{}
-	rendered, cleanup, err := productconfig.PrepareValuesFileForRuntimeWithPublicOrigins(valuesPath, "application-core", catalog, hostAgentImage, "big-machine", "appliance.internal", "", runtime, false, "https://app.zonited.com", "https://channels.zonited.com", "cloudflare", "", blobStorageImage, "", channelIntegrationImage)
+	rendered, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+		Profile:        "application-core",
+		ProfileCatalog: catalog,
+		ApplianceName:  "big-machine",
+		DNSZone:        "appliance.internal",
+		NodeIPv4:       "",
+		Runtime:        &runtime,
+		WebUIEnabled:   false,
+		Origins:        productconfig.OriginConfig{PublicOrigin: "https://app.example.test", ChannelIntegrationOrigin: "https://channels.example.test"},
+		TLSTermination: "cloudflare",
+		Images:         productconfig.ImageReferences{HostAgent: hostAgentImage, BlobStorage: blobStorageImage, ChannelIntegration: channelIntegrationImage},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,14 +286,14 @@ func TestPrepareValuesFileForRuntimeWithPublicOriginsSeparatesChannelHost(t *tes
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{"canonicalOrigin: https://app.zonited.com", "host: channels.zonited.com", "tlsTermination: cloudflare"} {
+	for _, want := range []string{"canonicalOrigin: https://app.example.test", "host: channels.example.test", "tlsTermination: cloudflare"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("rendered values missing %q:\n%s", want, text)
 		}
 	}
 }
 
-func TestPrepareValuesFileForRuntime_AuthDeliveryDefaultsToEventAndAllowsLocalOverride(t *testing.T) {
+func TestPrepareValuesFile_RuntimeAuthDeliveryDefaultsToEventAndAllowsLocalOverride(t *testing.T) {
 	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
 	if err := os.WriteFile(valuesPath, []byte("config: {}\napplicationServices:\n  auth: {}\n"), 0o640); err != nil {
 		t.Fatal(err)
@@ -260,11 +311,19 @@ func TestPrepareValuesFileForRuntime_AuthDeliveryDefaultsToEventAndAllowsLocalOv
 		{name: "local test override", mode: "local", want: "deliveryMode: local"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			rendered, cleanup, err := productconfig.PrepareValuesFileForRuntimeWithPublicOriginsAndAuthDeliveryMode(
-				valuesPath, "auth-only", catalog, "", "auth", "appliance.internal", "", runtime, false,
-				"https://auth.example.com", "", "traefik", test.mode,
-				"", blobStorageImage, "", "", "", "", authServiceImage,
-			)
+			rendered, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+				Profile:                    "auth-only",
+				ProfileCatalog:             catalog,
+				ApplianceName:              "auth",
+				DNSZone:                    "appliance.internal",
+				NodeIPv4:                   "",
+				Runtime:                    &runtime,
+				WebUIEnabled:               false,
+				Origins:                    productconfig.OriginConfig{PublicOrigin: "https://auth.example.com", ChannelIntegrationOrigin: ""},
+				TLSTermination:             "traefik",
+				AuthServiceOTPDeliveryMode: test.mode,
+				Images:                     productconfig.ImageReferences{HostAgent: "", BlobStorage: blobStorageImage, AuthService: authServiceImage},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -279,11 +338,19 @@ func TestPrepareValuesFileForRuntime_AuthDeliveryDefaultsToEventAndAllowsLocalOv
 		})
 	}
 
-	_, cleanup, err := productconfig.PrepareValuesFileForRuntimeWithPublicOriginsAndAuthDeliveryMode(
-		valuesPath, "auth-only", catalog, "", "auth", "appliance.internal", "", runtime, false,
-		"https://auth.example.com", "", "traefik", "sms",
-		"", blobStorageImage, "", "", "", "", authServiceImage,
-	)
+	_, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+		Profile:                    "auth-only",
+		ProfileCatalog:             catalog,
+		ApplianceName:              "auth",
+		DNSZone:                    "appliance.internal",
+		NodeIPv4:                   "",
+		Runtime:                    &runtime,
+		WebUIEnabled:               false,
+		Origins:                    productconfig.OriginConfig{PublicOrigin: "https://auth.example.com", ChannelIntegrationOrigin: ""},
+		TLSTermination:             "traefik",
+		AuthServiceOTPDeliveryMode: "sms",
+		Images:                     productconfig.ImageReferences{HostAgent: "", BlobStorage: blobStorageImage, AuthService: authServiceImage},
+	})
 	if err == nil {
 		cleanup()
 		t.Fatal("invalid Auth Service OTP delivery mode should fail")
@@ -704,7 +771,14 @@ func TestPrepareValuesFile_UsesMetadataProfileCatalog(t *testing.T) {
 		"custom": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityHost}},
 	}
 
-	preparedPath, cleanup, err := productconfig.PrepareValuesFile(valuesPath, "custom", catalog, hostAgentImage, "testapp", productconfig.DefaultLANDNSZone, "", "", blobStorageImage)
+	preparedPath, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+		Profile:        "custom",
+		ProfileCatalog: catalog,
+		ApplianceName:  "testapp",
+		DNSZone:        productconfig.DefaultLANDNSZone,
+		NodeIPv4:       "",
+		Images:         productconfig.ImageReferences{HostAgent: hostAgentImage, BlobStorage: blobStorageImage},
+	})
 	defer cleanup()
 	if err != nil {
 		t.Fatalf("PrepareValuesFile returned error: %v", err)
@@ -732,7 +806,14 @@ func TestPrepareValuesFile_PlaintextHTTPProjectsCapability(t *testing.T) {
 		"lan-kiosk": {Capabilities: []productconfig.Capability{productconfig.CapabilityBase, productconfig.CapabilityPlaintextHTTP}},
 	}
 
-	preparedPath, cleanup, err := productconfig.PrepareValuesFile(valuesPath, "lan-kiosk", catalog, "", "testapp", productconfig.DefaultLANDNSZone, "", "", blobStorageImage)
+	preparedPath, cleanup, err := productconfig.PrepareValuesFile(valuesPath, productconfig.ValuesConfig{
+		Profile:        "lan-kiosk",
+		ProfileCatalog: catalog,
+		ApplianceName:  "testapp",
+		DNSZone:        productconfig.DefaultLANDNSZone,
+		NodeIPv4:       "",
+		Images:         productconfig.ImageReferences{HostAgent: "", BlobStorage: blobStorageImage},
+	})
 	defer cleanup()
 	if err != nil {
 		t.Fatalf("PrepareValuesFile returned error: %v", err)

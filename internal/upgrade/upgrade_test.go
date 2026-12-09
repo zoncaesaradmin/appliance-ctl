@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/appliancetls"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostagent"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
@@ -31,6 +33,7 @@ type bundleSpec struct {
 	supportedSources     []string
 	profiles             map[string][]string
 	includeMessageBroker bool
+	deploymentTopology   string
 }
 
 func healthyUpgradeHostFacts(host.Options) (host.Facts, error) {
@@ -154,6 +157,9 @@ func buildBundle(t *testing.T, spec bundleSpec) (dir string, pub verify.PublicKe
 		},
 		"signingKeyId": "release-signing-key",
 		"entries":      manifestEntries,
+	}
+	if spec.deploymentTopology != "" {
+		doc["compatibility"].(map[string]any)["deploymentTopology"] = spec.deploymentTopology
 	}
 	manifestBytes, err := json.Marshal(doc)
 	if err != nil {
@@ -1352,5 +1358,173 @@ func TestUpgrade_CPUInferencePreservesSharedRelease(t *testing.T) {
 	}
 	if !strings.Contains(fcli.helmValues[opts.ChartReleaseName], "inference") {
 		t.Fatalf("standard capability missing from control-plane values: %s", fcli.helmValues[opts.ChartReleaseName])
+	}
+}
+
+func TestUpgrade_AudienceOriginsAcrossLifecycleModes(t *testing.T) {
+	for _, mode := range []string{"upgrade", "same-version refresh", "application-only refresh"} {
+		t.Run(mode, func(t *testing.T) {
+			source := "2.3.0"
+			if mode != "upgrade" {
+				source = "2.4.0"
+			}
+			env := setupEnvironment(t, source, "v1.30.4+k3s1", source, "core")
+			spec := bundleSpec{bundleVersion: "2.4.0", k3sVersion: "v1.30.4+k3s1", chartVersion: "2.4.0", supportedSources: []string{"2.3.0"}}
+			opts := env.options("2.4.0")
+			address := ""
+			if mode == "application-only refresh" {
+				addresses, err := clustertopology.LocalAddresses()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, candidate := range addresses {
+					if candidate.Is4() && candidate.IsGlobalUnicast() {
+						address = candidate.String()
+						break
+					}
+				}
+				if address == "" {
+					t.Skip("successful coordinated fixture requires a local unicast IPv4")
+				}
+				spec.deploymentTopology = state.DeploymentTopologyEmbeddedEtcdV1
+				opts.ApplicationOnly = true
+				opts.CoordinatedEmbeddedEtcd = true
+				opts.ClusterInventoryPath = filepath.Join(env.stateDir, "inventory.json")
+				inventory := clustertopology.Inventory{Topology: clustertopology.EmbeddedEtcdV1, BootstrapNode: opts.NodeName, Nodes: []clustertopology.Node{{Name: opts.NodeName, Address: address}}}
+				data, err := json.Marshal(inventory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(opts.ClusterInventoryPath, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				installed, err := state.Load(env.installedStatePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cluster := state.NewSingleServerCluster(installed.ApplianceInstanceID, opts.NodeName, k3s.DefaultClusterCIDR, k3s.DefaultServiceCIDR)
+				cluster.DeploymentTopology = state.DeploymentTopologyEmbeddedEtcdV1
+				cluster.Nodes[0].NodeUID = "test-node-uid"
+				installed.Cluster = &cluster
+				if err := state.Save(env.installedStatePath, installed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir, pub := buildBundle(t, spec)
+			opts.PublicOrigin = "https://app.customer.example:8443"
+			opts.ProviderOrigin = "https://partners.other.test:9443"
+			opts.OperatorOrigin = "https://staff.other.test:7443"
+			fake := &fakeK3s{}
+			fcli := &fakeCLI{}
+			orch := newUpgradeOrchestrator(fake, fcli)
+			seenCertificate := false
+			orch.HelmRun = func(ctx context.Context, name string, args ...string) (string, error) {
+				if opts.ApplicationOnly && name == "kubectl" {
+					if contains(args, "nodes") && contains(args, "json") {
+						raw, err := json.Marshal(map[string]any{"items": []map[string]any{{
+							"metadata": map[string]any{"name": opts.NodeName, "uid": "test-node-uid", "labels": map[string]string{"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"}},
+							"status":   map[string]any{"addresses": []map[string]string{{"type": "InternalIP", "address": address}}, "conditions": []map[string]string{{"type": "Ready", "status": "True"}}, "nodeInfo": map[string]string{"kubeletVersion": spec.k3sVersion}},
+						}}})
+						return string(raw), err
+					}
+					if contains(args, "--raw=/readyz") {
+						return "ok", nil
+					}
+				}
+				if name == "kubectl" && contains(args, "tls") && contains(args, "appliance-tls") {
+					for _, arg := range args {
+						if strings.HasPrefix(arg, "--cert=") {
+							data, err := os.ReadFile(strings.TrimPrefix(arg, "--cert="))
+							if err != nil {
+								t.Fatal(err)
+							}
+							cert, err := appliancetls.ParseCertificatePEM(data)
+							if err != nil {
+								t.Fatal(err)
+							}
+							for _, host := range []string{"app.customer.example", "partners.other.test", "staff.other.test", "testapp.appliance.internal"} {
+								if err := cert.VerifyHostname(host); err != nil {
+									t.Fatal(err)
+								}
+							}
+							seenCertificate = true
+						}
+					}
+				}
+				return fcli.Run(ctx, name, args...)
+			}
+			if _, _, err := orch.Upgrade(context.Background(), install.OfflineSource{BundleDir: dir, PublicKey: &pub}, opts); err != nil {
+				t.Fatal(err)
+			}
+			if !seenCertificate {
+				t.Fatal("did not inspect emitted TLS certificate")
+			}
+			for _, want := range []string{"canonicalOrigin: " + opts.PublicOrigin, "providerOrigin: " + opts.ProviderOrigin, "operatorOrigin: " + opts.OperatorOrigin, "operatorHost: staff.other.test"} {
+				if !strings.Contains(fcli.helmValues[opts.ChartReleaseName], want) {
+					t.Fatalf("values missing %s", want)
+				}
+			}
+			if opts.ApplicationOnly {
+				if len(fake.calls) != 0 {
+					t.Fatalf("application refresh mutated K3s: %v", fake.calls)
+				}
+				for _, call := range fcli.calls {
+					if strings.Contains(call, "upgrade --install appliance-ace-infra ") || strings.Contains(call, "upgrade --install message-broker ") {
+						t.Fatalf("application refresh applied infrastructure: %s", call)
+					}
+				}
+				for _, namespace := range []string{"ace-control", "ace-core", "ace-apps"} {
+					found := false
+					for _, call := range fcli.calls {
+						if strings.Contains(call, "rollout restart deployment") && strings.Contains(call, namespace) {
+							found = true
+						}
+					}
+					if !found {
+						t.Fatalf("application refresh did not restart namespace %s", namespace)
+					}
+				}
+			}
+			for _, san := range fake.lastTLSSANs {
+				if san == "app.customer.example" {
+					t.Fatal("application host leaked into K3s server certificate inputs")
+				}
+			}
+		})
+	}
+}
+
+func TestUpgrade_InvalidAudienceOriginFailsBeforeClusterMutation(t *testing.T) {
+	env := setupEnvironment(t, "2.3.0", "v1.30.0+k3s1", "2.3.0", "core")
+	dir, pub := buildBundle(t, bundleSpec{bundleVersion: "2.4.0", k3sVersion: "v1.30.4+k3s1", chartVersion: "2.4.0", supportedSources: []string{"2.3.0"}})
+	opts := env.options("2.4.0")
+	opts.OperatorOrigin = "https://staff.other.test/path"
+	fake := &fakeK3s{}
+	fcli := &fakeCLI{}
+	orch := newUpgradeOrchestrator(fake, fcli)
+	if _, _, err := orch.Upgrade(context.Background(), install.OfflineSource{BundleDir: dir, PublicKey: &pub}, opts); err == nil || !strings.Contains(err.Error(), "operator origin") {
+		t.Fatalf("got %v", err)
+	}
+	if len(fcli.calls) != 0 || len(fake.calls) != 0 {
+		t.Fatalf("invalid origin reached mutating adapters: %v %v", fcli.calls, fake.calls)
+	}
+}
+
+func TestUpgrade_ApplicationRefreshWithAudienceOriginsRetainsTopologyGuard(t *testing.T) {
+	env := setupEnvironment(t, "2.4.0", "v1.30.4+k3s1", "2.4.0", "core")
+	dir, pub := buildBundle(t, bundleSpec{bundleVersion: "2.4.0", k3sVersion: "v1.30.4+k3s1", chartVersion: "2.4.0", supportedSources: []string{"2.3.0"}})
+	opts := env.options("2.4.0")
+	opts.ApplicationOnly = true
+	opts.PublicOrigin = "https://app.customer.example"
+	opts.ProviderOrigin = "https://partners.other.test"
+	opts.OperatorOrigin = "https://staff.other.test"
+	fake := &fakeK3s{}
+	fcli := &fakeCLI{}
+	orch := newUpgradeOrchestrator(fake, fcli)
+	if _, _, err := orch.Upgrade(context.Background(), install.OfflineSource{BundleDir: dir, PublicKey: &pub}, opts); err == nil || !strings.Contains(err.Error(), "requires coordinated embedded-etcd lifecycle") {
+		t.Fatalf("got %v", err)
+	}
+	if len(fcli.calls) != 0 || len(fake.calls) != 0 {
+		t.Fatalf("unsupported topology reached mutating adapters: %v %v", fcli.calls, fake.calls)
 	}
 }

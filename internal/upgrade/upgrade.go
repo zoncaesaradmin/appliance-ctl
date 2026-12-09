@@ -65,6 +65,8 @@ type Options struct {
 	CloudflaredTokenDestPath      string
 	ApplianceProfile              string
 	PublicOrigin                  string
+	ProviderOrigin                string
+	OperatorOrigin                string
 	ChannelIntegrationOrigin      string
 	TLSTermination                string
 	TLSCertificatePath            string
@@ -370,14 +372,27 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		openWebUIImageReference = resolved.OpenWebUIImageReference
 		openWebUIGatewayImageReference = resolved.OpenWebUIGatewayImageReference
 	}
-	preparedValuesPath, cleanupPreparedValues, err := productconfig.PrepareValuesFileForRuntimeWithPublicOriginsAndAuthDeliveryModeAndModules(
-		resolved.ConfigurationPath, effectiveProfile, resolved.ProfileCatalog,
-		resolved.Modules,
-		resolved.HostAgentImageReference,
-		identity.Name, identity.Zone, nodeIPv4, selectedInferenceRuntime,
-		webUIEnabled, opts.PublicOrigin, opts.ChannelIntegrationOrigin, opts.TLSTermination, opts.AuthServiceOTPDeliveryMode,
-		resolved.ArtifactServerImageReference, resolved.BlobStorageImageReference, resolved.PostgresImageReference, resolved.ChannelIntegrationImageReference, resolved.OfferingSvcImageReference, resolved.ApplicationIdentityImageReference, resolved.AuthServiceImageReference, resolved.PostGISImageReference, resolved.ProviderSvcImageReference,
-	)
+	origins, err := productconfig.ResolveOrigins(productconfig.OriginConfig{
+		PublicOrigin: opts.PublicOrigin, ProviderOrigin: opts.ProviderOrigin,
+		OperatorOrigin: opts.OperatorOrigin, ChannelIntegrationOrigin: opts.ChannelIntegrationOrigin,
+	}, identity)
+	if err != nil {
+		return nil, checks, fmt.Errorf("upgrade: %w", err)
+	}
+	preparedValuesPath, cleanupPreparedValues, err := productconfig.PrepareValuesFile(resolved.ConfigurationPath, productconfig.ValuesConfig{
+		Profile:                    effectiveProfile,
+		ProfileCatalog:             resolved.ProfileCatalog,
+		Modules:                    resolved.Modules,
+		ApplianceName:              identity.Name,
+		DNSZone:                    identity.Zone,
+		NodeIPv4:                   nodeIPv4,
+		Runtime:                    &selectedInferenceRuntime,
+		WebUIEnabled:               webUIEnabled,
+		Origins:                    origins.OriginConfig,
+		TLSTermination:             opts.TLSTermination,
+		AuthServiceOTPDeliveryMode: opts.AuthServiceOTPDeliveryMode,
+		Images:                     resolved.ProductImageReferences(),
+	})
 	if err != nil {
 		return nil, checks, fmt.Errorf("upgrade: %w", err)
 	}
@@ -970,6 +985,10 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if resolved.ChannelIntegrationsEnabled || resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled || resolved.ApplicationAuthEnabled {
 		appsTLSNamespace = productconfig.ControlPlaneAppsNamespace
 	}
+	ingressTLSExtraSANs := append([]string(nil), tlsSANs...)
+	if tlsTermination == "traefik" {
+		ingressTLSExtraSANs = append(ingressTLSExtraSANs, origins.TLSHosts()...)
+	}
 	tlsPrepared, tlsErr := helm.EnsureApplianceTLSSecrets(ctx, o.HelmRun, opts.KubeconfigPath, helm.ApplianceTLSOptions{
 		ControlNamespace:  opts.ChartNamespace,
 		AppsNamespace:     appsTLSNamespace,
@@ -977,7 +996,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		IncludeArtifacts:  targetArtifact,
 		FQDN:              identity.FQDN,
 		NodeIPv4:          nodeIPv4,
-		ExtraSANs:         tlsSANs,
+		ExtraSANs:         ingressTLSExtraSANs,
 		TLSSecretName:     opts.TLSSecretName,
 		CertificatePath:   opts.TLSCertificatePath,
 		KeyPath:           opts.TLSKeyPath,

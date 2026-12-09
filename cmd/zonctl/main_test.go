@@ -799,3 +799,20 @@ func TestInstallTLSSANs_AlwaysAddsMDNSAndWifiSANs(t *testing.T) {
 		}
 	}
 }
+
+func TestRun_AudienceOriginFlagsAcceptedForLifecycleCommands(t *testing.T) {
+	for _, command := range []string{"install", "upgrade", "cluster-finalize"} {
+		t.Run(command, func(t *testing.T) {
+			output, code := captureStdout(t, func() int {
+				return run([]string{command, "--dry-run", "--output", "json", "--state-dir", t.TempDir(), "--public-origin", "https://app.customer.example:8443", "--provider-origin", "https://partners.other.test:9443", "--operator-origin", "https://staff.other.test:7443"})
+			})
+			expectedCode := 1
+			if command == "cluster-finalize" {
+				expectedCode = 2
+			}
+			if code != expectedCode || !strings.Contains(output, "--bundle-dir") {
+				t.Fatalf("expected recognized flags to reach bundle validation, code=%d output=%s", code, output)
+			}
+		})
+	}
+}

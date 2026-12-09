@@ -137,8 +137,14 @@ func TestOfflineSourceApplicationRuntimeSelection(t *testing.T) {
 					t.Fatal("application refresh drops offering image")
 				}
 			}
-			path, cleanup, err := productconfig.PrepareValuesFile(r.ConfigurationPath, r.EffectiveProfile, r.ProfileCatalog, "", "appliance", "appliance.internal", "192.0.2.10",
-				r.ArtifactServerImageReference, r.BlobStorageImageReference, r.PostgresImageReference, r.ChannelIntegrationImageReference, r.OfferingSvcImageReference, r.ApplicationIdentityImageReference, r.AuthServiceImageReference, r.PostGISImageReference, r.ProviderSvcImageReference)
+			path, cleanup, err := productconfig.PrepareValuesFile(r.ConfigurationPath, productconfig.ValuesConfig{
+				Profile:        r.EffectiveProfile,
+				ProfileCatalog: r.ProfileCatalog,
+				ApplianceName:  "appliance",
+				DNSZone:        "appliance.internal",
+				NodeIPv4:       "192.0.2.10",
+				Images:         r.ProductImageReferences(),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

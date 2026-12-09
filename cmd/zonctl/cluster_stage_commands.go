@@ -131,6 +131,8 @@ func runClusterFinalize(ctx context.Context, opts cliOptions, txnID string, logg
 		CloudflaredTokenDestPath:        defaultCloudflaredTokenPath,
 		ApplianceProfile:                profile,
 		PublicOrigin:                    opts.publicOrigin,
+		ProviderOrigin:                  opts.providerOrigin,
+		OperatorOrigin:                  opts.operatorOrigin,
 		ChannelIntegrationOrigin:        opts.channelIntegrationOrigin,
 		TLSTermination:                  opts.tlsTermination,
 		TLSCertificatePath:              opts.tlsCertificateFile,

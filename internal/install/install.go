@@ -120,6 +120,10 @@ type Options struct {
 	// PublicOrigin is the externally visible HTTPS origin for application
 	// callbacks. It is independent from the appliance's internal LAN identity.
 	PublicOrigin string
+	// ProviderOrigin and OperatorOrigin override the derived audience origins.
+	// Shared public hostnames keep explicit audience paths instead of root ingress.
+	ProviderOrigin string
+	OperatorOrigin string
 	// ChannelIntegrationOrigin is the externally visible HTTPS origin for
 	// channel webhooks. Empty uses PublicOrigin for compatibility.
 	ChannelIntegrationOrigin string
@@ -593,7 +597,27 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		openWebUIImageReference = resolved.OpenWebUIImageReference
 		openWebUIGatewayImageReference = resolved.OpenWebUIGatewayImageReference
 	}
-	preparedValuesPath, cleanupPreparedValues, err := productconfig.PrepareValuesFileForRuntimeWithPublicOriginsAndAuthDeliveryModeAndModules(resolved.ConfigurationPath, effectiveProfile, resolved.ProfileCatalog, resolved.Modules, resolved.HostAgentImageReference, identity.Name, identity.Zone, nodeIPv4, selectedInferenceRuntime, webUIEnabled, opts.PublicOrigin, opts.ChannelIntegrationOrigin, opts.TLSTermination, opts.AuthServiceOTPDeliveryMode, resolved.ArtifactServerImageReference, resolved.BlobStorageImageReference, resolved.PostgresImageReference, resolved.ChannelIntegrationImageReference, resolved.OfferingSvcImageReference, resolved.ApplicationIdentityImageReference, resolved.AuthServiceImageReference, resolved.PostGISImageReference, resolved.ProviderSvcImageReference)
+	origins, err := productconfig.ResolveOrigins(productconfig.OriginConfig{
+		PublicOrigin: opts.PublicOrigin, ProviderOrigin: opts.ProviderOrigin,
+		OperatorOrigin: opts.OperatorOrigin, ChannelIntegrationOrigin: opts.ChannelIntegrationOrigin,
+	}, identity)
+	if err != nil {
+		return nil, checks, fmt.Errorf("install: %w", err)
+	}
+	preparedValuesPath, cleanupPreparedValues, err := productconfig.PrepareValuesFile(resolved.ConfigurationPath, productconfig.ValuesConfig{
+		Profile:                    effectiveProfile,
+		ProfileCatalog:             resolved.ProfileCatalog,
+		Modules:                    resolved.Modules,
+		ApplianceName:              identity.Name,
+		DNSZone:                    identity.Zone,
+		NodeIPv4:                   nodeIPv4,
+		Runtime:                    &selectedInferenceRuntime,
+		WebUIEnabled:               webUIEnabled,
+		Origins:                    origins.OriginConfig,
+		TLSTermination:             opts.TLSTermination,
+		AuthServiceOTPDeliveryMode: opts.AuthServiceOTPDeliveryMode,
+		Images:                     resolved.ProductImageReferences(),
+	})
 	if err != nil {
 		return nil, checks, fmt.Errorf("install: %w", err)
 	}
@@ -1396,6 +1420,10 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if resolved.ChannelIntegrationsEnabled || resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled || resolved.ApplicationAuthEnabled {
 		appsTLSNamespace = productconfig.ControlPlaneAppsNamespace
 	}
+	ingressTLSExtraSANs := append([]string(nil), opts.TLSSANs...)
+	if tlsTermination == "traefik" {
+		ingressTLSExtraSANs = append(ingressTLSExtraSANs, origins.TLSHosts()...)
+	}
 	tlsPrepared, tlsErr := helm.EnsureApplianceTLSSecrets(ctx, o.HelmRun, opts.KubeconfigPath, helm.ApplianceTLSOptions{
 		ControlNamespace:  opts.ChartNamespace,
 		AppsNamespace:     appsTLSNamespace,
@@ -1403,7 +1431,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		IncludeArtifacts:  resolved.ArtifactEnabled,
 		FQDN:              identity.FQDN,
 		NodeIPv4:          nodeIPv4,
-		ExtraSANs:         opts.TLSSANs,
+		ExtraSANs:         ingressTLSExtraSANs,
 		TLSSecretName:     opts.TLSSecretName,
 		CertificatePath:   opts.TLSCertificatePath,
 		KeyPath:           opts.TLSKeyPath,
