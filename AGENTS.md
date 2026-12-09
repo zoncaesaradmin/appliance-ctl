@@ -2,6 +2,37 @@
 
 These rules apply to all implementation and documentation in this repository.
 
+## Project Context
+
+This repository is one part of the Zon Appliance / Zonited platform. Read
+`PROJECT.md` before making cross-repository changes. The three repositories are
+one product: `appliance-code` supplies product services/UI/contracts/charts,
+`appliance-ctl` supplies `zonctl` and target lifecycle, and `appliance-release`
+builds, signs and verifies the offline delivery bundle.
+
+Preserve these current product decisions:
+
+- The bootstrap appliance administrator is a console administrator. It is not
+  an operator user. Fresh initialization creates the persisted
+  `default-operator-account`; bootstrap operator credentials create a human
+  operator user linked to it. Multiple operator staff users share that account,
+  while ordinary appliance users remain supported separately.
+- Provider and offering domains are application-level concerns. `zonctl` must
+  consume their signed product inputs and lifecycle configuration without
+  inventing provider, operator, offering or water-can business logic.
+- Provider profile completion does not require approval. Provider offering
+  participation is auto-approved/enabled by default for the current product
+  stage. Platform business tools are independent of operator offerings.
+- Preserve separate console, operator, provider and customer audiences and
+  their authentication boundaries. Hostname/path routing is not authorization.
+- Any packaging/install/lifecycle change must be checked across the complete
+  producer-to-consumer path: product source → release-input → signed bundle →
+  `zonctl` validation/preload → Helm values → running service → API/UI checks.
+
+The normal deployment loop does not run local API tests or coverage. Those are
+explicitly requested with `--verify-local`; installed health and API smoke
+checks remain part of deployment verification.
+
 ## Workload Identity And Storage Security
 
 - Run K3s rootful for the initial appliance baseline, but require appliance application containers to run as non-root.

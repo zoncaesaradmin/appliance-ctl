@@ -8,6 +8,9 @@ These three repositories form the Zon appliance platform:
 
 The normal flow is: `appliance-code` produces product artifacts → `appliance-release` packages and signs them → `appliance-ctl` installs and operates them. Cross-repository changes must keep the signed manifest, image digests, chart values, namespaces, service endpoints, installer behavior, and tests aligned.
 
+See [PROJECT.md](PROJECT.md) for the shared functional model and working
+guidelines across all three repositories.
+
 Source for the `zonctl` CLI.
 
 This repo owns the Zon lifecycle CLI and bundle assembly/verification logic.
