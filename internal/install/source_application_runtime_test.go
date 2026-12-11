@@ -94,7 +94,7 @@ func TestOfflineSourceApplicationRuntimeSelection(t *testing.T) {
 		offering, provider, identity, auth bool
 	}{
 		{"base", []string{"base"}, false, false, false, false},
-		{"provider-core", []string{"base", "provider-management", "application-identity", "application-auth", "channel-integrations"}, true, true, true, true},
+		{"provider management without commerce", []string{"base", "provider-management", "application-identity", "application-auth", "channel-integrations"}, true, true, true, true},
 		{"application-core", []string{"base", "commerce", "provider-management", "application-identity", "application-auth", "channel-integrations"}, true, true, true, true},
 		{"legacy-commerce", []string{"base", "commerce"}, true, false, false, false},
 	} {

@@ -18,7 +18,7 @@ type applicationLoggingSource struct{ install.Source }
 
 func (s applicationLoggingSource) Resolve(ctx context.Context, profile string) (install.Resolved, []evidence.Check, error) {
 	r, checks, err := s.Source.Resolve(ctx, profile)
-	r.CommerceEnabled = false // provider-core still deploys the offering foundation
+	r.CommerceEnabled = false // provider management can deploy the offering foundation without commerce
 	r.ProviderManagementEnabled = true
 	return r, checks, err
 }
