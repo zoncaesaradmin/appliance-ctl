@@ -22,7 +22,7 @@ func applicationLogChecks(ctx context.Context, run cli.Runner, kubeconfig string
 	failure := func(message string) []evidence.Check {
 		return []evidence.Check{{ID: "application-log-workloads", Category: "storage", Status: evidence.StatusFail, Message: message, Timestamp: now, Idempotent: true, SecretsRedacted: true}}
 	}
-	output, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "get", "deployments", "offering-svc", "provider-svc", "--namespace", productconfig.ControlPlaneAppsNamespace, "--ignore-not-found", "-o", "json")
+	output, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "get", "deployments", "--namespace", productconfig.ControlPlaneAppsNamespace, "-o", "json")
 	if err != nil {
 		return failure("could not identify application services for log ownership checks")
 	}
@@ -53,8 +53,7 @@ func applicationLogChecks(ctx context.Context, run cli.Runner, kubeconfig string
 			check.Status = evidence.StatusFail
 			check.Message = dir.Path + " is missing or cannot be inspected"
 		} else {
-			owner, ok := info.Sys().(*syscall.Stat_t)
-			if !ok || !info.IsDir() || int(owner.Uid) != dir.UID || int(owner.Gid) != dir.GID || info.Mode().Perm() != dir.Mode.Perm() || info.Mode()&os.ModeSetgid == 0 {
+			if !matchesOwnedDir(info, dir) {
 				check.Status = evidence.StatusFail
 				check.Message = fmt.Sprintf("%s must be owned by %d:%d mode 2755 for service writes and host inspection", dir.Path, dir.UID, dir.GID)
 			}
@@ -62,4 +61,10 @@ func applicationLogChecks(ctx context.Context, run cli.Runner, kubeconfig string
 		checks = append(checks, check)
 	}
 	return checks
+}
+
+func matchesOwnedDir(info os.FileInfo, dir hostdirs.OwnedDir) bool {
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	return ok && info.IsDir() && int(owner.Uid) == dir.UID && int(owner.Gid) == dir.GID &&
+		info.Mode()&(os.ModePerm|os.ModeSetgid) == dir.Mode
 }

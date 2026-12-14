@@ -11,6 +11,7 @@ package hostdirs
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // ApplianceSharedFSGID is the one numeric group ID shared across every
@@ -147,6 +148,16 @@ type OwnedDir struct {
 	UID     int
 	GID     int
 	Mode    os.FileMode
+}
+
+// MiniAppDirs is the directory contract shared by installation and diagnostics.
+// Callers provide an app ID and identity validated by the signed catalog or receipt.
+func MiniAppDirs(id string, uid int) []OwnedDir {
+	name := "mini-app-" + id
+	return []OwnedDir{
+		{CheckID: name + "-data-directory-owned", Path: filepath.Join(MiniAppsDataDir, id), UID: uid, GID: uid, Mode: 0o770 | os.ModeSetgid},
+		{CheckID: name + "-log-directory-owned", Path: "/data/zon/logs/" + name, UID: uid, GID: uid, Mode: ServiceLogDirMode},
+	}
 }
 
 // ApplicationLogDirs declares service-private host log mounts. Their group is

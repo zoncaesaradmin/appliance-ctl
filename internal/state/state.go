@@ -8,13 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zoncaesaradmin/appliance-ctl/internal/runtimeconfig"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/lifecycle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/manifest"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/runtimeconfig"
 )
 
 // Components records the installed version of every product component
@@ -27,13 +27,21 @@ type Components struct {
 	// lifecycle commands to reject a recovery procedure that cannot capture
 	// that engine safely. Empty is retained for receipts written before this
 	// field existed.
-	DatabaseEngine         string `json:"databaseEngine,omitempty"`
-	PostgresImageReference string `json:"postgresImageReference,omitempty"`
-	ArtifactServerVersion  string `json:"artifactServerVersion,omitempty"`
-	DNSVersion             string `json:"dnsVersion,omitempty"`
-	InferenceVersion       string `json:"inferenceVersion,omitempty"`
-	MetadataVersion        string `json:"metadataVersion,omitempty"`
-	MetadataDigest         string `json:"metadataDigest,omitempty"`
+	DatabaseEngine         string             `json:"databaseEngine,omitempty"`
+	PostgresImageReference string             `json:"postgresImageReference,omitempty"`
+	ArtifactServerVersion  string             `json:"artifactServerVersion,omitempty"`
+	DNSVersion             string             `json:"dnsVersion,omitempty"`
+	InferenceVersion       string             `json:"inferenceVersion,omitempty"`
+	MetadataVersion        string             `json:"metadataVersion,omitempty"`
+	MetadataDigest         string             `json:"metadataDigest,omitempty"`
+	MiniApps               []MiniAppComponent `json:"miniApps,omitempty"`
+}
+
+// MiniAppComponent records the selected workload inputs needed for later verification.
+type MiniAppComponent struct {
+	ID             string `json:"id"`
+	ImageReference string `json:"imageReference"`
+	RunAsUser      int    `json:"runAsUser"`
 }
 
 // K3sOwnership records that the installed K3s belongs to this appliance

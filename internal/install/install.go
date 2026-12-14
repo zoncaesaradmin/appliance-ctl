@@ -812,7 +812,14 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 	}
 	if existing == nil && signal.Detected && signal.Active {
-		healthy, foreignNamespaces, inspectErr := k3s.InspectCluster(ctx, o.ClusterRun, opts.KubeconfigPath, opts.ChartNamespace)
+		var stagedNamespaces []string
+		if embeddedFinalize {
+			// The coordinator verified the signed staging receipt and live nodes
+			// before entering Install. A previous finalize can have deployed
+			// the product's split release namespaces before writing installed-state.
+			stagedNamespaces = productconfig.ProductNamespaces(opts.ChartNamespace)
+		}
+		healthy, foreignNamespaces, inspectErr := k3s.InspectCluster(ctx, o.ClusterRun, opts.KubeconfigPath, opts.ChartNamespace, stagedNamespaces...)
 		if inspectErr != nil {
 			return nil, checks, fmt.Errorf("install: inspect existing cluster: %w", inspectErr)
 		}
@@ -1904,6 +1911,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			InferenceVersion:       resolved.InferenceComponentVersion(resolved.Compatibility.InferenceVersion),
 			MetadataVersion:        metadataVersion,
 			MetadataDigest:         metadataDigest,
+			MiniApps:               resolved.miniAppComponents(),
 		},
 		K3sOwnership: state.K3sOwnership{Owned: true, OwnerApplianceVersion: targetVersion},
 		LastOperation: state.Operation{

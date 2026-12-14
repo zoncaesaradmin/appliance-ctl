@@ -3,6 +3,8 @@ package state_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +59,8 @@ func TestSaveThenLoad_RoundTrips(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "installed-state.json")
 	want := sampleState()
 	want.Cluster = sampleCluster()
+	want.Components.MiniApps = []state.MiniAppComponent{{ID: "pilot-notes", RunAsUser: 12001,
+		ImageReference: "registry.local/mini-app-pilot-notes@sha256:" + strings.Repeat("a", 64)}}
 
 	if err := state.Save(path, want); err != nil {
 		t.Fatalf("Save failed: %v", err)
@@ -71,6 +75,9 @@ func TestSaveThenLoad_RoundTrips(t *testing.T) {
 	}
 	if got.ApplianceProfile != want.ApplianceProfile {
 		t.Fatalf("appliance profile = %q, want %q", got.ApplianceProfile, want.ApplianceProfile)
+	}
+	if !slices.Equal(got.Components.MiniApps, want.Components.MiniApps) {
+		t.Fatalf("mini-app selection did not survive the receipt: %+v", got.Components.MiniApps)
 	}
 	if !got.K3sOwnership.Owned {
 		t.Error("expected K3sOwnership.Owned to survive the round trip")

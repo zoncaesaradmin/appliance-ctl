@@ -2,11 +2,11 @@ package install
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/miniapp"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 )
 
 func resolveMiniApps(source entrySource, arch string, enabled bool) (miniapp.Catalog, error) {
@@ -50,17 +50,15 @@ func (r Resolved) includesMiniAppImage(ref string) bool {
 func (r Resolved) miniAppDirs() []hostdirs.OwnedDir {
 	dirs := make([]hostdirs.OwnedDir, 0, 2*len(r.MiniApps.Apps))
 	for _, app := range r.MiniApps.Apps {
-		name := "mini-app-" + app.ID
-		dirs = append(dirs,
-			hostdirs.OwnedDir{
-				CheckID: name + "-data-directory-owned", Path: filepath.Join(hostdirs.MiniAppsDataDir, app.ID),
-				UID: app.RunAsUser, GID: app.RunAsUser, Mode: 0o770 | os.ModeSetgid,
-			},
-			hostdirs.OwnedDir{
-				CheckID: name + "-log-directory-owned", Path: "/data/zon/logs/" + name,
-				UID: app.RunAsUser, GID: app.RunAsUser, Mode: hostdirs.ServiceLogDirMode,
-			},
-		)
+		dirs = append(dirs, hostdirs.MiniAppDirs(app.ID, app.RunAsUser)...)
 	}
 	return dirs
+}
+
+func (r Resolved) miniAppComponents() []state.MiniAppComponent {
+	apps := make([]state.MiniAppComponent, 0, len(r.MiniApps.Apps))
+	for _, app := range r.MiniApps.Apps {
+		apps = append(apps, state.MiniAppComponent{ID: app.ID, ImageReference: app.ImageReference, RunAsUser: app.RunAsUser})
+	}
+	return apps
 }

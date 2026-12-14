@@ -3,6 +3,7 @@ package k3s
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -42,7 +43,8 @@ var platformNamespaces = map[string]bool{
 // diagnostic input to DecideOwnership. ownedNamespace is the platform's
 // controlplane namespace (e.g. "ace-control"); other product namespaces
 // listed in platformNamespaces are also excluded from the foreign result.
-func InspectCluster(ctx context.Context, run cli.Runner, kubeconfig, ownedNamespace string) (healthy bool, foreignNamespaces []string, err error) {
+// stagedNamespaces may be supplied by the verified staged finalizer.
+func InspectCluster(ctx context.Context, run cli.Runner, kubeconfig, ownedNamespace string, stagedNamespaces ...string) (healthy bool, foreignNamespaces []string, err error) {
 	nodesOut, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "get", "nodes", "--no-headers")
 	if err != nil {
 		return false, nil, fmt.Errorf("k3s: inspect cluster nodes: %w", err)
@@ -54,7 +56,7 @@ func InspectCluster(ctx context.Context, run cli.Runner, kubeconfig, ownedNamesp
 	if err != nil {
 		return healthy, nil, fmt.Errorf("k3s: inspect cluster workloads: %w", err)
 	}
-	foreignNamespaces = foreignNamespacesFrom(podsOut, ownedNamespace)
+	foreignNamespaces = foreignNamespacesFrom(podsOut, ownedNamespace, stagedNamespaces...)
 
 	return healthy, foreignNamespaces, nil
 }
@@ -93,10 +95,10 @@ func IngressRouteExists(ctx context.Context, run cli.Runner, kubeconfig, namespa
 	return strings.TrimSpace(out) != "", nil
 }
 
-func foreignNamespacesFrom(output, ownedNamespace string) []string {
+func foreignNamespacesFrom(output, ownedNamespace string, stagedNamespaces ...string) []string {
 	seen := map[string]bool{}
 	for _, ns := range strings.Fields(output) {
-		if ns == "" || systemNamespaces[ns] || platformNamespaces[ns] || ns == ownedNamespace {
+		if ns == "" || systemNamespaces[ns] || platformNamespaces[ns] || ns == ownedNamespace || slices.Contains(stagedNamespaces, ns) {
 			continue
 		}
 		seen[ns] = true

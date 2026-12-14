@@ -65,6 +65,7 @@ func dependencySignals(ctx context.Context, run cli.Runner, stateDir, nodeName, 
 		return sig, nil
 	}
 	sig.ApplicationLogs = applicationLogChecks(ctx, run, kubeconfig, os.Stat)
+	sig.MiniApps = miniAppChecks(ctx, run, kubeconfig, installed.Components.MiniApps, os.Lstat)
 	if installed.Cluster != nil {
 		inventory := cluster.ValidateInventory(ctx, run, kubeconfig, installed.Cluster.Nodes)
 		sig.ClusterInventory = diagnostics.ClusterInventoryHealth{Checked: inventory.Checked, Healthy: inventory.Healthy, Message: inventory.Message}
@@ -187,6 +188,13 @@ func runStatus(ctx context.Context, opts cliOptions, logger *slog.Logger, result
 		entry := map[string]any{"name": "cluster-inventory", "healthy": sig.ClusterInventory.Healthy}
 		if !sig.ClusterInventory.Healthy {
 			entry["detail"] = sig.ClusterInventory.Message
+		}
+		componentHealth = append(componentHealth, entry)
+	}
+	for _, check := range sig.MiniApps {
+		entry := map[string]any{"name": check.ID, "healthy": check.Status == evidence.StatusPass}
+		if check.Status != evidence.StatusPass {
+			entry["detail"] = check.Message
 		}
 		componentHealth = append(componentHealth, entry)
 	}

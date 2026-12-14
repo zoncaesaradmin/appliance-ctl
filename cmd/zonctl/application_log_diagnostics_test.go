@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 )
 
 type applicationLogFileInfo struct {
@@ -43,8 +44,9 @@ func TestApplicationLogChecks(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := func(_ context.Context, name string, args ...string) (string, error) {
-				if name != "kubectl" || !strings.Contains(strings.Join(args, " "), "--ignore-not-found") {
-					t.Fatal("unexpected inventory command")
+				want := []string{"--kubeconfig", "test-kubeconfig", "get", "deployments", "--namespace", productconfig.ControlPlaneAppsNamespace, "-o", "json"}
+				if name != "kubectl" || !slices.Equal(args, want) {
+					t.Fatalf("unexpected inventory command: %s %v", name, args)
 				}
 				if tt.inventoryFailure {
 					return "", errors.New("failed")
@@ -68,7 +70,9 @@ func TestApplicationLogChecks(t *testing.T) {
 	}
 }
 func TestApplicationLogChecksSkipUndeployedServices(t *testing.T) {
-	checks := applicationLogChecks(context.Background(), func(context.Context, string, ...string) (string, error) { return `{"items":[]}`, nil }, "test-kubeconfig", func(string) (os.FileInfo, error) {
+	checks := applicationLogChecks(context.Background(), func(context.Context, string, ...string) (string, error) {
+		return `{"kind":"List","items":[{"metadata":{"name":"automation-runtime"}},{"metadata":{"name":"ui-server"}}]}`, nil
+	}, "test-kubeconfig", func(string) (os.FileInfo, error) {
 		t.Fatal("must not inspect undeployed service logs")
 		return nil, nil
 	})

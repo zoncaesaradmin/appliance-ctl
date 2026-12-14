@@ -79,6 +79,16 @@ func TestInspectCluster_DetectsForeignWorkloads(t *testing.T) {
 	}
 }
 
+func TestInspectClusterStagedNamespaces(t *testing.T) {
+	nodes := "server-a Ready control-plane 15m v1.30.4+k3s1\n"
+	pods := "ace-core\nace-infra\nother-workloads\n"
+	healthy, foreign, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, pods, nil, nil),
+		"/etc/rancher/k3s/k3s.yaml", "ace-control", "ace-core", "ace-infra")
+	if err != nil || !healthy || len(foreign) != 1 || foreign[0] != "other-workloads" {
+		t.Fatalf("inspect staged cluster: healthy=%t foreign=%v error=%v", healthy, foreign, err)
+	}
+}
+
 func TestInspectCluster_UnhealthyWhenNodeNotReady(t *testing.T) {
 	nodes := "node1   NotReady    control-plane,master   10d   v1.30.4+k3s1\n"
 	healthy, _, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, "", nil, nil), "/etc/rancher/k3s/k3s.yaml", "ace-control")
