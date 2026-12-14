@@ -15,6 +15,7 @@ import (
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/manifest"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/miniapp"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/verify"
 )
 
@@ -73,6 +74,7 @@ type Artifacts struct {
 	PostgresImage         FileArtifact
 	MessageBrokerChart    FileArtifact
 	ExtraOCIImages        []FileArtifact
+	MiniAppCatalog        FileArtifact
 	ConfigurationSchema   FileArtifact
 	Compatibility         FileArtifact
 	Checksums             FileArtifact
@@ -108,6 +110,7 @@ type doc struct {
 		PostgresImage         fileArtifact   `json:"postgresImage"`
 		MessageBrokerChart    fileArtifact   `json:"messageBrokerChart"`
 		ExtraOCIImages        []fileArtifact `json:"extraOCIImages"`
+		MiniAppCatalog        fileArtifact   `json:"miniAppCatalog"`
 		ConfigurationSchema   fileArtifact   `json:"configurationSchema"`
 		Compatibility         fileArtifact   `json:"compatibility"`
 		Checksums             fileArtifact   `json:"checksums"`
@@ -178,6 +181,7 @@ func Load(rootDir string) (*Input, []evidence.Check, error) {
 			PostgresImage:         toFileArtifact(rootDir, parsed.Artifacts.PostgresImage),
 			MessageBrokerChart:    toFileArtifact(rootDir, parsed.Artifacts.MessageBrokerChart),
 			ExtraOCIImages:        toFileArtifacts(rootDir, parsed.Artifacts.ExtraOCIImages),
+			MiniAppCatalog:        toFileArtifact(rootDir, parsed.Artifacts.MiniAppCatalog),
 			ConfigurationSchema:   toFileArtifact(rootDir, parsed.Artifacts.ConfigurationSchema),
 			Compatibility:         toFileArtifact(rootDir, parsed.Artifacts.Compatibility),
 			Checksums:             toFileArtifact(rootDir, parsed.Artifacts.Checksums),
@@ -274,8 +278,22 @@ func Load(rootDir string) (*Input, []evidence.Check, error) {
 			ExpectedSizeBytes: image.SizeBytes,
 		})
 	}
+	if catalog := input.Artifacts.MiniAppCatalog; catalog.Path != "" {
+		artifacts = append(artifacts, verify.Artifact{Name: "mini-app-catalog", Path: catalog.Path, ExpectedDigest: catalog.Digest, ExpectedSizeBytes: catalog.SizeBytes})
+	}
 	checks, err := verify.VerifyArtifacts(nil, artifacts)
 	if err != nil {
+		return nil, checks, fmt.Errorf("release-input: %w", err)
+	}
+	catalog, err := miniapp.Load(input.Artifacts.MiniAppCatalog.Path)
+	if err != nil {
+		return nil, checks, fmt.Errorf("release-input: %w", err)
+	}
+	var appImages []miniapp.Image
+	for _, image := range input.Artifacts.ExtraOCIImages {
+		appImages = append(appImages, miniapp.Image{Path: image.Path, Reference: image.ImageReference, Digest: image.Digest})
+	}
+	if err := catalog.ValidateImages("", appImages); err != nil {
 		return nil, checks, fmt.Errorf("release-input: %w", err)
 	}
 	// The compatibility artifact and the release-input envelope are two

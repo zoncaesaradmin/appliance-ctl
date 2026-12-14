@@ -135,6 +135,8 @@ const (
 	// bundles mounted into the control-plane pod at
 	// {persistence.dataDir}/metadata-bundles.
 	MetadataBundlesDir = "/data/zon/metadata-bundles"
+	// MiniAppsDataDir contains the bootstrap node's per-app local volumes.
+	MiniAppsDataDir = "/data/zon/mini-apps"
 )
 
 // OwnedDir describes one appliance-managed host directory whose ownership and

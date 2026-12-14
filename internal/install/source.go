@@ -12,6 +12,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/images"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/metadatabundle"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/miniapp"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/verify"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/zonctlhost"
@@ -30,6 +31,7 @@ type Resolved struct {
 	EffectiveProfile           string
 	ProfileCatalog             productconfig.ProfileCatalog
 	Modules                    []productconfig.ModuleDescriptor
+	MiniApps                   miniapp.Catalog
 	AutomationsEnabled         bool
 	ChannelIntegrationsEnabled bool
 	CommerceEnabled            bool
@@ -425,6 +427,10 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 			return Resolved{}, checks, fmt.Errorf("install: profile %q requires application-auth capability but its image is missing: %w", effectiveProfile, err)
 		}
 	}
+	miniApps, err := resolveMiniApps(view, b.HostBaseline.Arch, applicationIdentityEnabled && applicationAuthEnabled && providerManagementEnabled)
+	if err != nil {
+		return Resolved{}, checks, fmt.Errorf("install: %w", err)
+	}
 
 	return Resolved{
 		Runtimes:                          runtimes,
@@ -435,6 +441,7 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		EffectiveProfile:                  effectiveProfile,
 		ProfileCatalog:                    profileCatalog,
 		Modules:                           moduleCatalog,
+		MiniApps:                          miniApps,
 		AutomationsEnabled:                automationsEnabled,
 		ChannelIntegrationsEnabled:        channelIntegrationsEnabled,
 		CommerceEnabled:                   commerceEnabled,
@@ -1043,6 +1050,9 @@ func componentRootDir(b entrySource, component string) string {
 func (r Resolved) FilterOCIImages(all []images.Image) []images.Image {
 	out := make([]images.Image, 0, len(all))
 	for _, image := range all {
+		if strings.HasPrefix(image.Name, miniapp.ImagePrefix) && !r.includesMiniAppImage(image.Name) {
+			continue
+		}
 		if isHostAgentImageReference(image.Name) && !r.HostEnabled {
 			continue
 		}

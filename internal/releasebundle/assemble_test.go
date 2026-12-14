@@ -232,6 +232,9 @@ func TestAssembleAndVerifyBundle(t *testing.T) {
 	if ok1 && ok2 && srcStat.Dev == dstStat.Dev && srcStat.Ino != dstStat.Ino {
 		t.Fatalf("expected hard-linked OCI archive (same inode); src=%d dst=%d", srcStat.Ino, dstStat.Ino)
 	}
+	t.Run("mini-app artifact signed without repacking", func(t *testing.T) {
+		verifyMiniAppDelivery(t, cfg)
+	})
 }
 
 func TestAssembleAndVerifyBundleWithoutSupportedUpgradeSources(t *testing.T) {

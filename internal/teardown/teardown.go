@@ -148,7 +148,7 @@ func Uninstall(ctx context.Context, ops k3s.Ops, unitName, installedStatePath, b
 // stateDir, host-visible inference models, and removes zonctl itself.
 // It refuses outright unless recentBackupVerified or dataLossOverride
 // is true.
-func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir string, cniInterfaceNames []string, dataDir, controlPlaneDatabaseDir, metadataBundlesDir, inferenceModelsDir, zonctlRealPath, zonctlLauncherPath string, recentBackupVerified, dataLossOverride bool) ([]evidence.Check, error) {
+func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir string, cniInterfaceNames []string, dataDir, controlPlaneDatabaseDir, metadataBundlesDir, inferenceModelsDir, miniAppsDataDir, zonctlRealPath, zonctlLauncherPath string, recentBackupVerified, dataLossOverride bool) ([]evidence.Check, error) {
 	if !recentBackupVerified && !dataLossOverride {
 		return nil, fmt.Errorf("teardown: factory-reset requires a recent verified backup or an explicit data-loss override")
 	}
@@ -201,6 +201,18 @@ func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPa
 		checks = append(checks, evidence.Check{
 			ID: "teardown-wipe-inference-models", Category: "backup-restore", Status: evidence.StatusPass,
 			Message: "host inference models directory removed", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
+		})
+	}
+
+	// Appliance backup and recovery sets do not include app-local volumes.
+	miniAppsDataDir = filepath.Clean(strings.TrimSpace(miniAppsDataDir))
+	if dataLossOverride && filepath.IsAbs(miniAppsDataDir) && miniAppsDataDir != string(filepath.Separator) {
+		if err := os.RemoveAll(miniAppsDataDir); err != nil {
+			return checks, fmt.Errorf("teardown: remove mini-app data directory: %w", err)
+		}
+		checks = append(checks, evidence.Check{
+			ID: "teardown-wipe-mini-app-data", Category: "backup-restore", Status: evidence.StatusPass,
+			Message: "mini-app data directory removed", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 		})
 	}
 

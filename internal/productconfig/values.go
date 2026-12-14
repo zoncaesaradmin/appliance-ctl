@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/miniapp"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/runtimeconfig"
 	"gopkg.in/yaml.v3"
 )
@@ -30,6 +31,7 @@ type ValuesConfig struct {
 	Profile                    string
 	ProfileCatalog             ProfileCatalog
 	Modules                    []ModuleDescriptor
+	MiniApps                   miniapp.Catalog
 	Images                     ImageReferences
 	ApplianceName              string
 	DNSZone                    string
@@ -49,6 +51,7 @@ type resolvedValuesConfig struct {
 	origins                    ResolvedOrigins
 	tlsTermination             string
 	resolvedModules            []ModuleDescriptor
+	miniApps                   miniapp.Catalog
 	hostAgentEnabled           bool
 	artifactEnabled            bool
 	dnsEnabled                 bool
@@ -176,6 +179,7 @@ func resolveValuesConfig(input ValuesConfig) (resolvedValuesConfig, error) {
 		origins:                    origins,
 		tlsTermination:             tlsTermination,
 		resolvedModules:            resolvedModules,
+		miniApps:                   input.MiniApps,
 		hostAgentEnabled:           hostAgentEnabled,
 		artifactEnabled:            artifactEnabled,
 		dnsEnabled:                 dnsEnabled,
@@ -217,6 +221,14 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		enabledCapabilities[i] = string(capability)
 	}
 	config["enabledCapabilities"] = enabledCapabilities
+	if c.miniApps.CompiledApplications != nil {
+		config["compiledApplications"] = *c.miniApps.CompiledApplications
+	}
+	if len(c.miniApps.Apps) == 0 {
+		delete(values, "miniApps")
+	} else {
+		values["miniApps"] = c.miniApps.Apps
+	}
 	delete(config, "applianceCatalog")
 	config["applianceName"] = c.identity.Name
 	config["dnsZoneName"] = c.identity.Zone

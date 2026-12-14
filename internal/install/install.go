@@ -608,6 +608,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		Profile:                    effectiveProfile,
 		ProfileCatalog:             resolved.ProfileCatalog,
 		Modules:                    resolved.Modules,
+		MiniApps:                   resolved.MiniApps,
 		ApplianceName:              identity.Name,
 		DNSZone:                    identity.Zone,
 		NodeIPv4:                   nodeIPv4,
@@ -1165,7 +1166,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		defer cleanupDNSSupportValues()
 	}
 
-	logDirs := hostdirs.ServiceLogDirs(
+	ownedDirs := hostdirs.ServiceLogDirs(
 		resolved.ArtifactEnabled,
 		resolved.FilesEnabled,
 		resolved.DNSEnabled,
@@ -1174,10 +1175,11 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		resolved.AutomationsEnabled,
 		resolved.GeoEnabled,
 	)
-	logDirs = append(logDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
-	for _, dir := range logDirs {
+	ownedDirs = append(ownedDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
+	ownedDirs = append(ownedDirs, resolved.miniAppDirs()...)
+	for _, dir := range ownedDirs {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
-			return nil, checks, fmt.Errorf("install: prepare service log directory %s: %w", dir.Path, err)
+			return nil, checks, failInstall(fmt.Errorf("install: prepare owned directory %s: %w", dir.Path, err), runRollbacks())
 		}
 		checks = append(checks, evidence.Check{
 			ID: dir.CheckID, Category: "host", Status: evidence.StatusPass,
@@ -1686,6 +1688,14 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			id        string
 			namespace string
 		}{deploy: "geo-data-api", id: "geo-data-api-ready", namespace: productconfig.GeoNamespace})
+	}
+	for _, app := range resolved.MiniApps.Apps {
+		name := "mini-app-" + app.ID
+		waits = append(waits, struct {
+			deploy    string
+			id        string
+			namespace string
+		}{deploy: name, id: name + "-ready", namespace: productconfig.ControlPlaneAppsNamespace})
 	}
 	for _, wait := range waits {
 		ready, waitErr = helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, wait.namespace, wait.deploy, wait.id)

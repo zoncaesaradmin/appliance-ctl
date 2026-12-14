@@ -105,6 +105,7 @@
         "postgresImage": { "$ref": "#/$defs/artifact", "description": "Pinned PostgreSQL OCI image archive for the appliance control plane." },
         "messageBrokerChart": { "$ref": "#/$defs/artifact", "description": "Dedicated always-on message broker chart." },
         "configurationSchema": { "$ref": "#/$defs/artifact" },
+        "miniAppCatalog": { "$ref": "#/$defs/artifact" },
         "compatibility": { "$ref": "#/$defs/artifact" },
         "checksums": { "$ref": "#/$defs/artifact" },
         "sbom": { "$ref": "#/$defs/artifactDirectory" },

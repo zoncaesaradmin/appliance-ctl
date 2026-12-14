@@ -17,6 +17,7 @@ import (
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/bundle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/metadatabundle"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/miniapp"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/releaseinput"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/runtimeconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/verify"
@@ -172,6 +173,30 @@ func Assemble(ctx context.Context, cfg Config) (Result, error) {
 	if IsInferencePack(cfg.Pack) || IsOpenWebUIPack(cfg.Pack) {
 		// Inference and open-webui packs are auto-add only; drop leftover cfg entries.
 		entryByTarget = map[string]EntryConfig{}
+	}
+	if catalogFile := input.Artifacts.MiniAppCatalog; catalogFile.Path != "" {
+		catalog, err := miniapp.Load(catalogFile.Path)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, app := range catalog.Apps {
+			if app.Architecture != cfg.HostBaseline.Arch {
+				return Result{}, fmt.Errorf("releasebundle: mini-app %q targets %s, expected %s", app.ID, app.Architecture, cfg.HostBaseline.Arch)
+			}
+		}
+		if includeProductAutoAdds {
+			target := "configuration/" + miniapp.CatalogName
+			entryByTarget[target] = EntryConfig{SourcePath: catalogFile.Path, TargetPath: target, Component: "configuration"}
+		}
+		if cfg.Pack == "" || cfg.Pack == PackAppStack {
+			for _, image := range input.Artifacts.ExtraOCIImages {
+				if !strings.HasPrefix(image.ImageReference, miniapp.ImagePrefix) {
+					continue
+				}
+				target := "oci-images/" + filepath.Base(image.Path)
+				entryByTarget[target] = EntryConfig{SourcePath: image.Path, TargetPath: target, Component: "oci-images", ImageReference: image.ImageReference}
+			}
+		}
 	}
 
 	if includeProductAutoAdds {
@@ -829,6 +854,7 @@ func knownDigestsFromReleaseInput(input *releaseinput.Input) map[string]string {
 	add(input.Artifacts.MessageBrokerImage)
 	add(input.Artifacts.MessageBrokerChart)
 	add(input.Artifacts.ConfigurationSchema)
+	add(input.Artifacts.MiniAppCatalog)
 	add(input.Artifacts.Compatibility)
 	add(input.Artifacts.Checksums)
 	for _, image := range input.Artifacts.ExtraOCIImages {
@@ -1048,6 +1074,9 @@ func validateInstallableBundle(entries []manifestEntry, pack string) error {
 // entryBelongsToPack reports whether a configured entry should be included in
 // the assembled pack. Empty pack means legacy full bundle (everything).
 func entryBelongsToPack(entry EntryConfig, pack string) bool {
+	if strings.HasPrefix(entry.ImageReference, miniapp.ImagePrefix) {
+		return pack == "" || pack == PackAppStack
+	}
 	switch pack {
 	case "":
 		return true
