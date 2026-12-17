@@ -45,16 +45,16 @@ func TestFreshInstallMiniAppSelection(t *testing.T) {
 		t.Fatal("core tried to preload an optional application image")
 	}
 	selected := Resolved{MiniApps: miniapp.Catalog{Apps: []miniapp.App{app}}}
-	if got := selected.miniAppComponents(); len(got) != 1 || got[0].ID != app.ID || got[0].RunAsUser != app.RunAsUser || got[0].ImageReference != app.ImageReference {
+	if got := selected.MiniAppComponents(); len(got) != 1 || got[0].ID != app.ID || got[0].RunAsUser != app.RunAsUser || got[0].ImageReference != app.ImageReference {
 		t.Fatalf("install receipt does not reflect the signed app: %+v", got)
 	}
 	if got := selected.FilterOCIImages([]images.Image{image}); len(got) != 1 || got[0].Name != app.ImageReference {
 		t.Fatal("selected app did not preserve the signed digest at preload")
 	}
-	if len((Resolved{MiniApps: core}).miniAppDirs()) != 0 {
+	if len((Resolved{MiniApps: core}).MiniAppDirs()) != 0 {
 		t.Fatal("core tried to create directories for an unselected app")
 	}
-	dirs := selected.miniAppDirs()
+	dirs := selected.MiniAppDirs()
 	if len(dirs) != 2 {
 		t.Fatalf("incorrect app directories: %+v", dirs)
 	}

@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/appliancetls"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostagent"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
@@ -21,6 +23,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/install"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/metadatabundle"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/miniapp"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/upgrade"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/verify"
@@ -446,6 +449,59 @@ func TestUpgrade_FullRefreshUsesInstallReleaseOrder(t *testing.T) {
 		if releases[i] != release {
 			t.Fatalf("Helm release order = %v, want prefix %v", releases, want)
 		}
+	}
+}
+
+// The ordinary fixture supplies verified platform inputs. This source also
+// supplies the app selection produced by signed catalog resolution.
+type miniAppUpgradeSource struct {
+	install.OfflineSource
+	app miniapp.App
+}
+
+func (s miniAppUpgradeSource) Resolve(ctx context.Context, profile string) (install.Resolved, []evidence.Check, error) {
+	resolved, checks, err := s.OfflineSource.Resolve(ctx, profile)
+	resolved.MiniApps = miniapp.Catalog{Apps: []miniapp.App{s.app}}
+	return resolved, checks, err
+}
+
+func TestUpgrade_AppliesResolvedMiniApps(t *testing.T) {
+	env := setupEnvironment(t, "2.3.0", "v1.30.0+k3s1", "2.3.0", "core")
+	dir, pub := buildBundle(t, bundleSpec{
+		bundleVersion: "2.4.0", k3sVersion: "v1.30.4+k3s1", chartVersion: "2.4.0",
+		supportedSources: []string{"2.3.0"},
+	})
+	app := miniapp.App{
+		APIVersion: "zon.app/v1", ID: "test-notes", Title: "Test Notes", Version: "1.0.0",
+		Audiences: []string{"customer"}, RunAsUser: 12001,
+		ImageReference: miniapp.ImagePrefix + "test-notes@sha256:" + strings.Repeat("a", 64),
+	}
+	source := miniAppUpgradeSource{OfflineSource: install.OfflineSource{BundleDir: dir, PublicKey: &pub}, app: app}
+	fcli := &fakeCLI{}
+	orch := newUpgradeOrchestrator(&fakeK3s{}, fcli)
+	updated, checks, err := orch.Upgrade(t.Context(), source, env.options("2.4.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if values := fcli.helmValues["appliance-ace-apps"]; !strings.Contains(values, "miniApps:") || !strings.Contains(values, app.ImageReference) {
+		t.Fatalf("application release values omitted the mini-app pin: %s", values)
+	}
+	passed := func(id string) bool {
+		return slices.ContainsFunc(checks, func(check evidence.Check) bool {
+			return check.ID == id && check.Status == evidence.StatusPass
+		})
+	}
+	for _, dir := range hostdirs.MiniAppDirs(app.ID, app.RunAsUser) {
+		if !passed(dir.CheckID) {
+			t.Errorf("upgrade did not prepare %s", dir.Path)
+		}
+	}
+	if !passed("mini-app-test-notes-ready") {
+		t.Error("upgrade did not verify mini-app readiness")
+	}
+	want := state.MiniAppComponent{ID: app.ID, ImageReference: app.ImageReference, RunAsUser: app.RunAsUser}
+	if apps := updated.Components.MiniApps; len(apps) != 1 || apps[0] != want {
+		t.Fatalf("upgrade receipt mini-apps = %+v, want %+v", apps, want)
 	}
 }
 

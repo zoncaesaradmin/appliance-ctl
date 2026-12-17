@@ -392,6 +392,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		TLSTermination:             opts.TLSTermination,
 		AuthServiceOTPDeliveryMode: opts.AuthServiceOTPDeliveryMode,
 		Images:                     resolved.ProductImageReferences(),
+		MiniApps:                   resolved.MiniApps,
 	})
 	if err != nil {
 		return nil, checks, fmt.Errorf("upgrade: %w", err)
@@ -1255,11 +1256,12 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if opts.ApplicationOnly {
 		logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost = false, false, false, false, false
 	}
-	logDirs := hostdirs.ServiceLogDirs(logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost, true, resolved.GeoEnabled)
-	logDirs = append(logDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
-	for _, dir := range logDirs {
+	ownedDirs := hostdirs.ServiceLogDirs(logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost, true, resolved.GeoEnabled)
+	ownedDirs = append(ownedDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
+	ownedDirs = append(ownedDirs, resolved.MiniAppDirs()...)
+	for _, dir := range ownedDirs {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare service log directory %s: %w", dir.Path, err), rollback)
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare owned directory %s: %w", dir.Path, err), rollback)
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
@@ -1602,6 +1604,15 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			release    helm.ChartRelease
 		}{deployment: "host-agent", checkID: "appliance-host-agent-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
 	}
+	for _, app := range resolved.MiniApps.Apps {
+		name := "mini-app-" + app.ID
+		applicationWaits = append(applicationWaits, struct {
+			deployment string
+			checkID    string
+			namespace  string
+			release    helm.ChartRelease
+		}{deployment: name, checkID: name + "-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
+	}
 	for _, wait := range applicationWaits {
 		ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, wait.namespace, wait.deployment, wait.checkID)
 		checks = append(checks, ready)
@@ -1890,6 +1901,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		components.MetadataDigest = metadataDigest
 		runtimes = installed.Runtimes
 	}
+	components.MiniApps = resolved.MiniAppComponents()
 	updated := &state.InstalledState{
 		SchemaVersion:       1,
 		ApplianceInstanceID: installed.ApplianceInstanceID,

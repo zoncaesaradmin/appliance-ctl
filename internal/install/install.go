@@ -1183,7 +1183,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		resolved.GeoEnabled,
 	)
 	ownedDirs = append(ownedDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
-	ownedDirs = append(ownedDirs, resolved.miniAppDirs()...)
+	ownedDirs = append(ownedDirs, resolved.MiniAppDirs()...)
 	for _, dir := range ownedDirs {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: prepare owned directory %s: %w", dir.Path, err), runRollbacks())
@@ -1911,7 +1911,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			InferenceVersion:       resolved.InferenceComponentVersion(resolved.Compatibility.InferenceVersion),
 			MetadataVersion:        metadataVersion,
 			MetadataDigest:         metadataDigest,
-			MiniApps:               resolved.miniAppComponents(),
+			MiniApps:               resolved.MiniAppComponents(),
 		},
 		K3sOwnership: state.K3sOwnership{Owned: true, OwnerApplianceVersion: targetVersion},
 		LastOperation: state.Operation{
