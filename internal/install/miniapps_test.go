@@ -19,8 +19,7 @@ func (s miniAppFixtureSource) Entries(component string) []bundle.Entry { return 
 func TestFreshInstallMiniAppSelection(t *testing.T) {
 	app := miniapp.App{APIVersion: "zon.app/v1", ID: "fixture-notes", Version: "1.0.0", Title: "Notes", Audiences: []string{"customer"}, RunAsUser: 12001,
 		Architecture: "arm64", ImageReference: miniapp.ImagePrefix + "fixture-notes@sha256:" + strings.Repeat("b", 64), ArchiveSHA256: strings.Repeat("c", 64)}
-	compiled := []string{}
-	data, err := json.Marshal(miniapp.Catalog{Apps: []miniapp.App{app}, CompiledApplications: &compiled})
+	data, err := json.Marshal(miniapp.Catalog{Apps: []miniapp.App{app}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,8 +29,8 @@ func TestFreshInstallMiniAppSelection(t *testing.T) {
 	}
 	source := miniAppFixtureSource{"configuration": {{Path: path}}}
 	core, err := resolveMiniApps(source, "arm64", false)
-	if err != nil || len(core.Apps) != 0 || core.CompiledApplications == nil || len(*core.CompiledApplications) != 0 {
-		t.Fatalf("core must preserve explicit compiled omission without requiring the app pack: %+v, %v", core, err)
+	if err != nil || len(core.Apps) != 0 {
+		t.Fatalf("core must omit mini-apps without requiring the app pack: %+v, %v", core, err)
 	}
 	if _, err := resolveMiniApps(source, "arm64", true); err == nil {
 		t.Fatal("application profile accepted a missing app archive")

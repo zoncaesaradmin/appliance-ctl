@@ -18,8 +18,7 @@ const CatalogName = "mini-apps.json"
 const ImagePrefix = "registry.local/mini-app-"
 
 type Catalog struct {
-	Apps                 []App     `json:"apps"`
-	CompiledApplications *[]string `json:"compiledApplications,omitempty"`
+	Apps []App `json:"apps"`
 }
 
 type App struct {
@@ -72,14 +71,6 @@ func Load(path string) (Catalog, error) {
 		}
 		ids[app.ID] = true
 		uids[app.RunAsUser] = true
-	}
-	if catalog.CompiledApplications != nil {
-		for _, id := range *catalog.CompiledApplications {
-			if !validID(id) || ids[id] {
-				return Catalog{}, fmt.Errorf("mini-app catalog: invalid or overlapping compiled ID %q", id)
-			}
-			ids[id] = true
-		}
 	}
 	return catalog, nil
 }

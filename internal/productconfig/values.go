@@ -221,9 +221,6 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		enabledCapabilities[i] = string(capability)
 	}
 	config["enabledCapabilities"] = enabledCapabilities
-	if c.miniApps.CompiledApplications != nil {
-		config["compiledApplications"] = *c.miniApps.CompiledApplications
-	}
 	if len(c.miniApps.Apps) == 0 {
 		delete(values, "miniApps")
 	} else {
