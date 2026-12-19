@@ -15,16 +15,23 @@ import (
 )
 
 type pausedMiniApp struct {
+	id        string
 	name      string
 	namespace string
 	replicas  int
 }
 
-// Older bundles may have used either namespace for the prefixed workload.
-func pauseLegacyMiniApps(ctx context.Context, run cli.Runner, kubeconfig, releaseNamespace string, names []string) ([]pausedMiniApp, error) {
+// Older bundles used prefixed names in ace-apps and either deployment name in
+// ace-mini-apps. The target namespace is handled separately during rollback.
+func pauseLegacyMiniApps(ctx context.Context, run cli.Runner, kubeconfig, releaseNamespace string, ids []string) ([]pausedMiniApp, error) {
+	const previousMiniAppsNamespace = "ace-mini-apps"
 	var paused []pausedMiniApp
-	for _, namespace := range []string{productconfig.ControlPlaneAppsNamespace, productconfig.MiniAppsNamespace} {
-		workloads, err := pauseMiniApps(ctx, run, kubeconfig, namespace, releaseNamespace, names)
+	for _, source := range []struct{ namespace, prefix string }{
+		{productconfig.ControlPlaneAppsNamespace, "mini-app-"},
+		{previousMiniAppsNamespace, "mini-app-"},
+		{previousMiniAppsNamespace, ""},
+	} {
+		workloads, err := pauseMiniApps(ctx, run, kubeconfig, source.namespace, releaseNamespace, source.prefix, ids)
 		paused = append(paused, workloads...)
 		if err != nil {
 			return paused, err
@@ -34,9 +41,10 @@ func pauseLegacyMiniApps(ctx context.Context, run cli.Runner, kubeconfig, releas
 }
 
 // Stop source pods before Helm starts a replacement using the same host data.
-func pauseMiniApps(ctx context.Context, run cli.Runner, kubeconfig, namespace, releaseNamespace string, names []string) ([]pausedMiniApp, error) {
+func pauseMiniApps(ctx context.Context, run cli.Runner, kubeconfig, namespace, releaseNamespace, prefix string, ids []string) ([]pausedMiniApp, error) {
 	var paused []pausedMiniApp
-	for _, name := range names {
+	for _, id := range ids {
+		name := prefix + id
 		base := []string{"--kubeconfig", kubeconfig, "--namespace", namespace}
 		output, err := run(ctx, "kubectl", append(base, "get", "deployment", name, "--ignore-not-found", "-o", "json")...)
 		if err != nil {
@@ -61,7 +69,7 @@ func pauseMiniApps(ctx context.Context, run cli.Runner, kubeconfig, namespace, r
 			annotations["meta.helm.sh/release-namespace"] != releaseNamespace {
 			return paused, fmt.Errorf("%s/%s is not owned by the application Helm release", namespace, name)
 		}
-		paused = append(paused, pausedMiniApp{name: name, namespace: namespace, replicas: deployment.Spec.Replicas})
+		paused = append(paused, pausedMiniApp{id: id, name: name, namespace: namespace, replicas: deployment.Spec.Replicas})
 		if err := scaleMiniApp(ctx, run, kubeconfig, namespace, name, 0); err != nil {
 			return paused, err
 		}

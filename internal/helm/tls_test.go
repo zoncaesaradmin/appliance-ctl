@@ -96,7 +96,7 @@ func TestEnsureApplianceTLSSecrets_CreatesCAAndTLSInControlAndArtifacts(t *testi
 
 	prepared, err := helm.EnsureApplianceTLSSecrets(context.Background(), run, "/kubeconfig", helm.ApplianceTLSOptions{
 		ControlNamespace:  "ace-control",
-		MiniAppsNamespace: "ace-mini-apps",
+		MiniAppsNamespace: "ace-apps-mini",
 		ArtifactNamespace: "artifacts",
 		IncludeArtifacts:  true,
 		FQDN:              "artifact-dns-1.appliance.internal",
@@ -109,10 +109,10 @@ func TestEnsureApplianceTLSSecrets_CreatesCAAndTLSInControlAndArtifacts(t *testi
 	if !caCreated {
 		t.Fatal("expected appliance-ca create")
 	}
-	if strings.Join(tlsCreated, ",") != "ace-control,ace-mini-apps,artifacts" {
+	if strings.Join(tlsCreated, ",") != "ace-control,ace-apps-mini,artifacts" {
 		t.Fatalf("tls created in %#v, want control, mini-apps and artifacts", tlsCreated)
 	}
-	if _, ok := secrets["ace-mini-apps/appliance-ca"]; ok {
+	if _, ok := secrets["ace-apps-mini/appliance-ca"]; ok {
 		t.Fatal("mini-app namespace must only receive the ingress leaf")
 	}
 	if len(prepared.Checks) != 1 || prepared.Checks[0].Status == "" {
@@ -144,7 +144,7 @@ func TestEnsureApplianceTLSSecrets_CreatesCAAndTLSInControlAndArtifacts(t *testi
 	tlsCreated = nil
 	prepared, err = helm.EnsureApplianceTLSSecrets(context.Background(), run, "/kubeconfig", helm.ApplianceTLSOptions{
 		ControlNamespace:  "ace-control",
-		MiniAppsNamespace: "ace-mini-apps",
+		MiniAppsNamespace: "ace-apps-mini",
 		ArtifactNamespace: "artifacts",
 		IncludeArtifacts:  true,
 		FQDN:              "artifact-dns-1.appliance.internal",

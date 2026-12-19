@@ -42,7 +42,7 @@ import (
 type Options struct {
 	TargetApplianceVersion string
 	// ApplicationOnly refreshes all application-owned releases and Deployments
-	// in ace-control, ace-core, ace-apps, ace-mini-apps, and enabled ace-app-geo without
+	// in ace-control, ace-core, ace-apps, ace-apps-mini, and enabled ace-app-geo without
 	// reconciling K3s, infrastructure Helm releases, or host infrastructure. It
 	// is deliberately restricted to a same-version coordinated refresh.
 	ApplicationOnly bool
@@ -803,7 +803,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	} else {
 		checks = append(checks, evidence.Check{
 			ID: "upgrade-application-only", Category: "chart", Status: evidence.StatusPass,
-			Message:   "application-only refresh includes application Deployments in ace-control, ace-core, ace-apps, and enabled ace-mini-apps and ace-app-geo",
+			Message:   "application-only refresh includes application Deployments in ace-control, ace-core, ace-apps, and enabled ace-apps-mini and ace-app-geo",
 			Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 		})
 	}
@@ -1481,12 +1481,11 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			defer cancel()
 			var moved []string
 			for _, app := range pausedLegacyMiniApps {
-				name := strings.TrimPrefix(app.name, "mini-app-")
-				if !slices.Contains(moved, name) {
-					moved = append(moved, name)
+				if !slices.Contains(moved, app.id) {
+					moved = append(moved, app.id)
 				}
 			}
-			_, err := pauseMiniApps(rollbackCtx, o.HelmRun, opts.KubeconfigPath, productconfig.MiniAppsNamespace, aceAppsRelease.Namespace, moved)
+			_, err := pauseMiniApps(rollbackCtx, o.HelmRun, opts.KubeconfigPath, productconfig.MiniAppsNamespace, aceAppsRelease.Namespace, "", moved)
 			if err == nil {
 				err = applier.RollbackInNamespace(rollbackCtx, aceAppsRelease.Name, aceAppsRelease.Namespace, false)
 			}
@@ -1512,11 +1511,11 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 	for _, applicationRelease := range applicationReleases {
 		if applicationRelease.release.Name == aceAppsRelease.Name {
-			var names []string
+			var ids []string
 			for _, app := range resolved.MiniApps.Apps {
-				names = append(names, "mini-app-"+app.ID)
+				ids = append(ids, app.ID)
 			}
-			paused, pauseErr := pauseLegacyMiniApps(ctx, o.HelmRun, opts.KubeconfigPath, aceAppsRelease.Namespace, names)
+			paused, pauseErr := pauseLegacyMiniApps(ctx, o.HelmRun, opts.KubeconfigPath, aceAppsRelease.Namespace, ids)
 			pausedLegacyMiniApps = paused
 			if pauseErr != nil {
 				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare mini-app namespace move: %w", pauseErr), func() []evidence.Check {

@@ -29,7 +29,7 @@ func TestMiniAppChecksUseInstalledSelection(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := func(_ context.Context, cmd string, args ...string) (string, error) {
-				if cmd != "kubectl" || !strings.Contains(strings.Join(args, " "), "--namespace ace-mini-apps get") {
+				if cmd != "kubectl" || !strings.Contains(strings.Join(args, " "), "--namespace ace-apps-mini get") {
 					t.Fatalf("unexpected command %s %v", cmd, args)
 				}
 				switch args[5] {

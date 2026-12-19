@@ -76,7 +76,7 @@ func TestProductNamespacesExcludesSystemNamespaces(t *testing.T) {
 		"ace-control":   true,
 		"ace-core":      true,
 		"ace-apps":      true,
-		"ace-mini-apps": true,
+		"ace-apps-mini": true,
 		"artifacts":     true,
 		"dns":           true,
 		"inference":     true,

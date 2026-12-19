@@ -28,7 +28,7 @@ const (
 	// (ace-control).
 	ControlPlaneAppsNamespace = "ace-apps"
 	// MiniAppsNamespace hosts standalone Zonapp workloads from the signed catalog.
-	MiniAppsNamespace = "ace-mini-apps"
+	MiniAppsNamespace = "ace-apps-mini"
 	// ApplicationCoreNamespace hosts shared application prerequisites such as
 	// the future platform authentication service. It is deliberately separate
 	// from ace-apps so those prerequisites can be enabled or moved as a unit.
