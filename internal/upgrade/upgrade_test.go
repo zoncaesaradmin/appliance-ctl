@@ -1509,6 +1509,12 @@ func TestUpgrade_AudienceOriginsAcrossLifecycleModes(t *testing.T) {
 				spec.deploymentTopology = state.DeploymentTopologyEmbeddedEtcdV1
 				opts.ApplicationOnly = true
 				opts.CoordinatedEmbeddedEtcd = true
+				if err := os.MkdirAll(filepath.Dir(opts.ZonctlRealDestPath), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(opts.ZonctlRealDestPath, []byte("previous zonctl"), 0755); err != nil {
+					t.Fatal(err)
+				}
 				opts.ClusterInventoryPath = filepath.Join(env.stateDir, "inventory.json")
 				inventory := clustertopology.Inventory{Topology: clustertopology.EmbeddedEtcdV1, BootstrapNode: opts.NodeName, Nodes: []clustertopology.Node{{Name: opts.NodeName, Address: address}}}
 				data, err := json.Marshal(inventory)
@@ -1585,6 +1591,15 @@ func TestUpgrade_AudienceOriginsAcrossLifecycleModes(t *testing.T) {
 				}
 			}
 			if opts.ApplicationOnly {
+				for _, path := range []string{opts.ZonctlRealDestPath, filepath.Join(filepath.Dir(opts.ZonctlRealDestPath), "helm")} {
+					want, err := os.ReadFile(filepath.Join(dir, "bin", filepath.Base(path)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got, err := os.ReadFile(path); err != nil || !slices.Equal(got, want) {
+						t.Fatalf("application refresh did not install the signed bundle's %s: %q (%v)", filepath.Base(path), got, err)
+					}
+				}
 				if len(fake.calls) != 0 {
 					t.Fatalf("application refresh mutated K3s: %v", fake.calls)
 				}

@@ -1887,24 +1887,23 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		}
 	}
 
-	zonctlRollback := func() error { return nil }
-	if !opts.ApplicationOnly {
-		zonctlRollback, err = zonctlhost.Install(zonctlhost.InstallSpec{
-			SourceBinaryPath:  resolved.ZonctlBinaryPath,
-			RealDestPath:      opts.ZonctlRealDestPath,
-			LauncherDestPath:  opts.ZonctlLauncherDestPath,
-			HelperSourcePaths: resolved.HelperBinaryPaths,
+	// Application-only refresh also changes the workloads the installed CLI
+	// checks after the temporary bundle is removed.
+	zonctlRollback, err := zonctlhost.Install(zonctlhost.InstallSpec{
+		SourceBinaryPath:  resolved.ZonctlBinaryPath,
+		RealDestPath:      opts.ZonctlRealDestPath,
+		LauncherDestPath:  opts.ZonctlLauncherDestPath,
+		HelperSourcePaths: resolved.HelperBinaryPaths,
+	})
+	if err != nil {
+		rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: install host zonctl: %w", err), func() []evidence.Check {
+			_ = cleanupPrepared()
+			rollbackApplicationReleases()
+			_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+			return rollback()
 		})
-		if err != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: install host zonctl: %w", err), func() []evidence.Check {
-				_ = cleanupPrepared()
-				rollbackApplicationReleases()
-				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
+		checks = append(checks, rollbackChecks...)
+		return nil, checks, failErr
 	}
 	// Older releases installed message-broker in ace-control. The canonical
 	// topology is ace-infra, and the new application release has already been
