@@ -28,10 +28,10 @@ func miniAppChecks(ctx context.Context, run cli.Runner, kubeconfig string, apps 
 		}
 		return evidence.Check{ID: id, Category: category, Status: status, Message: message, Timestamp: now, Idempotent: true, SecretsRedacted: true}
 	}
-	namespace := productconfig.ControlPlaneAppsNamespace
+	namespace := productconfig.MiniAppsNamespace
 	for _, app := range apps {
 		name := "mini-app-" + app.ID
-		ready, message := miniAppDeploymentHealth(ctx, run, kubeconfig, namespace, name, app.ImageReference)
+		ready, message := miniAppDeploymentHealth(ctx, run, kubeconfig, namespace, app.ID, app.ImageReference)
 		checks = append(checks, check(name+"-workload", "chart", message, ready))
 		output, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "get", "ingressroute.traefik.io", name, "-o", "name")
 		routed := err == nil && strings.TrimSpace(output) != ""

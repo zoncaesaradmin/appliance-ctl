@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,7 +42,7 @@ import (
 type Options struct {
 	TargetApplianceVersion string
 	// ApplicationOnly refreshes all application-owned releases and Deployments
-	// in ace-control, ace-core, ace-apps, and enabled ace-app-geo without
+	// in ace-control, ace-core, ace-apps, ace-mini-apps, and enabled ace-app-geo without
 	// reconciling K3s, infrastructure Helm releases, or host infrastructure. It
 	// is deliberately restricted to a same-version coordinated refresh.
 	ApplicationOnly bool
@@ -802,7 +803,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	} else {
 		checks = append(checks, evidence.Check{
 			ID: "upgrade-application-only", Category: "chart", Status: evidence.StatusPass,
-			Message:   "application-only refresh: ace-control, ace-core, ace-apps, and enabled ace-app-geo application Deployments refreshed; K3s, infrastructure charts, and host infrastructure are unchanged",
+			Message:   "application-only refresh includes application Deployments in ace-control, ace-core, ace-apps, and enabled ace-mini-apps and ace-app-geo",
 			Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 		})
 	}
@@ -986,6 +987,10 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if resolved.ChannelIntegrationsEnabled || resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled || resolved.ApplicationAuthEnabled {
 		appsTLSNamespace = productconfig.ControlPlaneAppsNamespace
 	}
+	miniAppsTLSNamespace := ""
+	if len(resolved.MiniApps.Apps) > 0 {
+		miniAppsTLSNamespace = productconfig.MiniAppsNamespace
+	}
 	ingressTLSExtraSANs := append([]string(nil), tlsSANs...)
 	if tlsTermination == "traefik" {
 		ingressTLSExtraSANs = append(ingressTLSExtraSANs, origins.TLSHosts()...)
@@ -993,6 +998,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	tlsPrepared, tlsErr := helm.EnsureApplianceTLSSecrets(ctx, o.HelmRun, opts.KubeconfigPath, helm.ApplianceTLSOptions{
 		ControlNamespace:  opts.ChartNamespace,
 		AppsNamespace:     appsTLSNamespace,
+		MiniAppsNamespace: miniAppsTLSNamespace,
 		ArtifactNamespace: registryNamespace,
 		IncludeArtifacts:  targetArtifact,
 		FQDN:              identity.FQDN,
@@ -1092,11 +1098,16 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 
 	applier := &helm.Applier{Run: o.HelmRun, Kubeconfig: opts.KubeconfigPath}
+	var pausedLegacyMiniApps []pausedMiniApp
 	coordinatedChart := func(rel helm.ChartRelease) helm.ChartRelease {
 		if coordinatedEmbedded {
 			rel.Atomic = true
 			rel.Wait = true
 			rel.Timeout = "15m"
+		}
+		if rel.Name == aceAppsRelease.Name && len(pausedLegacyMiniApps) > 0 {
+			// Stop pods using the new claims before rolling the chart back.
+			rel.Atomic = false
 		}
 		return rel
 	}
@@ -1446,6 +1457,17 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		}
 		defer snapshotSecret.Cleanup()
 	}
+	restoreLegacyMiniApps := func(rollbackCtx context.Context, err error) {
+		if err == nil {
+			err = restoreMiniApps(rollbackCtx, o.HelmRun, opts.KubeconfigPath, pausedLegacyMiniApps)
+		}
+		if err != nil {
+			checks = append(checks, evidence.Check{
+				ID: "upgrade-mini-app-namespace-rollback", Category: "chart", Status: evidence.StatusFail,
+				Message: err.Error(), Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
+			})
+		}
+	}
 	rollbackApplicationReleases := func() {
 		// Once the legacy broker has been removed, rolling application releases
 		// back to their old ace-control broker endpoint would create a second
@@ -1454,7 +1476,25 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		if legacyMessageBrokerRemoved {
 			return
 		}
-		for _, release := range []helm.ChartRelease{aceAppsRelease, aceAppCoreRelease, aceSystemRelease} {
+		if len(pausedLegacyMiniApps) > 0 {
+			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			var moved []string
+			for _, app := range pausedLegacyMiniApps {
+				name := strings.TrimPrefix(app.name, "mini-app-")
+				if !slices.Contains(moved, name) {
+					moved = append(moved, name)
+				}
+			}
+			_, err := pauseMiniApps(rollbackCtx, o.HelmRun, opts.KubeconfigPath, productconfig.MiniAppsNamespace, aceAppsRelease.Namespace, moved)
+			if err == nil {
+				err = applier.RollbackInNamespace(rollbackCtx, aceAppsRelease.Name, aceAppsRelease.Namespace, false)
+			}
+			restoreLegacyMiniApps(rollbackCtx, err)
+		} else {
+			_ = applier.RollbackInNamespace(ctx, aceAppsRelease.Name, aceAppsRelease.Namespace, false)
+		}
+		for _, release := range []helm.ChartRelease{aceAppCoreRelease, aceSystemRelease} {
 			_ = applier.RollbackInNamespace(ctx, release.Name, release.Namespace, false)
 		}
 		if !opts.ApplicationOnly {
@@ -1471,6 +1511,24 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		{release: aceAppsRelease, label: "application workloads"},
 	}
 	for _, applicationRelease := range applicationReleases {
+		if applicationRelease.release.Name == aceAppsRelease.Name {
+			var names []string
+			for _, app := range resolved.MiniApps.Apps {
+				names = append(names, "mini-app-"+app.ID)
+			}
+			paused, pauseErr := pauseLegacyMiniApps(ctx, o.HelmRun, opts.KubeconfigPath, aceAppsRelease.Namespace, names)
+			pausedLegacyMiniApps = paused
+			if pauseErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare mini-app namespace move: %w", pauseErr), func() []evidence.Check {
+					rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+					defer cancel()
+					restoreLegacyMiniApps(rollbackCtx, nil)
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
 		if err := applyRelease(applicationRelease.release, applicationRelease.label); err != nil {
 			rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
 				_ = cleanupPrepared()
@@ -1509,6 +1567,12 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			{namespace: opts.ChartNamespace, checkID: "upgrade-application-controlplane-deployments-restart"},
 			{namespace: productconfig.ApplicationCoreNamespace, checkID: "upgrade-application-core-deployments-restart"},
 			{namespace: productconfig.ControlPlaneAppsNamespace, checkID: "upgrade-application-apps-deployments-restart"},
+		}
+		if len(resolved.MiniApps.Apps) > 0 {
+			applicationNamespaces = append(applicationNamespaces, struct {
+				namespace string
+				checkID   string
+			}{namespace: productconfig.MiniAppsNamespace, checkID: "upgrade-application-mini-apps-deployments-restart"})
 		}
 		if resolved.GeoEnabled {
 			applicationNamespaces = append(applicationNamespaces, struct {
@@ -1605,13 +1669,12 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		}{deployment: "host-agent", checkID: "appliance-host-agent-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
 	}
 	for _, app := range resolved.MiniApps.Apps {
-		name := "mini-app-" + app.ID
 		applicationWaits = append(applicationWaits, struct {
 			deployment string
 			checkID    string
 			namespace  string
 			release    helm.ChartRelease
-		}{deployment: name, checkID: name + "-ready", namespace: productconfig.ControlPlaneAppsNamespace, release: aceAppsRelease})
+		}{deployment: app.ID, checkID: "mini-app-" + app.ID + "-ready", namespace: productconfig.MiniAppsNamespace, release: aceAppsRelease})
 	}
 	for _, wait := range applicationWaits {
 		ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, wait.namespace, wait.deployment, wait.checkID)
@@ -1620,7 +1683,12 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			diagnosticRelease := wait.release
 			diagnosticRelease.Namespace = wait.namespace
 			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, diagnosticRelease)...)
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for %s: %w", wait.deployment, waitErr), rollback)
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for %s: %w", wait.deployment, waitErr), func() []evidence.Check {
+				if len(pausedLegacyMiniApps) > 0 {
+					rollbackApplicationReleases()
+				}
+				return rollback()
+			})
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}

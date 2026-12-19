@@ -27,6 +27,8 @@ const (
 	// automation-runtime. controlplane itself uses defaultChartNamespace
 	// (ace-control).
 	ControlPlaneAppsNamespace = "ace-apps"
+	// MiniAppsNamespace hosts standalone Zonapp workloads from the signed catalog.
+	MiniAppsNamespace = "ace-mini-apps"
 	// ApplicationCoreNamespace hosts shared application prerequisites such as
 	// the future platform authentication service. It is deliberately separate
 	// from ace-apps so those prerequisites can be enabled or moved as a unit.
@@ -60,6 +62,7 @@ func ProductNamespaces(controlPlaneNS string) []string {
 		controlPlaneNS,
 		ApplicationCoreNamespace,
 		ControlPlaneAppsNamespace,
+		MiniAppsNamespace,
 		ArtifactsNamespace,
 		DNSNamespace,
 		InferenceNamespace,

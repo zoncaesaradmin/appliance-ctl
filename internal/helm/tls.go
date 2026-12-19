@@ -34,6 +34,7 @@ const (
 type ApplianceTLSOptions struct {
 	ControlNamespace  string
 	AppsNamespace     string
+	MiniAppsNamespace string
 	ArtifactNamespace string
 	IncludeArtifacts  bool
 	FQDN              string
@@ -99,13 +100,17 @@ func EnsureApplianceTLSSecrets(ctx context.Context, run cli.Runner, kubeconfig s
 	}
 
 	namespaces := []string{controlNS}
-	if appsNS := strings.TrimSpace(opts.AppsNamespace); appsNS != "" && appsNS != controlNS {
-		if err := EnsureNamespace(ctx, run, kubeconfig, appsNS, nil); err != nil {
+	for _, namespace := range []string{opts.AppsNamespace, opts.MiniAppsNamespace} {
+		namespace = strings.TrimSpace(namespace)
+		if namespace == "" || namespace == controlNS {
+			continue
+		}
+		if err := EnsureNamespace(ctx, run, kubeconfig, namespace, nil); err != nil {
 			check.Status, check.Message = evidence.StatusFail, err.Error()
 			prepared.Checks = append(prepared.Checks, check)
 			return prepared, err
 		}
-		namespaces = append(namespaces, appsNS)
+		namespaces = append(namespaces, namespace)
 	}
 	if opts.IncludeArtifacts {
 		artifactNS := strings.TrimSpace(opts.ArtifactNamespace)

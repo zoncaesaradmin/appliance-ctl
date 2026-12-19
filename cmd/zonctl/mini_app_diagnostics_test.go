@@ -29,7 +29,7 @@ func TestMiniAppChecksUseInstalledSelection(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := func(_ context.Context, cmd string, args ...string) (string, error) {
-				if cmd != "kubectl" || !strings.Contains(strings.Join(args, " "), "--namespace ace-apps get") {
+				if cmd != "kubectl" || !strings.Contains(strings.Join(args, " "), "--namespace ace-mini-apps get") {
 					t.Fatalf("unexpected command %s %v", cmd, args)
 				}
 				switch args[5] {
@@ -44,6 +44,9 @@ func TestMiniAppChecksUseInstalledSelection(t *testing.T) {
 					}
 					return "Bound", nil
 				case "deployment":
+					if args[6] != app.ID {
+						t.Fatalf("diagnostics must use the renamed deployment: %v", args)
+					}
 					if tt.name == "missing deployment" {
 						return "", errors.New("missing")
 					}

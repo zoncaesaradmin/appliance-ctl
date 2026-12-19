@@ -1429,6 +1429,10 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if resolved.ChannelIntegrationsEnabled || resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled || resolved.ApplicationAuthEnabled {
 		appsTLSNamespace = productconfig.ControlPlaneAppsNamespace
 	}
+	miniAppsTLSNamespace := ""
+	if len(resolved.MiniApps.Apps) > 0 {
+		miniAppsTLSNamespace = productconfig.MiniAppsNamespace
+	}
 	ingressTLSExtraSANs := append([]string(nil), opts.TLSSANs...)
 	if tlsTermination == "traefik" {
 		ingressTLSExtraSANs = append(ingressTLSExtraSANs, origins.TLSHosts()...)
@@ -1436,6 +1440,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	tlsPrepared, tlsErr := helm.EnsureApplianceTLSSecrets(ctx, o.HelmRun, opts.KubeconfigPath, helm.ApplianceTLSOptions{
 		ControlNamespace:  opts.ChartNamespace,
 		AppsNamespace:     appsTLSNamespace,
+		MiniAppsNamespace: miniAppsTLSNamespace,
 		ArtifactNamespace: registryNamespace,
 		IncludeArtifacts:  resolved.ArtifactEnabled,
 		FQDN:              identity.FQDN,
@@ -1697,12 +1702,11 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}{deploy: "geo-data-api", id: "geo-data-api-ready", namespace: productconfig.GeoNamespace})
 	}
 	for _, app := range resolved.MiniApps.Apps {
-		name := "mini-app-" + app.ID
 		waits = append(waits, struct {
 			deploy    string
 			id        string
 			namespace string
-		}{deploy: name, id: name + "-ready", namespace: productconfig.ControlPlaneAppsNamespace})
+		}{deploy: app.ID, id: "mini-app-" + app.ID + "-ready", namespace: productconfig.MiniAppsNamespace})
 	}
 	for _, wait := range waits {
 		ready, waitErr = helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, wait.namespace, wait.deploy, wait.id)

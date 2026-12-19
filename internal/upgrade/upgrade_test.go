@@ -466,6 +466,19 @@ func (s miniAppUpgradeSource) Resolve(ctx context.Context, profile string) (inst
 }
 
 func TestUpgrade_AppliesResolvedMiniApps(t *testing.T) {
+	t.Run("moves storage after stopping legacy pods", func(t *testing.T) {
+		checkMiniAppNamespaceUpgrade(t, "ace-apps", false)
+	})
+	t.Run("stops legacy pods for a rename within the new namespace", func(t *testing.T) {
+		checkMiniAppNamespaceUpgrade(t, "ace-mini-apps", false)
+	})
+	t.Run("stops replacement pods before rollback", func(t *testing.T) {
+		checkMiniAppNamespaceUpgrade(t, "ace-apps", true)
+	})
+}
+
+func checkMiniAppNamespaceUpgrade(t *testing.T, legacyNamespace string, failAppsRelease bool) {
+	t.Helper()
 	env := setupEnvironment(t, "2.3.0", "v1.30.0+k3s1", "2.3.0", "core")
 	dir, pub := buildBundle(t, bundleSpec{
 		bundleVersion: "2.4.0", k3sVersion: "v1.30.4+k3s1", chartVersion: "2.4.0",
@@ -479,7 +492,53 @@ func TestUpgrade_AppliesResolvedMiniApps(t *testing.T) {
 	source := miniAppUpgradeSource{OfflineSource: install.OfflineSource{BundleDir: dir, PublicKey: &pub}, app: app}
 	fcli := &fakeCLI{}
 	orch := newUpgradeOrchestrator(&fakeK3s{}, fcli)
+	run := orch.HelmRun
+	orch.HelmRun = func(ctx context.Context, cmd string, args ...string) (string, error) {
+		output, err := run(ctx, cmd, args...)
+		call := strings.Join(args, " ")
+		if cmd == "kubectl" {
+			if strings.Contains(call, "get deployment mini-app-test-notes --ignore-not-found") {
+				if !strings.Contains(call, "--namespace "+legacyNamespace+" ") {
+					return "", nil
+				}
+				return `{"metadata":{"annotations":{"meta.helm.sh/release-name":"appliance-ace-apps","meta.helm.sh/release-namespace":"ace-control"}},"spec":{"replicas":1}}`, nil
+			}
+			if strings.Contains(call, "get deployment test-notes --ignore-not-found") {
+				return `{"metadata":{"annotations":{"meta.helm.sh/release-name":"appliance-ace-apps","meta.helm.sh/release-namespace":"ace-control"}},"spec":{"replicas":1}}`, nil
+			}
+			if strings.Contains(call, "get pods -l app.kubernetes.io/name=mini-app-test-notes") ||
+				strings.Contains(call, "get pods -l app.kubernetes.io/name=test-notes") {
+				return "", nil
+			}
+		}
+		if failAppsRelease && cmd == "helm" && strings.Contains(call, "upgrade --install appliance-ace-apps") {
+			return "", fmt.Errorf("simulated Helm upgrade failure")
+		}
+		return output, err
+	}
 	updated, checks, err := orch.Upgrade(t.Context(), source, env.options("2.4.0"))
+	callIndex := func(fragment string) int {
+		return slices.IndexFunc(fcli.calls, func(call string) bool { return strings.Contains(call, fragment) })
+	}
+	pause := callIndex("--namespace " + legacyNamespace + " scale deployment mini-app-test-notes --replicas=0")
+	stopped := callIndex("--namespace " + legacyNamespace + " get pods -l app.kubernetes.io/name=mini-app-test-notes")
+	apply := callIndex("upgrade --install appliance-ace-apps")
+	if pause < 0 || stopped <= pause || apply <= stopped || strings.Contains(fcli.calls[apply], "--atomic") {
+		t.Fatalf("upgrade must stop legacy mini-app pods before moving their storage: %v", fcli.calls)
+	}
+	if failAppsRelease {
+		if err == nil || !strings.Contains(err.Error(), "simulated Helm upgrade failure") {
+			t.Fatalf("expected Helm upgrade error, got %v", err)
+		}
+		pause := callIndex("--namespace ace-mini-apps scale deployment test-notes --replicas=0")
+		stopped := callIndex("--namespace ace-mini-apps get pods -l app.kubernetes.io/name=test-notes")
+		rollback := callIndex("rollback appliance-ace-apps")
+		restore := callIndex("--namespace " + legacyNamespace + " scale deployment mini-app-test-notes --replicas=1")
+		if pause <= apply || stopped <= pause || rollback <= stopped || restore <= rollback {
+			t.Fatalf("rollback must stop new pods before restoring legacy pods: %v", fcli.calls)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,6 +557,9 @@ func TestUpgrade_AppliesResolvedMiniApps(t *testing.T) {
 	}
 	if !passed("mini-app-test-notes-ready") {
 		t.Error("upgrade did not verify mini-app readiness")
+	}
+	if callIndex("--namespace ace-mini-apps get deployment test-notes -o jsonpath") < 0 {
+		t.Fatal("readiness must use the renamed deployment")
 	}
 	want := state.MiniAppComponent{ID: app.ID, ImageReference: app.ImageReference, RunAsUser: app.RunAsUser}
 	if apps := updated.Components.MiniApps; len(apps) != 1 || apps[0] != want {
