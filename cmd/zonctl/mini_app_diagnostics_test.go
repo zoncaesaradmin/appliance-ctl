@@ -83,7 +83,7 @@ func TestMiniAppChecksUseInstalledSelection(t *testing.T) {
 				}
 				return info, nil
 			}
-			checks := miniAppChecks(t.Context(), run, "config", []state.MiniAppComponent{app}, stat)
+			checks := miniAppChecks(context.Background(), run, "config", []state.MiniAppComponent{app}, stat)
 			if len(checks) != 5 {
 				t.Fatalf("expected five installed checks: %+v", checks)
 			}
@@ -101,7 +101,7 @@ func TestMiniAppChecksUseInstalledSelection(t *testing.T) {
 }
 
 func TestMiniAppChecksSkipApplianceWithoutStandaloneApps(t *testing.T) {
-	if got := miniAppChecks(t.Context(), nil, "", nil, nil); len(got) != 0 {
+	if got := miniAppChecks(context.Background(), nil, "", nil, nil); len(got) != 0 {
 		t.Fatalf("unexpected mini-app checks: %+v", got)
 	}
 }

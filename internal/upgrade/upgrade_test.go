@@ -518,7 +518,7 @@ func checkMiniAppNamespaceUpgrade(t *testing.T, legacyNamespace, legacyDeploymen
 		}
 		return output, err
 	}
-	updated, checks, err := orch.Upgrade(t.Context(), source, env.options("2.4.0"))
+	updated, checks, err := orch.Upgrade(context.Background(), source, env.options("2.4.0"))
 	callIndex := func(fragment string) int {
 		return slices.IndexFunc(fcli.calls, func(call string) bool { return strings.Contains(call, fragment) })
 	}

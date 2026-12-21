@@ -3,6 +3,7 @@ package releasebundle_test
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -51,7 +52,7 @@ func verifyMiniAppDelivery(t *testing.T, cfg releasebundle.Config) {
 	writeTestFile(t, root, "release-input.json", string(updated), 0o640)
 	cfg.HostBaseline.Arch = app.Architecture
 	cfg.BundleDir = filepath.Join(t.TempDir(), "signed")
-	result, err := releasebundle.Assemble(t.Context(), cfg)
+	result, err := releasebundle.Assemble(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func verifyMiniAppDelivery(t *testing.T, cfg releasebundle.Config) {
 	for _, pack := range []string{releasebundle.PackFoundation, releasebundle.PackAppStack} {
 		cfg.Pack = pack
 		cfg.BundleDir = filepath.Join(t.TempDir(), pack)
-		result, err := releasebundle.Assemble(t.Context(), cfg)
+		result, err := releasebundle.Assemble(context.Background(), cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +110,7 @@ func verifyMiniAppDelivery(t *testing.T, cfg releasebundle.Config) {
 		cfg.HostBaseline.Arch = "arm64"
 	}
 	cfg.BundleDir = filepath.Join(t.TempDir(), "wrong-arch")
-	if _, err := releasebundle.Assemble(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "mini-app") {
+	if _, err := releasebundle.Assemble(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "mini-app") {
 		t.Fatalf("mismatched app architecture yielded %v", err)
 	}
 }
