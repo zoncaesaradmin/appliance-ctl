@@ -1269,6 +1269,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 	ownedDirs := hostdirs.ServiceLogDirs(logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost, true, resolved.GeoEnabled)
 	ownedDirs = append(ownedDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
+	ownedDirs = append(ownedDirs, hostdirs.GeoSnapshotDirs(resolved.GeoEnabled)...)
 	ownedDirs = append(ownedDirs, resolved.MiniAppDirs()...)
 	for _, dir := range ownedDirs {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {

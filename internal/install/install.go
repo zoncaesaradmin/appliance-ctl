@@ -1183,6 +1183,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		resolved.GeoEnabled,
 	)
 	ownedDirs = append(ownedDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
+	ownedDirs = append(ownedDirs, hostdirs.GeoSnapshotDirs(resolved.GeoEnabled)...)
 	ownedDirs = append(ownedDirs, resolved.MiniAppDirs()...)
 	for _, dir := range ownedDirs {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {

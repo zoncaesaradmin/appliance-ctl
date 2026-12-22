@@ -135,6 +135,23 @@ func TestServiceLogDirs_AlwaysIncludesAutomationRuntimeLogDirectory(t *testing.T
 	t.Fatal("expected automation runtime log directory in ServiceLogDirs")
 }
 
+func TestGeoSnapshotDirs(t *testing.T) {
+	if dirs := hostdirs.GeoSnapshotDirs(false); len(dirs) != 0 {
+		t.Fatalf("Geo snapshot directory must be absent without Geo: %#v", dirs)
+	}
+	dirs := hostdirs.GeoSnapshotDirs(true)
+	if len(dirs) != 1 {
+		t.Fatalf("expected one Geo snapshot directory, got %#v", dirs)
+	}
+	dir := dirs[0]
+	if dir.Path != hostdirs.GeoSnapshotDir || dir.UID != hostdirs.GeoDataAPIDirOwnerUID || dir.GID != hostdirs.GeoDataAPIDirOwnerUID {
+		t.Fatalf("snapshot dir = %#v", dir)
+	}
+	if dir.Mode != hostdirs.PrivateServiceDirMode || dir.Mode.Perm() != 0o700 {
+		t.Fatalf("snapshot dir mode = %o, want 0700", dir.Mode)
+	}
+}
+
 func TestServiceLogDirs_OmitsAutomationRuntimeLogDirectoryWithoutCapability(t *testing.T) {
 	dirs := hostdirs.ServiceLogDirs(false, false, false, false, false, false)
 	for _, dir := range dirs {

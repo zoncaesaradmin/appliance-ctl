@@ -65,6 +65,7 @@ func dependencySignals(ctx context.Context, run cli.Runner, stateDir, nodeName, 
 		return sig, nil
 	}
 	sig.ApplicationLogs = applicationLogChecks(ctx, run, kubeconfig, os.Stat)
+	sig.GeoSnapshots = geoSnapshotChecks(ctx, run, kubeconfig, os.Stat)
 	sig.MiniApps = miniAppChecks(ctx, run, kubeconfig, installed.Components.MiniApps, os.Lstat)
 	if installed.Cluster != nil {
 		inventory := cluster.ValidateInventory(ctx, run, kubeconfig, installed.Cluster.Nodes)

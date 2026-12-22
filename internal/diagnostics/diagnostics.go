@@ -41,6 +41,7 @@ type Signals struct {
 	IngressHealth    IngressHealth
 	ClusterInventory ClusterInventoryHealth
 	ApplicationLogs  []evidence.Check
+	GeoSnapshots     []evidence.Check
 	MiniApps         []evidence.Check
 }
 
@@ -198,5 +199,6 @@ func Evaluate(sig Signals) []evidence.Check {
 	}
 
 	checks = append(checks, sig.ApplicationLogs...)
+	checks = append(checks, sig.GeoSnapshots...)
 	return append(checks, sig.MiniApps...)
 }

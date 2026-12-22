@@ -112,6 +112,9 @@ const (
 	// GeoDataAPILogDir is the host-visible Geo data API log directory under
 	// the shared appliance log tree.
 	GeoDataAPILogDir = "/data/zon/logs/geo-data-api"
+	// GeoSnapshotDir is the private host directory for Geo-Zone snapshots
+	// when S3 is not configured. The Geo API owns this path as UID 10008.
+	GeoSnapshotDir = "/data/zon/geo/snapshots"
 	// AutomationRuntimeLogDir is the host-visible automation-runtime log
 	// directory under the shared appliance log tree.
 	AutomationRuntimeLogDir = "/data/zon/logs/automation-runtime"
@@ -256,6 +259,21 @@ func ServiceLogDirs(includeArtifact, includeFiles, includeDNS, includeInference 
 		})
 	}
 	return dirs
+}
+
+// GeoSnapshotDirs returns the private local snapshot directory used when
+// Geo is enabled and S3 is not the configured snapshot target.
+func GeoSnapshotDirs(geoEnabled bool) []OwnedDir {
+	if !geoEnabled {
+		return nil
+	}
+	return []OwnedDir{{
+		CheckID: "geo-snapshot-directory-owned",
+		Path:    GeoSnapshotDir,
+		UID:     GeoDataAPIDirOwnerUID,
+		GID:     GeoDataAPIDirOwnerUID,
+		Mode:    PrivateServiceDirMode,
+	}}
 }
 
 // ServiceLogFiles returns host-visible log files that zonctl must seed (or
