@@ -28,7 +28,9 @@ sudo zonctl configuration-import \
   --replace-configuration
 ```
 
-The Admin **Backup & Restore** page provides the same configuration workflow.
+The Admin **Backup & Restore** page and current `zonctl` use the same
+configuration backup API. `configuration-list` reports verified archives and
+identifies unavailable IDs when the appliance reports them.
 
 ## System backup
 
@@ -61,9 +63,10 @@ sudo zonctl restore \
   --acknowledge-data-loss
 ```
 
-This replaces PostgreSQL and blob-storage data and restarts affected services.
-It intentionally requires explicit data-loss acknowledgement. Import the
-configuration archive afterwards using the configuration-only command above.
+This replaces PostgreSQL data, including database-backed settings, and
+blob-storage data, then restarts affected services. It requires explicit
+data-loss acknowledgement. The portable configuration archive remains
+available for a separate configuration-only restore.
 
 ## Restore during installation
 
@@ -79,6 +82,5 @@ sudo zonctl install --bundle-dir /path/to/foundation \
 ```
 
 Use this mode only for a clean appliance target. The recovery-set platform
-version and PostgreSQL image must match the signed bundle. After the appliance
-is healthy, import the configuration archive from that recovery set with the
-configuration-only command above.
+version and PostgreSQL image must match the signed bundle. The restored
+databases supply their saved configuration during startup.

@@ -97,11 +97,7 @@ func runPostgresRecoveryRestore(ctx context.Context, opts cliOptions, logger *sl
 		return finish(result, "failed", 1, "restore: "+err.Error(), nil)
 	}
 	logger.Info("PostgreSQL recovery set restored", "recoverySetId", set.ID)
-	message := "recovery set restored"
-	if set.ConfigurationArchive != "" {
-		message += "; import its configuration archive through the control-plane API"
-	}
-	return finish(result, "succeeded", 0, message, nil)
+	return finish(result, "succeeded", 0, "recovery set restored", nil)
 }
 
 func restoreTar(archive, destination string) error {

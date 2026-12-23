@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,10 @@ import (
 )
 
 var configurationHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
+const configurationBackupsPath = "/api/v1/system-backups/configuration"
+
+var errConfigurationRouteMissing = errors.New("configuration API route unavailable")
 
 type configurationRevisionResponse struct {
 	ID            string          `json:"id"`
@@ -76,13 +81,13 @@ func runConfigurationImport(ctx context.Context, opts cliOptions, logger *slog.L
 	if opts.dryRun {
 		return finish(result, "succeeded", 0, "configuration archive verified (dry run)", configurationData(manifest.ArchiveID, manifest.RevisionID, ""))
 	}
-	if err := importConfiguration(ctx, endpoint, token, payload, true); err != nil {
+	if err := importConfiguration(ctx, endpoint, token, payload); err != nil {
 		if logger != nil {
 			logger.Error("configuration import failed", "error", err)
 		}
 		return finish(result, "failed", 1, "configuration-import: "+err.Error(), nil)
 	}
-	return finish(result, "succeeded", 0, "configuration archive imported; reconciliation is pending", configurationData(manifest.ArchiveID, manifest.RevisionID, ""))
+	return finish(result, "succeeded", 0, "configuration archive restored", configurationData(manifest.ArchiveID, manifest.RevisionID, ""))
 }
 
 func runConfigurationList(ctx context.Context, opts cliOptions, result commandResult) commandResult {
@@ -90,24 +95,11 @@ func runConfigurationList(ctx context.Context, opts cliOptions, result commandRe
 	if err != nil {
 		return finish(result, "failed", 1, "configuration-list: "+err.Error(), nil)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/api/v1/configuration/archives", nil)
+	body, err := listConfigurationArchives(ctx, endpoint, token)
 	if err != nil {
 		return finish(result, "failed", 1, "configuration-list: "+err.Error(), nil)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := configurationHTTPClient.Do(req)
-	if err != nil {
-		return finish(result, "failed", 1, "configuration-list: "+err.Error(), nil)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return finish(result, "failed", 1, "configuration-list: "+apiFailure(resp).Error(), nil)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil || !json.Valid(body) {
-		return finish(result, "failed", 1, "configuration-list: invalid archive list response", nil)
-	}
-	return finish(result, "succeeded", 0, "verified configuration archives listed", json.RawMessage(body))
+	return finish(result, "succeeded", 0, "configuration backups listed", body)
 }
 
 func configurationData(archiveID, revisionID, path string) json.RawMessage {
@@ -150,11 +142,10 @@ func readConfigurationArchiveKey(path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read configuration archive key file: %w", err)
 	}
-	data = bytes.TrimSpace(data)
 	if len(data) == 32 {
-		return append([]byte(nil), data...), nil
+		return data, nil
 	}
-	decoded, err := base64.StdEncoding.DecodeString(string(data))
+	decoded, err := base64.StdEncoding.DecodeString(string(bytes.TrimSpace(data)))
 	if err != nil || len(decoded) != 32 {
 		return nil, fmt.Errorf("configuration archive key file must contain exactly 32 raw bytes or base64 for 32 bytes")
 	}
@@ -162,52 +153,121 @@ func readConfigurationArchiveKey(path string) ([]byte, error) {
 }
 
 func captureConfiguration(ctx context.Context, endpoint, token string) (configurationRevisionResponse, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/api/v1/configuration/revisions", strings.NewReader("{}"))
+	payload := json.RawMessage(`{}`)
+	body, err := configurationRequest(ctx, endpoint, token, http.MethodPost, configurationBackupsPath+"/export", payload, http.StatusCreated)
+	if errors.Is(err, errConfigurationRouteMissing) {
+		body, err = configurationRequest(ctx, endpoint, token, http.MethodPost, "/api/v1/configuration/revisions", payload, http.StatusCreated)
+	}
 	if err != nil {
 		return configurationRevisionResponse{}, err
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := configurationHTTPClient.Do(request)
-	if err != nil {
-		return configurationRevisionResponse{}, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusCreated {
-		return configurationRevisionResponse{}, apiFailure(response)
 	}
 	var revision configurationRevisionResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&revision); err != nil || revision.ID == "" || revision.SchemaVersion == "" || !json.Valid(revision.Payload) {
+	if err := json.Unmarshal(body, &revision); err != nil || revision.ID == "" || revision.SchemaVersion == "" || !json.Valid(revision.Payload) {
 		return configurationRevisionResponse{}, fmt.Errorf("invalid configuration capture response")
 	}
 	return revision, nil
 }
 
-func importConfiguration(ctx context.Context, endpoint, token string, payload []byte, replace bool) error {
-	body, err := json.Marshal(map[string]any{"payload": json.RawMessage(payload), "replace": replace})
+func importConfiguration(ctx context.Context, endpoint, token string, payload []byte) error {
+	source := struct {
+		Payload      json.RawMessage `json:"payload"`
+		Confirmation string          `json:"confirmation,omitempty"`
+	}{Payload: payload}
+	body, err := configurationRequest(ctx, endpoint, token, http.MethodPost, configurationBackupsPath+"/restore-preview", source, http.StatusOK)
+	// Only probe a read-only operation before selecting the compatibility path.
+	// A rejected or interrupted restore must never trigger a second write.
+	if errors.Is(err, errConfigurationRouteMissing) {
+		_, err = configurationRequest(ctx, endpoint, token, http.MethodPost, "/api/v1/configuration/revisions/import",
+			map[string]any{"payload": json.RawMessage(payload), "replace": true}, http.StatusCreated)
+		return err
+	}
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/api/v1/configuration/revisions/import", bytes.NewReader(body))
-	if err != nil {
-		return err
+	var preview struct {
+		Confirmation string `json:"confirmation"`
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := configurationHTTPClient.Do(request)
-	if err != nil {
-		return err
+	if err := json.Unmarshal(body, &preview); err != nil || preview.Confirmation == "" {
+		return fmt.Errorf("invalid configuration restore preview")
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusCreated {
-		return apiFailure(response)
-	}
-	return nil
+	source.Confirmation = preview.Confirmation
+	_, err = configurationRequest(ctx, endpoint, token, http.MethodPost, configurationBackupsPath+"/restore", source, http.StatusCreated)
+	return err
 }
 
-func apiFailure(response *http.Response) error {
-	data, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-	return fmt.Errorf("control-plane API returned %s: %s", response.Status, strings.TrimSpace(string(data)))
+func listConfigurationArchives(ctx context.Context, endpoint, token string) (json.RawMessage, error) {
+	body, err := configurationRequest(ctx, endpoint, token, http.MethodGet, configurationBackupsPath, nil, http.StatusOK)
+	if errors.Is(err, errConfigurationRouteMissing) {
+		body, err = configurationRequest(ctx, endpoint, token, http.MethodGet, "/api/v1/configuration/archives", nil, http.StatusOK)
+		if err == nil && !json.Valid(body) {
+			return nil, fmt.Errorf("invalid archive list response")
+		}
+		return body, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	var inventory struct {
+		Backups []struct {
+			Archive json.RawMessage `json:"archive"`
+		} `json:"backups"`
+		Unavailable []string `json:"unavailable"`
+	}
+	if err := json.Unmarshal(body, &inventory); err != nil || inventory.Backups == nil {
+		return nil, fmt.Errorf("invalid configuration backup list response")
+	}
+	archives := make([]json.RawMessage, 0, len(inventory.Backups))
+	for _, backup := range inventory.Backups {
+		if !json.Valid(backup.Archive) || len(backup.Archive) == 0 || backup.Archive[0] != '{' {
+			return nil, fmt.Errorf("invalid configuration backup manifest")
+		}
+		archives = append(archives, backup.Archive)
+	}
+	return json.Marshal(struct {
+		Archives    []json.RawMessage `json:"archives"`
+		Unavailable []string          `json:"unavailable,omitempty"`
+	}{archives, inventory.Unavailable})
+}
+
+func configurationRequest(ctx context.Context, endpoint, token, method, path string, payload any, wantStatus int) (json.RawMessage, error) {
+	var body io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(data)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, endpoint+path, body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := configurationHTTPClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != wantStatus {
+		data, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		message := fmt.Sprintf("control-plane API returned %s: %s", response.Status, strings.TrimSpace(string(data)))
+		if response.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("%s: %w", message, errConfigurationRouteMissing)
+		}
+		return nil, errors.New(message)
+	}
+	const maxResponse = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxResponse {
+		return nil, fmt.Errorf("configuration API response exceeds size limit")
+	}
+	return data, nil
 }
 
 func writeProtectedArchive(path string, data []byte) error {
