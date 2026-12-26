@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestQuiesceConflictingHostDaemonsIgnoresMissing(t *testing.T) {
@@ -273,6 +274,102 @@ func TestSystemctlStopUnitGroupRetriesCanceledUntilInactive(t *testing.T) {
 	}
 	if stops < 1 {
 		t.Fatalf("expected at least one stop attempt, got %d", stops)
+	}
+}
+
+func TestQuiesceMDNSUnitsRetriesTransientMaskFailure(t *testing.T) {
+	origRun, origSleep := runCommand, systemctlRetrySleep
+	t.Cleanup(func() { runCommand, systemctlRetrySleep = origRun, origSleep })
+	var waits []time.Duration
+	systemctlRetrySleep = func(delay time.Duration) { waits = append(waits, delay) }
+	maskAttempts := 0
+	masked := map[string]bool{}
+	runCommand = func(name string, args ...string) (string, error) {
+		if name != "systemctl" {
+			t.Fatalf("unexpected command %s %v", name, args)
+		}
+		unit := args[len(args)-1]
+		switch args[0] {
+		case "is-active":
+			return "inactive\n", errors.New("exit status 3")
+		case "disable":
+			return "", nil
+		case "mask":
+			if unit == mdnsServiceName {
+				maskAttempts++
+				if maskAttempts <= 2 {
+					return "", errors.New("Failed to get properties: Transport endpoint is not connected")
+				}
+			}
+			masked[unit] = true
+			return "", nil
+		default:
+			t.Fatalf("unexpected systemctl %v", args)
+			return "", nil
+		}
+	}
+	if err := QuiesceMDNSUnits(); err != nil {
+		t.Fatalf("QuiesceMDNSUnits: %v", err)
+	}
+	if maskAttempts != 3 || !masked[mdnsSocketName] || !masked[mdnsServiceName] {
+		t.Fatalf("mask attempts = %d, masked = %v", maskAttempts, masked)
+	}
+	if len(waits) != 2 || waits[0] != time.Second || waits[1] != 2*time.Second {
+		t.Fatalf("retry delays = %v, want 1s and 2s", waits)
+	}
+}
+
+func TestSystemctlTransportRetryIsBoundedAndPermanentErrorsFail(t *testing.T) {
+	origRun, origSleep := runCommand, systemctlRetrySleep
+	t.Cleanup(func() { runCommand, systemctlRetrySleep = origRun, origSleep })
+	systemctlRetrySleep = func(time.Duration) {}
+	for _, tc := range []struct {
+		name, message string
+		attempts      int
+	}{
+		{"disconnected control socket", "Failed to get properties: Transport endpoint is not connected", 5},
+		{"missing bus socket", "Failed to connect to bus: No such file or directory", 5},
+		{"permanent permission error", "Failed to connect to bus: Permission denied", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			runCommand = func(string, ...string) (string, error) {
+				attempts++
+				return "", errors.New(tc.message)
+			}
+			if err := systemctlMask(mdnsServiceName); err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("expected original mask error, got %v", err)
+			}
+			if attempts != tc.attempts {
+				t.Fatalf("attempts = %d, want %d", attempts, tc.attempts)
+			}
+			inactive, err := isUnitInactive(mdnsServiceName)
+			if inactive || err == nil {
+				t.Fatalf("unavailable systemd must not report inactive: inactive=%v err=%v", inactive, err)
+			}
+		})
+	}
+}
+
+func TestUnitInactiveUsesReportedState(t *testing.T) {
+	origRun := runCommand
+	t.Cleanup(func() { runCommand = origRun })
+	for _, tc := range []struct {
+		state    string
+		inactive bool
+	}{
+		{"inactive", true}, {"failed", true}, {"unknown", true},
+		{"active", false}, {"deactivating", false}, {"activating", false},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			runCommand = func(string, ...string) (string, error) {
+				return tc.state + "\n", errors.New("exit status 3")
+			}
+			inactive, err := isUnitInactive(mdnsServiceName)
+			if err != nil || inactive != tc.inactive {
+				t.Fatalf("inactive = %v, err = %v, want %v", inactive, err, tc.inactive)
+			}
+		})
 	}
 }
 

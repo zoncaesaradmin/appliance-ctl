@@ -416,35 +416,29 @@ func removePackages(names []string) error {
 }
 
 func isServiceEnabled(name string) (bool, error) {
-	out, err := runCommand("systemctl", "is-enabled", name)
+	out, err := runSystemctl("is-enabled", name)
 	if err == nil {
 		return strings.TrimSpace(out) == "enabled", nil
 	}
-	text := err.Error()
-	if strings.Contains(text, "disabled") || strings.Contains(text, "static") || strings.Contains(text, "indirect") || strings.Contains(text, "masked") || strings.Contains(text, "not-found") || strings.Contains(text, "No such file") {
+	switch strings.TrimSpace(out) {
+	case "disabled", "static", "indirect", "masked", "masked-runtime", "not-found":
+		return false, nil
+	}
+	if missingUnitError(err) {
 		return false, nil
 	}
 	return false, fmt.Errorf("hostpackages: systemctl is-enabled %s: %w", name, err)
 }
 
 func isServiceActive(name string) (bool, error) {
-	out, err := runCommand("systemctl", "is-active", name)
-	state := strings.TrimSpace(out)
-	if state == "active" {
+	out, err := runSystemctl("is-active", name)
+	switch strings.TrimSpace(out) {
+	case "active":
 		return true, nil
-	}
-	// Non-zero exit for inactive/failed/unknown is normal.
-	if state == "activating" || state == "reloading" {
+	case "inactive", "failed", "unknown", "dead", "deactivating", "activating", "reloading":
 		return false, nil
 	}
-	if err == nil {
-		return false, nil
-	}
-	text := err.Error()
-	if strings.Contains(text, "inactive") || strings.Contains(text, "failed") || strings.Contains(text, "unknown") || strings.Contains(text, "not found") || missingUnitError(err) {
-		return false, nil
-	}
-	if state != "" && state != "active" {
+	if err == nil || missingUnitError(err) {
 		return false, nil
 	}
 	return false, fmt.Errorf("hostpackages: systemctl is-active %s: %w", name, err)
@@ -453,30 +447,25 @@ func isServiceActive(name string) (bool, error) {
 // isUnitInactive reports whether a unit is an acceptable quiesced state
 // (inactive, failed, dead, missing, masked-and-idle). activating/active are not.
 func isUnitInactive(name string) (bool, error) {
-	out, err := runCommand("systemctl", "is-active", name)
+	out, err := runSystemctl("is-active", name)
 	state := strings.TrimSpace(out)
 	switch state {
-	case "active", "activating", "reloading":
+	case "active", "activating", "reloading", "deactivating":
 		return false, nil
-	case "inactive", "failed", "deactivating", "dead", "unknown":
+	case "inactive", "failed", "dead", "unknown":
+		return true, nil
+	}
+	if missingUnitError(err) {
 		return true, nil
 	}
 	if err != nil {
-		text := strings.ToLower(err.Error())
-		if missingUnitError(err) || strings.Contains(text, "inactive") || strings.Contains(text, "failed") || strings.Contains(text, "not found") {
-			return true, nil
-		}
-		if state == "" {
-			return true, nil
-		}
 		return false, fmt.Errorf("hostpackages: systemctl is-active %s: %w", name, err)
 	}
-	// Any other non-active reported state counts as quiesced.
-	return state != "active", nil
+	return false, fmt.Errorf("hostpackages: systemctl is-active %s: unexpected state %q", name, state)
 }
 
 func systemctlEnable(name string) error {
-	_, err := runCommand("systemctl", "enable", name)
+	_, err := runSystemctl("enable", name)
 	if err != nil {
 		return fmt.Errorf("hostpackages: enable %s: %w", name, err)
 	}
@@ -484,7 +473,7 @@ func systemctlEnable(name string) error {
 }
 
 func systemctlDisable(name string) error {
-	_, err := runCommand("systemctl", "disable", name)
+	_, err := runSystemctl("disable", name)
 	if err != nil && !missingUnitError(err) {
 		return fmt.Errorf("hostpackages: disable %s: %w", name, err)
 	}
@@ -492,7 +481,7 @@ func systemctlDisable(name string) error {
 }
 
 func systemctlStart(name string) error {
-	_, err := runCommand("systemctl", "start", name)
+	_, err := runSystemctl("start", name)
 	if err != nil {
 		return fmt.Errorf("hostpackages: start %s: %w", name, err)
 	}
@@ -524,7 +513,7 @@ func systemctlStopUnitGroup(units ...string) error {
 			return nil
 		}
 		args := append([]string{"stop", "--job-mode=replace"}, filtered...)
-		_, err := runCommand("systemctl", args...)
+		_, err := runSystemctl(args...)
 		if err == nil || missingUnitError(err) {
 			if allInactive, _ := allUnitsInactive(filtered); allInactive {
 				return nil
@@ -535,9 +524,12 @@ func systemctlStopUnitGroup(units ...string) error {
 			if allInactive, _ := allUnitsInactive(filtered); allInactive {
 				return nil
 			}
+			if systemdTransportError(err) {
+				return fmt.Errorf("hostpackages: stop %s: %w", strings.Join(filtered, " "), err)
+			}
 			if !jobCanceledError(err) && !jobReplaceError(err) {
 				// Last resort: kill remaining active members, then re-check.
-				_, _ = runCommand("systemctl", append([]string{"kill", "--kill-who=all", "-s", "SIGTERM"}, filtered...)...)
+				_, _ = runSystemctl(append([]string{"kill", "--kill-who=all", "-s", "SIGTERM"}, filtered...)...)
 				time.Sleep(200 * time.Millisecond)
 				if allInactive, _ := allUnitsInactive(filtered); allInactive {
 					return nil
@@ -570,7 +562,7 @@ func allUnitsInactive(units []string) (bool, error) {
 }
 
 func systemctlUnmask(name string) error {
-	_, err := runCommand("systemctl", "unmask", name)
+	_, err := runSystemctl("unmask", name)
 	if err != nil && !missingUnitError(err) {
 		return fmt.Errorf("hostpackages: unmask %s: %w", name, err)
 	}
@@ -578,11 +570,11 @@ func systemctlUnmask(name string) error {
 }
 
 func systemctlMask(name string) error {
-	_, err := runCommand("systemctl", "mask", "--now", name)
+	_, err := runSystemctl("mask", "--now", name)
 	if err != nil && !missingUnitError(err) {
 		// --now may fail on already-stopped units with canceled jobs; fall back.
-		if jobCanceledError(err) {
-			_, err = runCommand("systemctl", "mask", name)
+		if jobCanceledError(err) && !systemdTransportError(err) {
+			_, err = runSystemctl("mask", name)
 			if err == nil || missingUnitError(err) {
 				return nil
 			}
@@ -595,7 +587,7 @@ func systemctlMask(name string) error {
 var maskService = systemctlMask
 
 func missingUnitError(err error) bool {
-	if err == nil {
+	if err == nil || systemdTransportError(err) {
 		return false
 	}
 	text := err.Error()
@@ -604,6 +596,35 @@ func missingUnitError(err error) bool {
 		strings.Contains(text, "not loaded") ||
 		strings.Contains(text, "No such file") ||
 		strings.Contains(text, "does not exist")
+}
+
+// Offline package post-install scripts can briefly restart D-Bus or systemd.
+// Repeating these idempotent service operations tolerates the interruption
+// without accepting an unverifiable service state or retrying permanent errors.
+var systemctlRetrySleep = time.Sleep
+
+func runSystemctl(args ...string) (string, error) {
+	const attempts = 5
+	for attempt := 0; ; attempt++ {
+		out, err := runCommand("systemctl", args...)
+		if !systemdTransportError(err) || attempt == attempts-1 {
+			return out, err
+		}
+		systemctlRetrySleep(time.Second << attempt)
+	}
+}
+
+func systemdTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	busUnavailable := strings.Contains(text, "failed to connect to bus:") &&
+		(strings.Contains(text, "connection refused") || strings.Contains(text, "no such file") ||
+			strings.Contains(text, "connection timed out") || strings.Contains(text, "resource temporarily unavailable"))
+	return strings.Contains(text, "transport endpoint is not connected") ||
+		strings.Contains(text, "connection reset by peer") ||
+		busUnavailable
 }
 
 func jobCanceledError(err error) bool {
@@ -640,7 +661,7 @@ func runCommandWithTimeout(timeout time.Duration, name string, args ...string) (
 		if ctx.Err() == context.DeadlineExceeded {
 			return "", fmt.Errorf("%s %s: timed out after %s: %s", name, strings.Join(args, " "), timeout, strings.TrimSpace(string(out)))
 		}
-		return "", fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
 }
