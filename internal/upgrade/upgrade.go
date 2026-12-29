@@ -1605,6 +1605,42 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, failErr
 		}
 	}
+	// A new signed release can retain the platform version and therefore
+	// the tag-based control-plane and UI image references. Helm may see
+	// identical pod templates even after the verified images were imported.
+	// Complete these two rollouts before recording the new release receipt.
+	if !opts.ApplicationOnly && sameVersionRefresh && installed.InstalledReleaseID != resolved.ReleaseID {
+		taggedDeployments := []struct {
+			namespace  string
+			deployment string
+		}{
+			{namespace: opts.ChartNamespace, deployment: "controlplane"},
+			{namespace: productconfig.ControlPlaneAppsNamespace, deployment: "ui-server"},
+		}
+		for _, workload := range taggedDeployments {
+			restartCheck, restartErr := helm.RestartDeployment(ctx, o.HelmRun, opts.KubeconfigPath,
+				workload.namespace, workload.deployment, "upgrade-same-version-"+workload.deployment+"-restart")
+			if restartErr == nil {
+				_, restartErr = o.HelmRun(ctx, "kubectl", "--kubeconfig", opts.KubeconfigPath, "--namespace",
+					workload.namespace, "rollout", "status", "deployment/"+workload.deployment, "--timeout=5m")
+				if restartErr != nil {
+					restartCheck.Status = evidence.StatusFail
+					restartCheck.Message = restartErr.Error()
+				}
+			}
+			checks = append(checks, restartCheck)
+			if restartErr != nil {
+				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: refresh %s/%s: %w", workload.namespace, workload.deployment, restartErr), func() []evidence.Check {
+					_ = cleanupPrepared()
+					rollbackApplicationReleases()
+					_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+					return rollback()
+				})
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
+	}
 	if opts.ApplicationOnly {
 		applicationNamespaces := []struct {
 			namespace string

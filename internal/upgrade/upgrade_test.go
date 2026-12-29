@@ -792,6 +792,20 @@ func TestUpgrade_AllowsSameVersionRefreshForOwnedInstall(t *testing.T) {
 	if importCalls != 5 {
 		t.Fatalf("expected 5 image import calls during same-version refresh, got %d: %v", importCalls, fcli.calls)
 	}
+	for _, deployment := range []string{"controlplane", "ui-server"} {
+		restarted, ready := false, false
+		for _, call := range fcli.calls {
+			if strings.Contains(call, "rollout restart deployment/"+deployment) {
+				restarted = true
+			}
+			if strings.Contains(call, "rollout status deployment/"+deployment) {
+				ready = restarted
+			}
+		}
+		if !ready {
+			t.Fatalf("same-version refresh did not complete the rollout of %s", deployment)
+		}
+	}
 }
 
 // Unsupported source version must be refused before any mutation.
