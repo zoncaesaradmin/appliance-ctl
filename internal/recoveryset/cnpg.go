@@ -39,9 +39,10 @@ test "$(psql -At -U postgres -d postgres -c 'SELECT pg_is_in_recovery()')" = f
 `
 
 func cnpgDumpCommand() string {
-	// Reuse the existing recovery format. A new temporary directory ensures
-	// no concurrent dump or interrupted previous export can overwrite it.
-	return "set -eu\n" + cnpgSocket + `dumpdir="$(mktemp -d /tmp/zon-recovery.XXXXXX)"
+	// CNPG mounts a private, postgres-owned scratch directory at /controller/run.
+	// The container root filesystem, including /tmp, is read-only.
+	return "set -eu\n" + cnpgSocket + `umask 077
+dumpdir="$(mktemp -d /controller/run/zon-recovery.XXXXXX)"
 trap 'rm -rf "$dumpdir"' EXIT
 ` + databaseDumpCommand() + "\n" + cnpgSocket
 }
@@ -60,7 +61,7 @@ func RestoreCNPG(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, 
 	if copy == nil {
 		copy = cli.ExecFileInput
 	}
-	if err := copy(ctx, dumpPath, "kubectl", append(append([]string{}, base...), "-i", primary, "-c", "postgres", "--", "sh", "-ec", "umask 077; cat > /tmp/recovery-set.dump")...); err != nil {
+	if err := copy(ctx, dumpPath, "kubectl", append(append([]string{}, base...), "-i", primary, "-c", "postgres", "--", "sh", "-ec", "umask 077; cat > /controller/run/zon-recovery-set.dump")...); err != nil {
 		return fmt.Errorf("CNPG restore: copy logical artifact: %w", err)
 	}
 	_, err = run(ctx, "kubectl", append(append([]string{}, base...), primary, "-c", "postgres", "--", "sh", "-ec", cnpgRestoreCommand())...)
@@ -72,12 +73,12 @@ func RestoreCNPG(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, 
 
 func cnpgRestoreCommand() string {
 	return "set -eu\n" + cnpgSocket + `umask 077
-dumpdir="$(mktemp -d /tmp/zon-restore.XXXXXX)"
-trap 'rm -rf "$dumpdir" /tmp/recovery-set.dump' EXIT
-if tar -tf /tmp/recovery-set.dump >/dev/null 2>&1; then
-  tar -xf /tmp/recovery-set.dump -C "$dumpdir"
+dumpdir="$(mktemp -d /controller/run/zon-restore.XXXXXX)"
+trap 'rm -rf "$dumpdir" /controller/run/zon-recovery-set.dump' EXIT
+if tar -tf /controller/run/zon-recovery-set.dump >/dev/null 2>&1; then
+  tar -xf /controller/run/zon-recovery-set.dump -C "$dumpdir"
 else
-  cp /tmp/recovery-set.dump "$dumpdir/controlplane.dump"
+  cp /controller/run/zon-recovery-set.dump "$dumpdir/controlplane.dump"
 fi
 test -s "$dumpdir/controlplane.dump"
 for database in controlplane geodata provider offering; do

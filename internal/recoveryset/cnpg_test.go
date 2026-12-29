@@ -14,7 +14,7 @@ func TestCNPGPrimaryAndRestore(t *testing.T) {
 			return primaryStatus, nil
 		}
 		joined := strings.Join(args, " ")
-		for _, required := range []string{"platform-postgres-ha-3", "pg_is_in_recovery", "--role=", "--exit-on-error", "--no-owner"} {
+		for _, required := range []string{"platform-postgres-ha-3", "pg_is_in_recovery", "--role=", "--exit-on-error", "--no-owner", "/controller/run/zon-restore."} {
 			if !strings.Contains(joined, required) {
 				t.Fatalf("restore missing %s", required)
 			}
@@ -22,7 +22,8 @@ func TestCNPGPrimaryAndRestore(t *testing.T) {
 		return "", nil
 	}
 	copy := func(_ context.Context, source, name string, args ...string) error {
-		if source != "artifact.dump" || !strings.Contains(strings.Join(args, " "), "platform-postgres-ha-3") {
+		if source != "artifact.dump" || !strings.Contains(strings.Join(args, " "), "platform-postgres-ha-3") ||
+			!strings.Contains(strings.Join(args, " "), "/controller/run/zon-recovery-set.dump") {
 			t.Fatal("restore did not target observed primary")
 		}
 		return nil
@@ -34,7 +35,7 @@ func TestCNPGPrimaryAndRestore(t *testing.T) {
 	if _, err := CNPGPrimary(ctx, run, "kubeconfig", "ace-infra"); err == nil {
 		t.Fatal("unready primary accepted")
 	}
-	for _, required := range []string{"PGHOST=/controller/run", "mktemp", "pg_is_in_recovery", "pg_dump", "tar -C"} {
+	for _, required := range []string{"PGHOST=/controller/run", "mktemp -d /controller/run/zon-recovery.", "pg_is_in_recovery", "pg_dump", "tar -C"} {
 		if !strings.Contains(cnpgDumpCommand(), required) {
 			t.Fatalf("dump missing %s", required)
 		}
