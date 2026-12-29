@@ -123,7 +123,11 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 	}
 
 	ops := k3s.DefaultOps()
-	checks, err := teardown.FactoryReset(ctx, ops, defaultK3sUnitName, opts.stateDir, defaultK3sBinaryDestPath, defaultK3sConfigPath, defaultK3sRegistriesPath, defaultK3sUnitPath, defaultKubectlSymlinkPath, defaultK3sCNINetworkDir, append([]string(nil), defaultK3sCNIInterfaces...), defaultK3sDataDir, hostdirs.ControlPlaneDatabaseDataDir, hostdirs.MetadataBundlesDir, hostdirs.InferenceModelsDir, hostdirs.MiniAppsDataDir, defaultZonctlRealPath, defaultZonctlLauncherPath, backupVerified, opts.forceDataLoss)
+	databaseDir := hostdirs.ControlPlaneDatabaseDataDir
+	if installed != nil && installed.Deployment.UsesCNPG() {
+		databaseDir = hostdirs.CNPGDatabaseDataDir
+	}
+	checks, err := teardown.FactoryReset(ctx, ops, defaultK3sUnitName, opts.stateDir, defaultK3sBinaryDestPath, defaultK3sConfigPath, defaultK3sRegistriesPath, defaultK3sUnitPath, defaultKubectlSymlinkPath, defaultK3sCNINetworkDir, append([]string(nil), defaultK3sCNIInterfaces...), defaultK3sDataDir, databaseDir, hostdirs.MetadataBundlesDir, hostdirs.InferenceModelsDir, hostdirs.MiniAppsDataDir, defaultZonctlRealPath, defaultZonctlLauncherPath, backupVerified, opts.forceDataLoss)
 
 	reportID := "evidence-" + time.Now().UTC().Format("20060102T150405Z0700")
 	if report, buildErr := evidence.BuildReport("factory-reset", version, reportID, checks, time.Now()); buildErr == nil {

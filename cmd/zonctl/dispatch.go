@@ -527,6 +527,9 @@ func runInstall(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 		if stateErr != nil || recoveredState == nil || recoveredState.Components.DatabaseEngine != "postgres" || recoveredState.Components.PostgresImageReference != resolved.PostgresImageReference {
 			return finish(result, "failed", 2, "install: recovery-set database image is incompatible with the signed bundle", nil)
 		}
+		if err := validateRecoveryDatabaseProvider(recoveredState, opts, resolved); err != nil {
+			return finish(result, "failed", 2, "install: "+err.Error(), nil)
+		}
 		key, keyErr := readConfigurationArchiveKey(opts.configurationArchiveKeyFile)
 		if keyErr != nil {
 			return finish(result, "failed", 2, "install: "+keyErr.Error(), nil)

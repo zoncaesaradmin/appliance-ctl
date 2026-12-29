@@ -70,6 +70,7 @@ const (
 	// directly; unlike shared appliance storage, it must not be made writable
 	// through the appliance-wide fsGroup.
 	ControlPlaneDatabaseDirOwnerUID = 999
+	CNPGDatabaseDirOwnerUID         = 26
 
 	// ServiceLogDirMode keeps runtime service logs service-owner writable and
 	// host-user readable/traversable (setgid + 0755 → 2755).
@@ -128,6 +129,7 @@ const (
 	// database StatefulSet.
 	// It is prepared by zonctl before Helm creates the static hostPath PV.
 	ControlPlaneDatabaseDataDir = "/data/zon/controlplane-database"
+	CNPGDatabaseDataDir         = "/data/zon/cnpg-postgres"
 	// HostAgentLogDir is the host-visible appliance host agent log directory
 	// under the shared appliance log tree.
 	HostAgentLogDir   = "/data/zon/logs/host-agent"

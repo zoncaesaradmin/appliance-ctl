@@ -50,16 +50,20 @@ type Resolved struct {
 	// next to zonctl-real so status/verify work without the temp bundle PATH.
 	HelperBinaryPaths []string
 
-	K3sBinaryPath          string
-	ChartPath              string
-	RegistryChartPath      string
-	DNSChartPath           string
-	InferenceChartPath     string
-	MessageBrokerChartPath string
-	ConfigurationPath      string
-	HostAgentBinaryPath    string
-	CloudflaredBinaryPath  string
-	HostPackagesRootDir    string
+	K3sBinaryPath              string
+	ChartPath                  string
+	RegistryChartPath          string
+	DNSChartPath               string
+	InferenceChartPath         string
+	MessageBrokerChartPath     string
+	CNPGOperatorChartPath      string
+	CNPGOperatorImageReference string
+	CNPGPostgresImageReference string
+	CNPGEnabled                bool
+	ConfigurationPath          string
+	HostAgentBinaryPath        string
+	CloudflaredBinaryPath      string
+	HostPackagesRootDir        string
 	// MetadataBundleArchivePath is the signed base appliance metadata-bundle archive.
 	MetadataBundleArchivePath string
 	// HostAgentImageReference is the bundled, digest-pinned appliance host
@@ -313,6 +317,10 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		return Resolved{}, checks, fmt.Errorf("install: foundation mDNS requires host-packages")
 	}
 	messageBrokerChartPath := optionalMessageBrokerChartPath(view)
+	cnpgOperatorChartPath, cnpgOperatorImage, cnpgPostgresImage, err := resolveCNPGArtifacts(view)
+	if err != nil {
+		return Resolved{}, checks, err
+	}
 
 	var k3sImages, ociImages []images.Image
 	for _, e := range b.Entries("k3s-images") {
@@ -322,7 +330,7 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 	for _, e := range view.Entries("oci-images") {
 		name, requireReference := imageName(e)
 		category := images.CategoryApplication
-		if isArtifactServerImageReference(e.ImageReference) || isBlobStorageImageReference(e.ImageReference) || isPostgresImageReference(e.ImageReference) || isPostGISImageReference(e.ImageReference) || isChannelIntegrationImageReference(e.ImageReference) || isOfferingSvcImageReference(e.ImageReference) || isProviderSvcImageReference(e.ImageReference) || isApplicationIdentityImageReference(e.ImageReference) || isAuthServiceImageReference(e.ImageReference) || isDNSImageReference(e.ImageReference) || isInferenceRuntimeImageReference(e.ImageReference) || isInferenceManagerImageReference(e.ImageReference) || isOpenWebUIImageReference(e.ImageReference) || isOpenWebUIGatewayImageReference(e.ImageReference) || isMessageBrokerImageReference(e.ImageReference) {
+		if isCNPGImageReference(e.ImageReference) || isArtifactServerImageReference(e.ImageReference) || isBlobStorageImageReference(e.ImageReference) || isPostgresImageReference(e.ImageReference) || isPostGISImageReference(e.ImageReference) || isChannelIntegrationImageReference(e.ImageReference) || isOfferingSvcImageReference(e.ImageReference) || isProviderSvcImageReference(e.ImageReference) || isApplicationIdentityImageReference(e.ImageReference) || isAuthServiceImageReference(e.ImageReference) || isDNSImageReference(e.ImageReference) || isInferenceRuntimeImageReference(e.ImageReference) || isInferenceManagerImageReference(e.ImageReference) || isOpenWebUIImageReference(e.ImageReference) || isOpenWebUIGatewayImageReference(e.ImageReference) || isMessageBrokerImageReference(e.ImageReference) {
 			category = images.CategoryDependency
 		}
 		ociImages = append(ociImages, images.Image{Name: name, ArchivePath: e.Path, ExpectedDigest: e.Digest, Category: category, RequireReference: requireReference})
@@ -463,6 +471,9 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 		DNSChartPath:                      dnsChartPath,
 		InferenceChartPath:                inferenceChartPath,
 		MessageBrokerChartPath:            messageBrokerChartPath,
+		CNPGOperatorChartPath:             cnpgOperatorChartPath,
+		CNPGOperatorImageReference:        cnpgOperatorImage,
+		CNPGPostgresImageReference:        cnpgPostgresImage,
 		ConfigurationPath:                 configurationPath,
 		HostAgentBinaryPath:               hostAgentBinaryPath,
 		CloudflaredBinaryPath:             cloudflaredBinaryPath,
@@ -1050,6 +1061,9 @@ func componentRootDir(b entrySource, component string) string {
 func (r Resolved) FilterOCIImages(all []images.Image) []images.Image {
 	out := make([]images.Image, 0, len(all))
 	for _, image := range all {
+		if isCNPGImageReference(image.Name) && !r.CNPGEnabled {
+			continue
+		}
 		if strings.HasPrefix(image.Name, miniapp.ImagePrefix) && !r.includesMiniAppImage(image.Name) {
 			continue
 		}

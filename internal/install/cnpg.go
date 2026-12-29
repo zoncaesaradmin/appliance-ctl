@@ -1,0 +1,295 @@
+package install
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/helm"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
+)
+
+const CNPGNamespace = "cnpg-system"
+const CNPGReleaseName = "appliance-cnpg"
+const CNPGClusterName = "platform-postgres-ha"
+
+type CNPGSelection struct {
+	Inventory     clustertopology.Inventory
+	StorageSize   string
+	Image         string
+	OperatorImage string
+	OperatorChart string
+}
+
+// SelectCNPG validates the signed artifacts and inventory at every lifecycle
+// entry point, before host or cluster changes.
+func SelectCNPG(resolved *Resolved, config *deploymentconfig.Config, inventoryPath string) (*CNPGSelection, error) {
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	if !config.UsesCNPG() {
+		return nil, nil
+	}
+	if resolved.Compatibility.K3sVersion != deploymentconfig.CNPGK3sVersion ||
+		resolved.Compatibility.DeploymentTopology != clustertopology.EmbeddedEtcdV1 {
+		return nil, fmt.Errorf("CNPG requires the signed %s embedded-etcd candidate", deploymentconfig.CNPGK3sVersion)
+	}
+	if resolved.CNPGOperatorChartPath == "" || resolved.CNPGOperatorImageReference == "" || resolved.CNPGPostgresImageReference == "" {
+		return nil, fmt.Errorf("CNPG deployment requires the signed operator chart, operator image, and PostGIS operand")
+	}
+	inventory, err := clustertopology.Load(inventoryPath)
+	if err != nil {
+		return nil, err
+	}
+	resolved.CNPGEnabled = true
+	return &CNPGSelection{Inventory: inventory, StorageSize: config.DatabaseStorageSize(),
+		Image: resolved.CNPGPostgresImageReference, OperatorImage: resolved.CNPGOperatorImageReference,
+		OperatorChart: resolved.CNPGOperatorChartPath}, nil
+}
+
+func (c *CNPGSelection) Values() *productconfig.CNPGValues {
+	if c == nil {
+		return nil
+	}
+	// K3s config is inventory-bound and uses the fixed service CIDR.
+	apiCIDRs := []string{netip.MustParsePrefix(k3s.DefaultServiceCIDR).Addr().Next().String() + "/32"}
+	for _, node := range c.Inventory.Nodes {
+		apiCIDRs = append(apiCIDRs, node.Address+"/32")
+	}
+	return &productconfig.CNPGValues{ImageReference: c.Image, Instances: len(c.Inventory.Nodes), StorageSize: c.StorageSize, APIServerCIDRs: apiCIDRs}
+}
+
+func (c *CNPGSelection) StorageSizeOrEmpty() string {
+	if c == nil {
+		return ""
+	}
+	return c.StorageSize
+}
+
+func (o *Orchestrator) prepareCNPGHostDirectory() error {
+	if info, err := os.Lstat(hostdirs.CNPGDatabaseDataDir); err == nil && !info.IsDir() {
+		return fmt.Errorf("CNPG storage path is not a directory")
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return o.EnsureOwnedDir(hostdirs.CNPGDatabaseDataDir, hostdirs.CNPGDatabaseDirOwnerUID, hostdirs.CNPGDatabaseDirOwnerUID, hostdirs.PrivateServiceDirMode)
+}
+
+// prepareCNPGStorage creates retained, node-affine local PVs. Stage prepares the
+// corresponding owned directory on each server. Kubernetes binds each instance
+// to the volume on its scheduled node; no shared hostPath or dynamic deletion.
+func PrepareCNPGStorage(ctx context.Context, run cli.Runner, kubeconfig string, c *CNPGSelection) error {
+	items := []any{map[string]any{
+		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+		"metadata":    map[string]any{"name": deploymentconfig.CNPGStorageClass},
+		"provisioner": "kubernetes.io/no-provisioner", "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Retain",
+	}}
+	for _, node := range c.Inventory.Nodes {
+		items = append(items, map[string]any{
+			"apiVersion": "v1", "kind": "PersistentVolume",
+			"metadata": map[string]any{"name": "zon-cnpg-" + node.Name, "labels": map[string]string{"app.kubernetes.io/name": CNPGClusterName}},
+			"spec": map[string]any{"capacity": map[string]string{"storage": c.StorageSize},
+				"accessModes": []string{"ReadWriteOnce"}, "persistentVolumeReclaimPolicy": "Retain", "storageClassName": deploymentconfig.CNPGStorageClass,
+				"local": map[string]string{"path": hostdirs.CNPGDatabaseDataDir},
+				"nodeAffinity": map[string]any{"required": map[string]any{"nodeSelectorTerms": []any{
+					map[string]any{"matchExpressions": []any{map[string]any{"key": "kubernetes.io/hostname", "operator": "In", "values": []string{node.Name}}}},
+				}}},
+			},
+		})
+	}
+	payload, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": items})
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp("", "zon-cnpg-storage-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if _, err = file.Write(payload); err != nil {
+		file.Close()
+		return err
+	}
+	if err = file.Close(); err != nil {
+		return err
+	}
+	_, err = run(ctx, "kubectl", "--kubeconfig", kubeconfig, "apply", "-f", file.Name())
+	return err
+}
+
+// CNPGOperatorRelease returns the signed upstream chart with the pinned local
+// image identity. The operator itself is replicated for the multi-node
+// candidate; its leader election handles controller failover.
+func CNPGOperatorRelease(c *CNPGSelection) (helm.ChartRelease, func(), error) {
+	digest := strings.TrimPrefix(c.OperatorImage, "registry.local/cnpg-operator@")
+	replicas := 1
+	if len(c.Inventory.Nodes) > 1 {
+		replicas = 2
+	}
+	values := map[string]any{
+		"fullnameOverride": "cnpg-controller-manager", "replicaCount": replicas,
+		"image":                    map[string]any{"repository": "registry.local/cnpg-operator", "tag": "bundled@" + digest, "pullPolicy": "IfNotPresent"},
+		"containerSecurityContext": map[string]any{"runAsUser": 10031, "runAsGroup": 10031},
+		"podSecurityContext":       map[string]any{"runAsNonRoot": true, "runAsUser": 10031, "runAsGroup": 10031, "fsGroup": 10031, "fsGroupChangePolicy": "OnRootMismatch"},
+
+		"affinity": map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{
+			map[string]any{"labelSelector": map[string]any{"matchLabels": map[string]string{"app.kubernetes.io/name": "cloudnative-pg"}}, "topologyKey": "kubernetes.io/hostname"},
+		}}},
+	}
+	payload, err := json.Marshal(values)
+	if err != nil {
+		return helm.ChartRelease{}, nil, err
+	}
+	file, err := os.CreateTemp(filepath.Dir(c.OperatorChart), "zon-cnpg-values-*.json")
+	if err != nil {
+		return helm.ChartRelease{}, nil, err
+	}
+	cleanup := func() { _ = os.Remove(file.Name()) }
+	if _, err = file.Write(payload); err != nil {
+		file.Close()
+		cleanup()
+		return helm.ChartRelease{}, nil, err
+	}
+	if err = file.Close(); err != nil {
+		cleanup()
+		return helm.ChartRelease{}, nil, err
+	}
+	return helm.ChartRelease{Name: CNPGReleaseName, ChartPath: c.OperatorChart, Namespace: CNPGNamespace, ValuesPath: file.Name(), NamespaceLabels: helm.RestrictedNamespaceLabels()}, cleanup, nil
+}
+
+func WaitCNPGOperator(ctx context.Context, run cli.Runner, kubeconfig string) ([]evidence.Check, error) {
+	check, err := helm.WaitDeploymentAvailable(ctx, run, kubeconfig, CNPGNamespace, "cnpg-controller-manager", "cnpg-operator-ready")
+	if err != nil {
+		return []evidence.Check{check}, err
+	}
+	for _, crd := range []string{"clusters", "databases", "imagecatalogs"} {
+		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "wait", "--for=condition=Established", "crd/"+crd+".postgresql.cnpg.io", "--timeout=120s"); err != nil {
+			return []evidence.Check{check}, fmt.Errorf("CNPG API %s not established: %w", crd, err)
+		}
+	}
+	return []evidence.Check{check}, nil
+}
+
+func WaitPostgresProvider(ctx context.Context, run cli.Runner, kubeconfig string, resolved Resolved, c *CNPGSelection) (evidence.Check, error) {
+	if c == nil {
+		return helm.WaitStatefulSetAvailable(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "platform-postgres", "platform-postgres-ready")
+	}
+	check := evidence.Check{ID: "platform-postgres-ready", Category: "chart", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+	base := []string{"--kubeconfig", kubeconfig, "--namespace", productconfig.InfrastructureNamespace}
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	args := append(append([]string{}, base...), "wait", "--for=condition=Ready", "cluster.postgresql.cnpg.io/"+CNPGClusterName, "--timeout=10m")
+	if _, err := run(waitCtx, "kubectl", args...); err != nil {
+		check.Status = evidence.StatusFail
+		check.Message = err.Error()
+		return check, err
+	}
+	args = append(append([]string{}, base...), "wait", fmt.Sprintf("--for=jsonpath={.status.readyInstances}=%d", len(c.Inventory.Nodes)), "cluster.postgresql.cnpg.io/"+CNPGClusterName, "--timeout=10m")
+	if _, err := run(waitCtx, "kubectl", args...); err != nil {
+		check.Status = evidence.StatusFail
+		check.Message = err.Error()
+		return check, err
+	}
+	// Wait for every declared database (roles and extensions bind asynchronously).
+	var databases []string
+	if resolved.GeoEnabled {
+		databases = append(databases, "geodata")
+	}
+	if resolved.ProviderManagementEnabled {
+		databases = append(databases, "provider")
+	}
+	if resolved.OfferingEnabled() {
+		databases = append(databases, "offering")
+	}
+	for _, database := range databases {
+		args = append(append([]string{}, base...), "wait", "--for=jsonpath={.status.applied}=true", "database.postgresql.cnpg.io/"+CNPGClusterName+"-"+database, "--timeout=10m")
+		if _, err := run(waitCtx, "kubectl", args...); err != nil {
+			check.Status = evidence.StatusFail
+			check.Message = err.Error()
+			return check, err
+		}
+	}
+	out, err := run(waitCtx, "kubectl", append(append([]string{}, base...), "get", "cluster.postgresql.cnpg.io/"+CNPGClusterName, "-o", "json")...)
+	var cluster struct {
+		Spec struct {
+			Instances int `json:"instances"`
+		} `json:"spec"`
+		Status struct {
+			ReadyInstances int    `json:"readyInstances"`
+			CurrentPrimary string `json:"currentPrimary"`
+		} `json:"status"`
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &cluster)
+	}
+	if err != nil || cluster.Spec.Instances != len(c.Inventory.Nodes) || cluster.Status.ReadyInstances != len(c.Inventory.Nodes) || cluster.Status.CurrentPrimary == "" {
+		check.Status = evidence.StatusFail
+		check.Message = "CNPG instance count or primary does not match the validated inventory"
+		return check, fmt.Errorf("%s", check.Message)
+	}
+	out, err = run(waitCtx, "kubectl", append(append([]string{}, base...), "get", "pods", "-l", "cnpg.io/cluster="+CNPGClusterName+",cnpg.io/podRole=instance", "-o", "json")...)
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				NodeName string `json:"nodeName"`
+			} `json:"spec"`
+			Status struct {
+				Conditions []struct {
+					Type   string `json:"type"`
+					Status string `json:"status"`
+				} `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &pods)
+	}
+	nodes := make(map[string]bool)
+	primaryReady := false
+	if err == nil {
+		for _, pod := range pods.Items {
+			for _, condition := range pod.Status.Conditions {
+				if condition.Type == "Ready" && condition.Status == "True" && c.Inventory.HasNode(pod.Spec.NodeName) {
+					nodes[pod.Spec.NodeName] = true
+					primaryReady = primaryReady || pod.Metadata.Name == cluster.Status.CurrentPrimary
+				}
+			}
+		}
+	}
+	if len(nodes) != len(c.Inventory.Nodes) || !primaryReady {
+		check.Status = evidence.StatusFail
+		check.Message = "CNPG ready instances are not distributed across the validated inventory"
+		return check, fmt.Errorf("%s", check.Message)
+	}
+	check.Status = evidence.StatusPass
+	check.Message = fmt.Sprintf("CNPG has %d ready instances on distinct inventory nodes and a ready primary", cluster.Status.ReadyInstances)
+	return check, nil
+}
+
+func (c *CNPGSelection) PostgresReference() string {
+	if c == nil {
+		return ""
+	}
+	return c.Image
+}
+
+func (c *CNPGSelection) OperatorReference() string {
+	if c == nil {
+		return ""
+	}
+	return c.OperatorImage
+}

@@ -455,6 +455,7 @@
                   "description": "Public local cluster receipt summary; join credentials are never included."
                 },
                 "deploymentProfile": {"type": "string"},
+                "databaseProvider": {"enum": ["", "local-postgres", "cloudnativepg"]},
                 "deployment": {"type": ["object", "null"], "description": "Non-secret resolved deployment overrides, absent for legacy defaults."},
                 "topologyStage": {
                   "type": ["object", "null"],

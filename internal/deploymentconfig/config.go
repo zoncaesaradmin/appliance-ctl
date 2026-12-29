@@ -12,6 +12,9 @@ import (
 )
 
 const DefaultProfile = "single-node-postgres-v1"
+const CNPGProfile = "cnpg-postgres-v1"
+const CNPGK3sVersion = "v1.36.8+k3s1"
+const CNPGStorageClass = "zon-local-ha"
 
 // Config is independent of product capabilities. A release supplies the chart
 // defaults; the operator supplies only the overrides it intends to apply.
@@ -19,7 +22,24 @@ const DefaultProfile = "single-node-postgres-v1"
 type Config struct {
 	Profile     string              `json:"profile,omitempty"`
 	Environment string              `json:"environment,omitempty"`
+	Database    *Database           `json:"database,omitempty"`
 	Workloads   map[string]Workload `json:"workloads,omitempty"`
+}
+
+type Database struct {
+	StorageClass string `json:"storage_class,omitempty"`
+	StorageSize  string `json:"storage_size,omitempty"`
+}
+
+func (c *Config) UsesCNPG() bool {
+	return c != nil && c.Profile == CNPGProfile
+}
+
+func (c *Config) DatabaseStorageSize() string {
+	if c != nil && c.Database != nil && c.Database.StorageSize != "" {
+		return c.Database.StorageSize
+	}
+	return "24Gi"
 }
 
 type Workload struct {
@@ -90,11 +110,24 @@ func (c *Config) Validate() error {
 	if c == nil {
 		return nil
 	}
-	if c.Profile != "" && c.Profile != DefaultProfile {
-		return fmt.Errorf("deployment config: profile %q is not supported by this release; available profile: %s", c.Profile, DefaultProfile)
+	if c.Profile != "" && c.Profile != DefaultProfile && c.Profile != CNPGProfile {
+		return fmt.Errorf("deployment config: profile %q is not supported by this release; available profiles: %s, %s", c.Profile, DefaultProfile, CNPGProfile)
 	}
 	if c.Environment != "" && c.Environment != "lan" && c.Environment != "aws" {
 		return fmt.Errorf("deployment config: environment must be lan or aws")
+	}
+	if c.UsesCNPG() {
+		if c.Environment != "" && c.Environment != "lan" {
+			return fmt.Errorf("deployment config: CNPG candidate currently supports LAN storage")
+		}
+		if c.Database != nil && c.Database.StorageClass != "" && c.Database.StorageClass != CNPGStorageClass {
+			return fmt.Errorf("deployment config: CNPG candidate requires storage class %s", CNPGStorageClass)
+		}
+		if _, err := quantity(Quantity(c.DatabaseStorageSize()), storageQuantity, map[string]uint64{"Gi": 1 << 30}); err != nil {
+			return fmt.Errorf("deployment config: database storage_size must be a positive Gi quantity")
+		}
+	} else if c.Database != nil {
+		return fmt.Errorf("deployment config: database options require %s", CNPGProfile)
 	}
 	for name, workload := range c.Workloads {
 		if strings.TrimSpace(name) == "" {
@@ -115,6 +148,7 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+var storageQuantity = regexp.MustCompile(`^([1-9][0-9]*)(Gi)$`)
 var cpuQuantity = regexp.MustCompile(`^([1-9][0-9]*)(m)?$`)
 var memoryQuantity = regexp.MustCompile(`^([1-9][0-9]*)(Ki|Mi|Gi)$`)
 

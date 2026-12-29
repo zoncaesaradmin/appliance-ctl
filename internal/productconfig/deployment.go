@@ -64,7 +64,7 @@ func DeploymentValues(config *deploymentconfig.Config, profile string, catalog P
 // an override can be accepted. An older chart can ignore unknown Helm values;
 // accepting those values would record an override that never took effect.
 func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Config) error {
-	if config == nil || len(config.Workloads) == 0 {
+	if config == nil || (len(config.Workloads) == 0 && !config.UsesCNPG()) {
 		return nil
 	}
 	file, err := os.Open(chartPath)
@@ -99,7 +99,19 @@ func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Co
 		if err := json.NewDecoder(archive).Decode(&schema); err != nil {
 			return fmt.Errorf("deployment config: decode chart schema: %w", err)
 		}
-		if len(schema.Properties["workloads"]) != 0 {
+		if config.UsesCNPG() {
+			var databaseSchema struct {
+				Properties struct {
+					Postgres struct {
+						Properties map[string]json.RawMessage `json:"properties"`
+					} `json:"postgres"`
+				} `json:"properties"`
+			}
+			if err := json.Unmarshal(schema.Properties["database"], &databaseSchema); err != nil || len(databaseSchema.Properties.Postgres.Properties["cnpg"]) == 0 {
+				return fmt.Errorf("deployment config: verified chart does not support CNPG")
+			}
+		}
+		if len(config.Workloads) == 0 || len(schema.Properties["workloads"]) != 0 {
 			return nil
 		}
 		break

@@ -258,6 +258,16 @@ func createBootstrapConfigurationSecret(ctx context.Context, run cli.Runner, kub
 // StatefulSet is already ready, but no control-plane process has connected to
 // it yet, so restoring a logical dump cannot race schema migration or normal
 // configuration reconciliation.
+func restoreBootstrapPostgresProvider(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, kubeconfig, namespace, dumpPath string, cnpg bool) error {
+	if cnpg {
+		if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("install: recovery-set database artifact is missing or invalid")
+		}
+		return recoveryset.RestoreCNPG(ctx, run, copy, kubeconfig, namespace, dumpPath)
+	}
+	return restoreBootstrapPostgres(ctx, run, copy, kubeconfig, namespace, dumpPath)
+}
+
 func restoreBootstrapPostgres(ctx context.Context, run cli.Runner, copyFile cli.FileInputRunner, kubeconfig, namespace, dumpPath string) error {
 	if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("install: recovery-set database artifact is missing or invalid")
@@ -556,6 +566,20 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
 		return nil, checks, err
 	}
+	cnpg, err := SelectCNPG(&resolved, opts.Deployment, opts.ClusterInventoryPath)
+	if err != nil {
+		return nil, checks, err
+	}
+	if existing != nil && existing.Deployment.UsesCNPG() != opts.Deployment.UsesCNPG() {
+		return nil, checks, fmt.Errorf("install: changing PostgreSQL providers requires an explicit verified recovery migration")
+	}
+	if cnpg != nil {
+		staged, err := clustertopology.LoadBootstrapState(filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json"))
+		if err != nil || staged == nil || staged.CNPGStorageSize != cnpg.StorageSize {
+			return nil, checks, fmt.Errorf("install: CNPG requires inventory-bound local volume preparation during server staging")
+		}
+	}
+
 	effectiveProfile := resolved.EffectiveProfile
 	targetVersion := strings.TrimSpace(resolved.BundleVersion)
 	if targetVersion == "" {
@@ -626,6 +650,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		TLSTermination:             opts.TLSTermination,
 		AuthServiceOTPDeliveryMode: opts.AuthServiceOTPDeliveryMode,
 		Deployment:                 opts.Deployment,
+		CNPG:                       cnpg.Values(),
 		Images:                     resolved.ProductImageReferences(),
 	})
 	if err != nil {
@@ -695,7 +720,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	// PostgreSQL container intentionally runs as its own non-root UID. Prepare
 	// the private directory before Helm creates the PV rather than allowing a
 	// CrashLoopBackOff with a permission error on first boot.
-	if resolved.PostgresImageReference != "" {
+	if resolved.PostgresImageReference != "" && cnpg == nil {
 		databaseDir := strings.TrimSpace(opts.ControlPlaneDatabaseDataDir)
 		if databaseDir == "" {
 			databaseDir = hostdirs.ControlPlaneDatabaseDataDir
@@ -1361,6 +1386,28 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		ValuesPath: dnsSupportValuesPath,
 	}
 
+	if cnpg != nil {
+		if err := PrepareCNPGStorage(ctx, o.HelmRun, opts.KubeconfigPath, cnpg); err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: CNPG storage: %w", err), cleanupOnFailure())
+		}
+		operatorRelease, cleanupOperatorValues, err := CNPGOperatorRelease(cnpg)
+		if err != nil {
+			return nil, checks, failInstall(err, cleanupOnFailure())
+		}
+		defer cleanupOperatorValues()
+		result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, operatorRelease)
+		checks = append(checks, result.checks...)
+		if result.err != nil {
+			return nil, checks, failInstall(result.err, cleanupOnFailure())
+		}
+		// Do not uninstall the operator during rollback after a database has
+		// been provisioned; the retained local volumes require its lifecycle.
+		operatorChecks, err := WaitCNPGOperator(ctx, o.HelmRun, opts.KubeconfigPath)
+		checks = append(checks, operatorChecks...)
+		if err != nil {
+			return nil, checks, failInstall(err, cleanupOnFailure())
+		}
+	}
 	set1Releases := []helm.ChartRelease{aceInfraRelease}
 	if resolved.MessageBrokerChartPath != "" {
 		set1Releases = append(set1Releases, helm.ChartRelease{
@@ -1372,11 +1419,17 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	for _, rel := range set1Releases {
 		result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, rel)
 		checks = append(checks, result.checks...)
-		if result.err != nil {
-			return nil, checks, failInstall(fmt.Errorf("install: %w", result.err), cleanupOnFailure(result.rollback))
+		// Preserve the CNPG Cluster and its PVC bindings across interrupted
+		// installs. Reapplying the same release is the supported retry path.
+		rollback := result.rollback
+		if cnpg != nil && rel.Name == aceInfraRelease.Name {
+			rollback = nil
 		}
-		if result.rollback != nil {
-			rollbacks = append(rollbacks, result.rollback)
+		if result.err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: %w", result.err), cleanupOnFailure(rollback))
+		}
+		if rollback != nil {
+			rollbacks = append(rollbacks, rollback)
 		}
 	}
 
@@ -1389,7 +1442,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		return nil, checks, failInstall(fmt.Errorf("install: wait for blob storage: %w", waitErr), cleanupOnFailure())
 	}
 	if resolved.PostgresImageReference != "" {
-		ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, "platform-postgres", "platform-postgres-ready")
+		ready, waitErr = WaitPostgresProvider(ctx, o.HelmRun, opts.KubeconfigPath, resolved, cnpg)
 		checks = append(checks, ready)
 		if waitErr != nil {
 			postgresDiag := aceInfraRelease
@@ -1405,7 +1458,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		rollbacks = append(rollbacks, databaseReplica.Cleanup)
 		if bootstrapMode == BootstrapRestoreRecoverySet {
-			if err := restoreBootstrapPostgres(ctx, o.HelmRun, o.FileInput, opts.KubeconfigPath, productconfig.InfrastructureNamespace, opts.BootstrapDatabaseRestorePath); err != nil {
+			if err := restoreBootstrapPostgresProvider(ctx, o.HelmRun, o.FileInput, opts.KubeconfigPath, productconfig.InfrastructureNamespace, opts.BootstrapDatabaseRestorePath, cnpg != nil); err != nil {
 				return nil, checks, failInstall(err, cleanupOnFailure())
 			}
 			checks = append(checks, evidence.Check{ID: "recovery-set-database-restored", Category: "backup-restore", Status: evidence.StatusPass, Message: "verified PostgreSQL logical artifact restored before control-plane deployment", Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true})
@@ -1917,16 +1970,18 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		Cluster:             &clusterRecord,
 		Runtimes:            resolved.Runtimes,
 		Components: state.Components{
-			K3sVersion:             resolved.Compatibility.K3sVersion,
-			ChartVersion:           resolved.Compatibility.ChartVersion,
-			DatabaseEngine:         DatabaseEngine(resolved),
-			PostgresImageReference: resolved.PostgresImageReference,
-			ArtifactServerVersion:  resolved.ArtifactServerComponentVersion(resolved.Compatibility.ArtifactServerVersion),
-			DNSVersion:             resolved.DNSComponentVersion(resolved.Compatibility.DNSVersion),
-			InferenceVersion:       resolved.InferenceComponentVersion(resolved.Compatibility.InferenceVersion),
-			MetadataVersion:        metadataVersion,
-			MetadataDigest:         metadataDigest,
-			MiniApps:               resolved.MiniAppComponents(),
+			K3sVersion:                 resolved.Compatibility.K3sVersion,
+			ChartVersion:               resolved.Compatibility.ChartVersion,
+			DatabaseEngine:             DatabaseEngine(resolved),
+			PostgresImageReference:     resolved.PostgresImageReference,
+			CNPGPostgresImageReference: cnpg.PostgresReference(),
+			CNPGOperatorImageReference: cnpg.OperatorReference(),
+			ArtifactServerVersion:      resolved.ArtifactServerComponentVersion(resolved.Compatibility.ArtifactServerVersion),
+			DNSVersion:                 resolved.DNSComponentVersion(resolved.Compatibility.DNSVersion),
+			InferenceVersion:           resolved.InferenceComponentVersion(resolved.Compatibility.InferenceVersion),
+			MetadataVersion:            metadataVersion,
+			MetadataDigest:             metadataDigest,
+			MiniApps:                   resolved.MiniAppComponents(),
 		},
 		K3sOwnership: state.K3sOwnership{Owned: true, OwnerApplianceVersion: targetVersion},
 		LastOperation: state.Operation{

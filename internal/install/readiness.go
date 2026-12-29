@@ -15,7 +15,11 @@ import (
 func installationReadinessSummary(resolved Resolved, webUIEnabled bool) evidence.Check {
 	infrastructure := []string{"blob-storage"}
 	if resolved.PostgresImageReference != "" {
-		infrastructure = append([]string{"platform-postgres"}, infrastructure...)
+		name := "platform-postgres"
+		if resolved.CNPGEnabled {
+			name = CNPGClusterName
+		}
+		infrastructure = append([]string{name}, infrastructure...)
 	}
 	if resolved.MessageBrokerChartPath != "" {
 		infrastructure = append(infrastructure, "message-broker")

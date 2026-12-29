@@ -22,6 +22,7 @@ const verifierCopyAttempts = 5
 type KubernetesPostgresExporter struct {
 	Kubeconfig, Namespace, StatefulSet string
 	Image                              string
+	CNPG                               bool
 	Stream                             func(context.Context, string, string, ...string) error
 	Copy                               cli.FileInputRunner
 	Run                                cli.Runner
@@ -35,7 +36,21 @@ func (e KubernetesPostgresExporter) Export(ctx context.Context, destination stri
 	if e.Kubeconfig == "" || e.Namespace == "" || e.StatefulSet == "" || !strings.HasPrefix(e.Image, "registry.local/postgis@sha256:") {
 		return DatabaseArtifact{}, fmt.Errorf("recovery set: Kubernetes PostgreSQL exporter is incomplete")
 	}
-	args := []string{"--kubeconfig", e.Kubeconfig, "--namespace", e.Namespace, "exec", "statefulset/" + e.StatefulSet, "-c", "postgres", "--", "sh", "-ec", databaseDumpCommand()}
+	target := "statefulset/" + e.StatefulSet
+	command := databaseDumpCommand()
+	if e.CNPG {
+		run := e.Run
+		if run == nil {
+			run = cli.Exec
+		}
+		primary, err := CNPGPrimary(ctx, run, e.Kubeconfig, e.Namespace)
+		if err != nil {
+			return DatabaseArtifact{}, err
+		}
+		target = "pod/" + primary
+		command = cnpgDumpCommand()
+	}
+	args := []string{"--kubeconfig", e.Kubeconfig, "--namespace", e.Namespace, "exec", target, "-c", "postgres", "--", "sh", "-ec", command}
 	if err := e.Stream(ctx, destination, "kubectl", args...); err != nil {
 		return DatabaseArtifact{}, fmt.Errorf("recovery set: pg_dump: %w", err)
 	}
@@ -146,15 +161,17 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 
 func databaseDumpCommand() string {
 	return `set -eu
-pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /tmp/controlplane.dump
+dumpdir="${dumpdir:-/tmp}"
+pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f "$dumpdir/controlplane.dump"
 files=controlplane.dump
 for database in geodata provider offering; do
-  if psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT 1 FROM pg_database WHERE datname = '$database'" | grep -q 1; then
-    pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$database" -f "/tmp/$database.dump"
+  exists="$(psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT 1 FROM pg_database WHERE datname = '$database'")"
+  if [ "$exists" = 1 ]; then
+    pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$database" -f "$dumpdir/$database.dump"
     files="$files $database.dump"
   fi
 done
-tar -C /tmp -cf - $files`
+tar -C "$dumpdir" -cf - $files`
 }
 
 // DatabaseRestoreCommand loads a platform dump. A tar containing

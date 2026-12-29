@@ -1,0 +1,130 @@
+package install
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
+)
+
+func TestCNPGSelectionAndStorage(t *testing.T) {
+	inventory := clustertopology.Inventory{
+		Topology: clustertopology.EmbeddedEtcdV1, BootstrapNode: "node-a",
+		Nodes: []clustertopology.Node{
+			{Name: "node-a", Address: "192.168.1.10"},
+			{Name: "node-b", Address: "192.168.1.11"},
+			{Name: "node-c", Address: "192.168.1.12"},
+		},
+	}
+	data, err := json.Marshal(inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "inventory.json")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	resolved := Resolved{}
+	config := &deploymentconfig.Config{Profile: deploymentconfig.CNPGProfile}
+	if selected, err := SelectCNPG(&resolved, nil, ""); err != nil || selected != nil {
+		t.Fatalf("default provider selected CNPG: %v %v", selected, err)
+	}
+	if _, err := SelectCNPG(&resolved, config, path); err == nil {
+		t.Fatal("expected signed candidate check")
+	}
+	resolved.Compatibility.K3sVersion = deploymentconfig.CNPGK3sVersion
+	resolved.Compatibility.DeploymentTopology = clustertopology.EmbeddedEtcdV1
+	if _, err := SelectCNPG(&resolved, config, path); err == nil {
+		t.Fatal("expected missing artifacts check")
+	}
+	resolved.CNPGOperatorChartPath = filepath.Join(t.TempDir(), "operator.tgz")
+	resolved.CNPGOperatorImageReference = "registry.local/cnpg-operator@sha256:" + strings.Repeat("a", 64)
+	resolved.CNPGPostgresImageReference = "registry.local/cnpg-postgis@sha256:" + strings.Repeat("b", 64)
+	selected, err := SelectCNPG(&resolved, config, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected.Values().Instances != len(inventory.Nodes) || !resolved.CNPGEnabled {
+		t.Fatal("instance count did not come from inventory")
+	}
+	err = PrepareCNPGStorage(context.Background(), func(_ context.Context, name string, args ...string) (string, error) {
+		if name != "kubectl" {
+			t.Fatalf("unexpected command %s", name)
+		}
+		payload, err := os.ReadFile(args[len(args)-1])
+		if err != nil {
+			return "", err
+		}
+		var list struct {
+			Items []struct {
+				Kind string
+				Spec struct {
+					Local                         struct{ Path string }
+					PersistentVolumeReclaimPolicy string
+					NodeAffinity                  any
+				}
+				VolumeBindingMode string
+			}
+		}
+		if err := json.Unmarshal(payload, &list); err != nil {
+			return "", err
+		}
+		if len(list.Items) != len(inventory.Nodes)+1 || list.Items[0].VolumeBindingMode != "WaitForFirstConsumer" {
+			t.Fatal("invalid local volume layout")
+		}
+		for _, pv := range list.Items[1:] {
+			if pv.Kind != "PersistentVolume" || pv.Spec.PersistentVolumeReclaimPolicy != "Retain" || pv.Spec.NodeAffinity == nil || pv.Spec.Local.Path == "" {
+				t.Fatalf("invalid retained volume %+v", pv)
+			}
+		}
+		return "", nil
+	}, "kubeconfig", selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, cleanup, err := CNPGOperatorRelease(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	payload, err := os.ReadFile(release.ValuesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), "bundled@sha256:") || !strings.Contains(string(payload), `"replicaCount":2`) {
+		t.Fatal("operator values missing pinned image or replica policy")
+	}
+}
+
+func TestWaitCNPGRequiresDistinctReadyNodes(t *testing.T) {
+	selected := &CNPGSelection{Inventory: clustertopology.Inventory{
+		Nodes: []clustertopology.Node{{Name: "node-a"}, {Name: "node-b"}, {Name: "node-c"}},
+	}}
+	thirdNode := "node-c"
+	run := func(_ context.Context, _ string, args ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, " get cluster.") {
+			return `{"spec":{"instances":3},"status":{"readyInstances":3,"currentPrimary":"platform-postgres-ha-1"}}`, nil
+		}
+		if strings.Contains(joined, " get pods ") {
+			return `{"items":[
+				{"metadata":{"name":"platform-postgres-ha-1"},"spec":{"nodeName":"node-a"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+				{"metadata":{"name":"platform-postgres-ha-2"},"spec":{"nodeName":"node-b"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+				{"metadata":{"name":"platform-postgres-ha-3"},"spec":{"nodeName":"` + thirdNode + `"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}
+			]}`, nil
+		}
+		return "", nil
+	}
+	if _, err := WaitPostgresProvider(context.Background(), run, "kubeconfig", Resolved{}, selected); err != nil {
+		t.Fatal(err)
+	}
+	thirdNode = "node-a"
+	if _, err := WaitPostgresProvider(context.Background(), run, "kubeconfig", Resolved{}, selected); err == nil {
+		t.Fatal("CNPG readiness accepted colocated database instances")
+	}
+}

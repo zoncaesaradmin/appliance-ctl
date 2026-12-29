@@ -37,7 +37,14 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "profile": {"const": "single-node-postgres-v1"},
+        "profile": {"enum": ["single-node-postgres-v1", "cnpg-postgres-v1"]},
+        "database": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "storage_class": {"const": "zon-local-ha"},
+            "storage_size": {"type": "string", "pattern": "^[1-9][0-9]*Gi$"}
+          }
+        },
         "environment": {"enum": ["lan", "aws"]},
         "workloads": {
           "type": "object",
@@ -155,6 +162,14 @@
           "type": "string",
           "pattern": "^registry\\.local/postgis@sha256:[a-f0-9]{64}$",
           "description": "Signed PostGIS image reference used as the platform database and for isolated recovery-set verification."
+        },
+        "cnpgPostgresImageReference": {
+          "type": "string",
+          "pattern": "^registry[.]local/cnpg-postgis@sha256:[a-f0-9]{64}$"
+        },
+        "cnpgOperatorImageReference": {
+          "type": "string",
+          "pattern": "^registry[.]local/cnpg-operator@sha256:[a-f0-9]{64}$"
         },
         "artifactServerVersion": {
           "type": "string",

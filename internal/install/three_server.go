@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/images"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/preflight"
@@ -79,6 +81,11 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if err := inventory.ValidateLocalAddress(base.NodeName, addresses); err != nil {
 		return nil, checks, err
 	}
+	cnpg, err := SelectCNPG(&resolved, base.Deployment, base.ClusterInventoryPath)
+	if err != nil {
+		return nil, checks, err
+	}
+
 	if base.ForceAdopt || base.ClusterInit {
 		return nil, checks, errors.New("cluster server stage: force adoption and manual cluster-init are not supported")
 	}
@@ -92,6 +99,10 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if err != nil {
 		return nil, checks, err
 	}
+	if staged != nil && staged.CNPGStorageSize != cnpg.StorageSizeOrEmpty() {
+		return nil, checks, errors.New("cluster server stage: CNPG deployment differs from staged storage policy")
+	}
+
 	installed, err := state.Load(base.InstalledStatePath)
 	if err != nil {
 		return nil, checks, err
@@ -191,6 +202,13 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 		}
 	}
 	if staged == nil {
+		cnpgOccupied, err := nonEmptyDirectory(hostdirs.CNPGDatabaseDataDir)
+		if err != nil {
+			return nil, checks, err
+		}
+		if cnpgOccupied {
+			return nil, checks, errors.New("cluster server stage: retained CNPG local data requires explicit recovery")
+		}
 		occupied, err := nonEmptyDirectory(base.K3sDataDir)
 		if err != nil {
 			return nil, checks, err
@@ -299,6 +317,19 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if facts.CPUCount < minEmbeddedEtcdCPUCount || facts.MemTotalBytes < minEmbeddedEtcdMemoryBytes {
 		return nil, checks, errors.New("cluster server stage: each active etcd/server node needs at least 2 CPUs and a nominal 4 GiB RAM class before profile capacity is evaluated")
 	}
+	if cnpg != nil {
+		if err := o.prepareCNPGHostDirectory(); err != nil {
+			return nil, checks, fmt.Errorf("cluster server stage: prepare CNPG local volume: %w", err)
+		}
+		if staged == nil {
+			volumeFacts, err := detectHost(host.Options{DataDir: hostdirs.CNPGDatabaseDataDir})
+			sizeGi, sizeErr := strconv.ParseUint(strings.TrimSuffix(cnpg.StorageSize, "Gi"), 10, 64)
+			if err != nil || sizeErr != nil || volumeFacts.DataDirFreeBytes < sizeGi*(1<<30) {
+				return nil, checks, fmt.Errorf("cluster server stage: CNPG local data filesystem requires at least %s free capacity", cnpg.StorageSize)
+			}
+		}
+		checks = append(checks, evidence.Check{ID: "cnpg-local-volume-owned", Category: "host", Status: evidence.StatusPass, Message: "CNPG local volume directory prepared with database ownership", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+	}
 	if staged == nil {
 		fingerprint, _ := inventory.Fingerprint()
 		clusterID := newApplianceInstanceID()
@@ -306,7 +337,7 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 			clusterID = enrollment.ClusterID
 		}
 		now := time.Now().UTC()
-		staged = &clustertopology.BootstrapState{SchemaVersion: clustertopology.BootstrapStateVersion, Topology: clustertopology.EmbeddedEtcdV1, InventoryFingerprint: fingerprint, ClusterID: clusterID, ApplianceName: identity.Name, ApplianceProfile: resolved.EffectiveProfile, DNSZone: identity.Zone, ReleaseID: resolved.ReleaseID, BundleVersion: resolved.BundleVersion, K3sVersion: resolved.Compatibility.K3sVersion, LocalNode: base.NodeName, Phase: clustertopology.PhasePrepared, CreatedAt: now, UpdatedAt: now}
+		staged = &clustertopology.BootstrapState{SchemaVersion: clustertopology.BootstrapStateVersion, Topology: clustertopology.EmbeddedEtcdV1, InventoryFingerprint: fingerprint, ClusterID: clusterID, ApplianceName: identity.Name, ApplianceProfile: resolved.EffectiveProfile, DNSZone: identity.Zone, ReleaseID: resolved.ReleaseID, BundleVersion: resolved.BundleVersion, K3sVersion: resolved.Compatibility.K3sVersion, LocalNode: base.NodeName, CNPGStorageSize: cnpg.StorageSizeOrEmpty(), Phase: clustertopology.PhasePrepared, CreatedAt: now, UpdatedAt: now}
 		if !bootstrap {
 			staged.EnrollmentSignerFingerprint = opts.SignerFingerprint
 		}

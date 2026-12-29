@@ -132,13 +132,18 @@ func runStatus(ctx context.Context, opts cliOptions, logger *slog.Logger, result
 
 	installedVersion := ""
 	deploymentProfile := ""
+	databaseProvider := ""
 	var deployment *deploymentconfig.Config
 	metadataVersion := ""
 	metadataDigest := ""
 	if sig.InstalledState != nil {
 		installedVersion = sig.InstalledState.InstalledVersion
 		deploymentProfile = deploymentconfig.DefaultProfile
+		databaseProvider = "local-postgres"
 		deployment = sig.InstalledState.Deployment
+		if deployment.UsesCNPG() {
+			databaseProvider = "cloudnativepg"
+		}
 		if deployment != nil && deployment.Profile != "" {
 			deploymentProfile = deployment.Profile
 		}
@@ -210,6 +215,7 @@ func runStatus(ctx context.Context, opts cliOptions, logger *slog.Logger, result
 	data, _ := json.Marshal(map[string]any{
 		"installedVersion":  installedVersion,
 		"deploymentProfile": deploymentProfile,
+		"databaseProvider":  databaseProvider,
 		"deployment":        deployment,
 		"metadataVersion":   metadataVersion,
 		"metadataDigest":    metadataDigest,

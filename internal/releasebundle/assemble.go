@@ -318,6 +318,33 @@ func Assemble(ctx context.Context, cfg Config) (Result, error) {
 		}
 	}
 
+	// Candidate CNPG artifacts travel together in the mandatory foundation.
+	cnpgImages := map[string]releaseinput.FileArtifact{}
+	for _, image := range input.Artifacts.ExtraOCIImages {
+		for _, name := range []string{"cnpg-operator", "cnpg-postgis"} {
+			if strings.HasPrefix(image.ImageReference, "registry.local/"+name+"@") {
+				if !isCanonicalRegistryLocalReference(image.ImageReference, name) || cnpgImages[name].Path != "" {
+					return Result{}, fmt.Errorf("releasebundle: invalid or duplicate %s image", name)
+				}
+				cnpgImages[name] = image
+			}
+		}
+	}
+	cnpgChart := input.Artifacts.CNPGOperatorChart
+	if cnpgChart.Path != "" || len(cnpgImages) != 0 {
+		if cnpgChart.Path == "" || len(cnpgImages) != 2 {
+			return Result{}, fmt.Errorf("releasebundle: CNPG operator chart and both images are required together")
+		}
+		if includeProductAutoAdds {
+			target := "chart/" + filepath.Base(cnpgChart.Path)
+			entryByTarget[target] = EntryConfig{SourcePath: cnpgChart.Path, TargetPath: target, Component: "chart"}
+			for _, image := range cnpgImages {
+				target := "oci-images/" + filepath.Base(image.Path)
+				entryByTarget[target] = EntryConfig{SourcePath: image.Path, TargetPath: target, Component: "oci-images", ImageReference: image.ImageReference}
+			}
+		}
+	}
+
 	if includeProductAutoAdds {
 		if input.Artifacts.PostgresImage.Path != "" {
 			postgresImageTarget := "oci-images/" + filepath.Base(input.Artifacts.PostgresImage.Path)
@@ -853,6 +880,7 @@ func knownDigestsFromReleaseInput(input *releaseinput.Input) map[string]string {
 	add(input.Artifacts.MetadataBundle)
 	add(input.Artifacts.MessageBrokerImage)
 	add(input.Artifacts.MessageBrokerChart)
+	add(input.Artifacts.CNPGOperatorChart)
 	add(input.Artifacts.ConfigurationSchema)
 	add(input.Artifacts.MiniAppCatalog)
 	add(input.Artifacts.Compatibility)

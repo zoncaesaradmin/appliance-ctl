@@ -28,14 +28,16 @@ type Components struct {
 	// lifecycle commands to reject a recovery procedure that cannot capture
 	// that engine safely. Empty is retained for receipts written before this
 	// field existed.
-	DatabaseEngine         string             `json:"databaseEngine,omitempty"`
-	PostgresImageReference string             `json:"postgresImageReference,omitempty"`
-	ArtifactServerVersion  string             `json:"artifactServerVersion,omitempty"`
-	DNSVersion             string             `json:"dnsVersion,omitempty"`
-	InferenceVersion       string             `json:"inferenceVersion,omitempty"`
-	MetadataVersion        string             `json:"metadataVersion,omitempty"`
-	MetadataDigest         string             `json:"metadataDigest,omitempty"`
-	MiniApps               []MiniAppComponent `json:"miniApps,omitempty"`
+	DatabaseEngine             string             `json:"databaseEngine,omitempty"`
+	PostgresImageReference     string             `json:"postgresImageReference,omitempty"`
+	CNPGPostgresImageReference string             `json:"cnpgPostgresImageReference,omitempty"`
+	CNPGOperatorImageReference string             `json:"cnpgOperatorImageReference,omitempty"`
+	ArtifactServerVersion      string             `json:"artifactServerVersion,omitempty"`
+	DNSVersion                 string             `json:"dnsVersion,omitempty"`
+	InferenceVersion           string             `json:"inferenceVersion,omitempty"`
+	MetadataVersion            string             `json:"metadataVersion,omitempty"`
+	MetadataDigest             string             `json:"metadataDigest,omitempty"`
+	MiniApps                   []MiniAppComponent `json:"miniApps,omitempty"`
 }
 
 // MiniAppComponent records the selected workload inputs needed for later verification.

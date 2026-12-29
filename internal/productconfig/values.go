@@ -28,7 +28,15 @@ type ImageReferences struct {
 // ValuesConfig carries installer-owned product settings. Runtime is nil only
 // when no inference selection is supplied (for example in values-only tooling).
 // ProfileCatalog and Modules come from verified metadata, not local policy.
+type CNPGValues struct {
+	ImageReference string
+	Instances      int
+	StorageSize    string
+	APIServerCIDRs []string
+}
+
 type ValuesConfig struct {
+	CNPG                       *CNPGValues
 	Profile                    string
 	Deployment                 *deploymentconfig.Config
 	ProfileCatalog             ProfileCatalog
@@ -46,6 +54,7 @@ type ValuesConfig struct {
 }
 
 type resolvedValuesConfig struct {
+	cnpg                       *CNPGValues
 	images                     ImageReferences
 	workloadValues             map[string]any
 	effectiveProfile           string
@@ -174,12 +183,16 @@ func resolveValuesConfig(input ValuesConfig) (resolvedValuesConfig, error) {
 		}
 	}
 
+	if input.Deployment.UsesCNPG() != (input.CNPG != nil) {
+		return resolvedValuesConfig{}, fmt.Errorf("product config: CNPG values must be resolved from the verified deployment and inventory")
+	}
 	workloadValues, err := DeploymentValues(input.Deployment, effectiveProfile, profileCatalog, modules)
 	if err != nil {
 		return resolvedValuesConfig{}, err
 	}
 	return resolvedValuesConfig{
 		workloadValues:             workloadValues,
+		cnpg:                       input.CNPG,
 		images:                     images,
 		effectiveProfile:           effectiveProfile,
 		profileCatalog:             profileCatalog,
@@ -552,6 +565,15 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		}
 		local["providerDatabase"] = providerDatabase
 		local["offeringDatabase"] = offeringDatabase
+		if c.cnpg != nil {
+			local["enabled"] = false
+			postgres["cnpg"] = map[string]any{
+				"enabled": true, "imageReference": c.cnpg.ImageReference,
+				"instances": c.cnpg.Instances, "synchronousStandbys": c.cnpg.Instances / 2,
+				"storageClass": deploymentconfig.CNPGStorageClass, "storageSize": c.cnpg.StorageSize,
+				"apiServerCIDRs": c.cnpg.APIServerCIDRs,
+			}
+		}
 		postgres["local"] = local
 		database["postgres"] = postgres
 		values["database"] = database

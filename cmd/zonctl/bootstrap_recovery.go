@@ -48,6 +48,9 @@ func resolveBootstrapRecoveryInputs(opts cliOptions, resolved install.Resolved) 
 	if err != nil || recoveredState == nil || recoveredState.Components.DatabaseEngine != "postgres" || recoveredState.Components.PostgresImageReference != resolved.PostgresImageReference {
 		return bootstrapRecoveryInputs{}, fmt.Errorf("recovery-set database image is incompatible with the signed bundle")
 	}
+	if err := validateRecoveryDatabaseProvider(recoveredState, opts, resolved); err != nil {
+		return bootstrapRecoveryInputs{}, err
+	}
 	if recoveredState.ApplianceName != opts.applianceName ||
 		recoveredState.ApplianceProfile != resolved.EffectiveProfile ||
 		recoveredState.DNSZone != opts.dnsZone {
@@ -91,4 +94,14 @@ func resolveBootstrapRecoveryInputs(opts cliOptions, resolved install.Resolved) 
 		configPayload: configPayload,
 		archiveID:     archiveID,
 	}, nil
+}
+
+func validateRecoveryDatabaseProvider(recovered *state.InstalledState, opts cliOptions, resolved install.Resolved) error {
+	if recovered.Deployment.UsesCNPG() != opts.deploymentConfig.UsesCNPG() {
+		return fmt.Errorf("recovery-set provider differs from the selected deployment; an explicit provider-migration procedure is required")
+	}
+	if recovered.Deployment.UsesCNPG() && recovered.Components.CNPGPostgresImageReference != resolved.CNPGPostgresImageReference {
+		return fmt.Errorf("recovery-set CNPG operand differs from the signed bundle")
+	}
+	return nil
 }

@@ -39,6 +39,7 @@ type BootstrapState struct {
 	BundleVersion               string    `json:"bundleVersion"`
 	K3sVersion                  string    `json:"k3sVersion"`
 	LocalNode                   string    `json:"localNode"`
+	CNPGStorageSize             string    `json:"cnpgStorageSize,omitempty"`
 	Phase                       string    `json:"phase"`
 	NodeUID                     string    `json:"nodeUID,omitempty"`
 	EnrollmentSignerFingerprint string    `json:"enrollmentSignerFingerprint,omitempty"`

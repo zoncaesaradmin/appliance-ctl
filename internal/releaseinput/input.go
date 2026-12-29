@@ -71,6 +71,7 @@ type Artifacts struct {
 	InferenceChart        FileArtifact
 	MetadataBundle        FileArtifact
 	MessageBrokerImage    FileArtifact
+	CNPGOperatorChart     FileArtifact
 	PostgresImage         FileArtifact
 	MessageBrokerChart    FileArtifact
 	ExtraOCIImages        []FileArtifact
@@ -107,6 +108,7 @@ type doc struct {
 		InferenceChart        fileArtifact   `json:"inferenceChart"`
 		MetadataBundle        fileArtifact   `json:"metadataBundle"`
 		MessageBrokerImage    fileArtifact   `json:"messageBrokerImage"`
+		CNPGOperatorChart     fileArtifact   `json:"cnpgOperatorChart"`
 		PostgresImage         fileArtifact   `json:"postgresImage"`
 		MessageBrokerChart    fileArtifact   `json:"messageBrokerChart"`
 		ExtraOCIImages        []fileArtifact `json:"extraOCIImages"`
@@ -178,6 +180,7 @@ func Load(rootDir string) (*Input, []evidence.Check, error) {
 			InferenceChart:        toFileArtifact(rootDir, parsed.Artifacts.InferenceChart),
 			MetadataBundle:        toFileArtifact(rootDir, parsed.Artifacts.MetadataBundle),
 			MessageBrokerImage:    toFileArtifact(rootDir, parsed.Artifacts.MessageBrokerImage),
+			CNPGOperatorChart:     toFileArtifact(rootDir, parsed.Artifacts.CNPGOperatorChart),
 			PostgresImage:         toFileArtifact(rootDir, parsed.Artifacts.PostgresImage),
 			MessageBrokerChart:    toFileArtifact(rootDir, parsed.Artifacts.MessageBrokerChart),
 			ExtraOCIImages:        toFileArtifacts(rootDir, parsed.Artifacts.ExtraOCIImages),
@@ -211,6 +214,9 @@ func Load(rootDir string) (*Input, []evidence.Check, error) {
 	}
 	if input.Artifacts.ArtifactServerImage.Path != "" {
 		artifacts = append(artifacts, verify.Artifact{Name: "artifact-server-image", Path: input.Artifacts.ArtifactServerImage.Path, ExpectedDigest: input.Artifacts.ArtifactServerImage.Digest, ExpectedSizeBytes: input.Artifacts.ArtifactServerImage.SizeBytes})
+	}
+	if input.Artifacts.CNPGOperatorChart.Path != "" {
+		artifacts = append(artifacts, verify.Artifact{Name: "cnpg-operator-chart", Path: input.Artifacts.CNPGOperatorChart.Path, ExpectedDigest: input.Artifacts.CNPGOperatorChart.Digest, ExpectedSizeBytes: input.Artifacts.CNPGOperatorChart.SizeBytes})
 	}
 	if input.Artifacts.PostgresImage.Path != "" {
 		artifacts = append(artifacts, verify.Artifact{Name: "postgres-image", Path: input.Artifacts.PostgresImage.Path, ExpectedDigest: input.Artifacts.PostgresImage.Digest, ExpectedSizeBytes: input.Artifacts.PostgresImage.SizeBytes})

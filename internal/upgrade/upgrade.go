@@ -214,6 +214,21 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
 		return nil, checks, err
 	}
+	if installed.Deployment.UsesCNPG() != opts.Deployment.UsesCNPG() {
+		return nil, checks, fmt.Errorf("upgrade: changing PostgreSQL providers requires an explicit verified recovery migration")
+	}
+	cnpg, err := install.SelectCNPG(&resolved, opts.Deployment, opts.ClusterInventoryPath)
+	if err != nil {
+		return nil, checks, err
+	}
+	if cnpg != nil && installed.Deployment.DatabaseStorageSize() != cnpg.StorageSize {
+		return nil, checks, fmt.Errorf("upgrade: CNPG volume resizing requires a separately qualified storage migration")
+	}
+	if cnpg != nil && (installed.Components.CNPGPostgresImageReference != cnpg.PostgresReference() ||
+		installed.Components.CNPGOperatorImageReference != cnpg.OperatorReference()) {
+		return nil, checks, fmt.Errorf("upgrade: changing CNPG operator or operand pins requires a separately qualified rolling upgrade")
+	}
+
 	coordinatedEmbedded := resolved.Compatibility.DeploymentTopology == state.DeploymentTopologyEmbeddedEtcdV1
 	if coordinatedEmbedded && !opts.CoordinatedEmbeddedEtcd {
 		return nil, checks, fmt.Errorf("upgrade: signed embedded-etcd-v1 release requires the coordinated upgrade operation")
@@ -401,6 +416,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		TLSTermination:             opts.TLSTermination,
 		AuthServiceOTPDeliveryMode: opts.AuthServiceOTPDeliveryMode,
 		Deployment:                 opts.Deployment,
+		CNPG:                       cnpg.Values(),
 		Images:                     resolved.ProductImageReferences(),
 		MiniApps:                   resolved.MiniApps,
 	})
@@ -596,7 +612,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, fmt.Errorf("upgrade: create PostgreSQL checkpoint directory: %w", err)
 		}
 		dumpPath := filepath.Join(checkpointDir, "database.dump")
-		exporter := recoveryset.KubernetesPostgresExporter{Kubeconfig: opts.KubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", Image: resolved.PostgresImageReference}
+		exporter := recoveryset.KubernetesPostgresExporter{Kubeconfig: opts.KubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: cnpg != nil, Image: resolved.PostgresImageReference}
 		database, exportErr := exporter.Export(ctx, dumpPath)
 		if exportErr != nil {
 			return nil, checks, fmt.Errorf("upgrade: PostgreSQL checkpoint failed: %w", exportErr)
@@ -1135,6 +1151,27 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
+		if cnpg != nil {
+			operatorRelease, cleanupOperatorValues, operatorErr := install.CNPGOperatorRelease(cnpg)
+			if operatorErr != nil {
+				rollbackChecks, failErr := failUpgrade(operatorErr, rollback)
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+			defer cleanupOperatorValues()
+			if err := applyRelease(operatorRelease, "CNPG operator"); err != nil {
+				rollbackChecks, failErr := failUpgrade(err, rollback)
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+			operatorChecks, operatorErr := install.WaitCNPGOperator(ctx, o.HelmRun, opts.KubeconfigPath)
+			checks = append(checks, operatorChecks...)
+			if operatorErr != nil {
+				rollbackChecks, failErr := failUpgrade(operatorErr, rollback)
+				checks = append(checks, rollbackChecks...)
+				return nil, checks, failErr
+			}
+		}
 		if err := applyRelease(aceInfraRelease, "ace-infra release"); err != nil {
 			rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
 				_ = cleanupPrepared()
@@ -1168,7 +1205,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, failErr
 		}
 		if resolved.PostgresImageReference != "" {
-			ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, "platform-postgres", "platform-postgres-ready")
+			ready, waitErr = install.WaitPostgresProvider(ctx, o.HelmRun, opts.KubeconfigPath, resolved, cnpg)
 			checks = append(checks, ready)
 			if waitErr != nil {
 				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for PostgreSQL: %w", waitErr), func() []evidence.Check {
@@ -1958,15 +1995,17 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 	cluster = &clusterCopy
 	components := state.Components{
-		K3sVersion:             resolved.Compatibility.K3sVersion,
-		ChartVersion:           resolved.Compatibility.ChartVersion,
-		DatabaseEngine:         install.DatabaseEngine(resolved),
-		PostgresImageReference: resolved.PostgresImageReference,
-		ArtifactServerVersion:  resolved.ArtifactServerComponentVersion(resolved.Compatibility.ArtifactServerVersion),
-		DNSVersion:             resolved.DNSComponentVersion(resolved.Compatibility.DNSVersion),
-		InferenceVersion:       resolved.InferenceComponentVersion(resolved.Compatibility.InferenceVersion),
-		MetadataVersion:        metadataVersion,
-		MetadataDigest:         metadataDigest,
+		K3sVersion:                 resolved.Compatibility.K3sVersion,
+		ChartVersion:               resolved.Compatibility.ChartVersion,
+		DatabaseEngine:             install.DatabaseEngine(resolved),
+		PostgresImageReference:     resolved.PostgresImageReference,
+		CNPGPostgresImageReference: cnpg.PostgresReference(),
+		CNPGOperatorImageReference: cnpg.OperatorReference(),
+		ArtifactServerVersion:      resolved.ArtifactServerComponentVersion(resolved.Compatibility.ArtifactServerVersion),
+		DNSVersion:                 resolved.DNSComponentVersion(resolved.Compatibility.DNSVersion),
+		InferenceVersion:           resolved.InferenceComponentVersion(resolved.Compatibility.InferenceVersion),
+		MetadataVersion:            metadataVersion,
+		MetadataDigest:             metadataDigest,
 	}
 	runtimes := resolved.Runtimes
 	if opts.ApplicationOnly {
