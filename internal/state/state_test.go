@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 )
 
@@ -113,5 +114,25 @@ func TestLoad_RejectsSchemaInvalidFile(t *testing.T) {
 
 	if _, err := state.Load(path); err == nil {
 		t.Error("expected malformed installed-state file to fail to load")
+	}
+}
+
+func TestDeploymentPolicyReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "installed-state.json")
+	want := sampleState()
+	var err error
+	want.Deployment, err = deploymentconfig.Parse(`{"profile":"single-node-postgres-v1","environment":"lan","workloads":{"ui-server":{"replicas":1,"resources":{"requests":{"cpu":"50m","memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Save(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := state.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Deployment == nil || got.Deployment.Workloads["ui-server"].Resources.Requests.CPU != "50m" {
+		t.Fatalf("deployment policy lost: %#v", got.Deployment)
 	}
 }

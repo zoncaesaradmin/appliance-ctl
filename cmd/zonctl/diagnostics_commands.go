@@ -12,6 +12,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cluster"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/diagnostics"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/helm"
@@ -130,10 +131,17 @@ func runStatus(ctx context.Context, opts cliOptions, logger *slog.Logger, result
 	}
 
 	installedVersion := ""
+	deploymentProfile := ""
+	var deployment *deploymentconfig.Config
 	metadataVersion := ""
 	metadataDigest := ""
 	if sig.InstalledState != nil {
 		installedVersion = sig.InstalledState.InstalledVersion
+		deploymentProfile = deploymentconfig.DefaultProfile
+		deployment = sig.InstalledState.Deployment
+		if deployment != nil && deployment.Profile != "" {
+			deploymentProfile = deployment.Profile
+		}
 		metadataVersion = sig.InstalledState.Components.MetadataVersion
 		metadataDigest = sig.InstalledState.Components.MetadataDigest
 	}
@@ -200,13 +208,15 @@ func runStatus(ctx context.Context, opts cliOptions, logger *slog.Logger, result
 		componentHealth = append(componentHealth, entry)
 	}
 	data, _ := json.Marshal(map[string]any{
-		"installedVersion": installedVersion,
-		"metadataVersion":  metadataVersion,
-		"metadataDigest":   metadataDigest,
-		"k3sHealthy":       sig.K3sHealth.Healthy,
-		"componentHealth":  componentHealth,
-		"cluster":          clusterState,
-		"topologyStage":    topologyStage,
+		"installedVersion":  installedVersion,
+		"deploymentProfile": deploymentProfile,
+		"deployment":        deployment,
+		"metadataVersion":   metadataVersion,
+		"metadataDigest":    metadataDigest,
+		"k3sHealthy":        sig.K3sHealth.Healthy,
+		"componentHealth":   componentHealth,
+		"cluster":           clusterState,
+		"topologyStage":     topologyStage,
 	})
 
 	overall := evidence.OverallStatus(checks)

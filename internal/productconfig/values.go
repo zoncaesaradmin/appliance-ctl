@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/miniapp"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/runtimeconfig"
 	"gopkg.in/yaml.v3"
@@ -29,6 +30,7 @@ type ImageReferences struct {
 // ProfileCatalog and Modules come from verified metadata, not local policy.
 type ValuesConfig struct {
 	Profile                    string
+	Deployment                 *deploymentconfig.Config
 	ProfileCatalog             ProfileCatalog
 	Modules                    []ModuleDescriptor
 	MiniApps                   miniapp.Catalog
@@ -45,6 +47,7 @@ type ValuesConfig struct {
 
 type resolvedValuesConfig struct {
 	images                     ImageReferences
+	workloadValues             map[string]any
 	effectiveProfile           string
 	profileCatalog             ProfileCatalog
 	identity                   ApplianceIdentity
@@ -171,7 +174,12 @@ func resolveValuesConfig(input ValuesConfig) (resolvedValuesConfig, error) {
 		}
 	}
 
+	workloadValues, err := DeploymentValues(input.Deployment, effectiveProfile, profileCatalog, modules)
+	if err != nil {
+		return resolvedValuesConfig{}, err
+	}
 	return resolvedValuesConfig{
+		workloadValues:             workloadValues,
 		images:                     images,
 		effectiveProfile:           effectiveProfile,
 		profileCatalog:             profileCatalog,
@@ -637,6 +645,9 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 	hostAgent["image"] = imageConfig
 	values["hostAgent"] = hostAgent
 
+	if len(c.workloadValues) != 0 {
+		values["workloads"] = c.workloadValues
+	}
 	rendered, err := yaml.Marshal(values)
 	if err != nil {
 		return nil, fmt.Errorf("product config: render values override: %w", err)

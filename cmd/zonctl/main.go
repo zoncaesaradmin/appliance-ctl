@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/redact"
 )
@@ -109,6 +110,7 @@ type cliOptions struct {
 	channelIntegrationRuntimeFile string
 	cloudflareTunnelTokenFile     string
 	authServiceOTPDeliveryMode    string
+	deploymentConfig              *deploymentconfig.Config
 	geoSnapshotEnabled            bool
 	geoSnapshotEndpoint           string
 	geoSnapshotBucket             string
@@ -259,6 +261,7 @@ func run(args []string) int {
 	recoveryDataOnly := fs.Bool("recovery-data-only", false, "internal: create a clean-reinstall recovery set without the separate configuration archive")
 	channelIntegrationRuntimeFile := fs.String("channel-integration-runtime-file", "", "protected JSON runtime descriptor for the channel-integrations capability")
 	cloudflareTunnelTokenFile := fs.String("cloudflare-tunnel-token-file", "", "protected Cloudflare Tunnel token file for local LAN installs; omit for cloud installs")
+	deploymentConfig := fs.String("deployment-config", "", "non-secret deployment policy as JSON; omit to preserve current defaults")
 	authServiceOTPDeliveryMode := fs.String("auth-service-otp-delivery-mode", "", "Auth Service OTP delivery mode: event (default) or local (development/test only)")
 	geoSnapshotEnabled := fs.Bool("geo-snapshot-enabled", false, "enable operator-directed Geo-Zone S3 snapshots")
 	geoSnapshotEndpoint := fs.String("geo-snapshot-endpoint", "", "S3-compatible endpoint for Geo-Zone snapshots")
@@ -281,7 +284,13 @@ func run(args []string) int {
 		*nodeName = resolveApplianceNodeName(*stateDir, hostname)
 	}
 
+	deployment, err := deploymentconfig.Parse(*deploymentConfig)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "zonctl: %v\n", err)
+		return 2
+	}
 	opts := cliOptions{
+		deploymentConfig:              deployment,
 		dryRun:                        *dryRun,
 		output:                        *output,
 		stateDir:                      *stateDir,

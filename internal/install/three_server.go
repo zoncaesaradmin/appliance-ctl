@@ -54,6 +54,12 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if resolved.Compatibility.DeploymentTopology != clustertopology.EmbeddedEtcdV1 {
 		return nil, checks, errors.New("cluster server stage: signed bundle does not require embedded etcd")
 	}
+	if _, err := productconfig.DeploymentValues(base.Deployment, resolved.EffectiveProfile, resolved.ProfileCatalog, resolved.Modules); err != nil {
+		return nil, checks, err
+	}
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, base.Deployment); err != nil {
+		return nil, checks, err
+	}
 	identity, err := productconfig.ResolveApplianceIdentity(base.ApplianceName, base.DNSZone)
 	if err != nil {
 		return nil, checks, err

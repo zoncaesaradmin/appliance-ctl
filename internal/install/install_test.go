@@ -440,7 +440,7 @@ func (f *fakeCLI) Run(_ context.Context, name string, args ...string) (string, e
 	}
 	// available/ready/replicas jsonpath polls (coredns, local-path, appliance-dns, …)
 	if name == "kubectl" && contains(args, "get") && contains(args, "deployment") {
-		return "1", nil
+		return "1 1", nil
 	}
 	if name == "kubectl" && contains(args, "get") && contains(args, "statefulset") {
 		return "1", nil

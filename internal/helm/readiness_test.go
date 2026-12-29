@@ -35,9 +35,9 @@ func (f *readinessFakeCLI) Run(_ context.Context, name string, args ...string) (
 	case name == "kubectl" && contains(args, "get") && contains(args, "deployment") && contains(args, "coredns"):
 		f.corednsPolls++
 		if f.corednsPolls < f.corednsReadyAfter {
-			return "0", nil
+			return "1 0", nil
 		}
-		return "1", nil
+		return "1 1", nil
 	case name == "kubectl" && contains(args, "get") && contains(args, "storageclass"):
 		f.storageClassPolls++
 		if f.storageClassPolls < f.storageClassReadyAfter {
@@ -47,9 +47,9 @@ func (f *readinessFakeCLI) Run(_ context.Context, name string, args ...string) (
 	case name == "kubectl" && contains(args, "get") && contains(args, "deployment") && contains(args, "local-path-provisioner"):
 		f.provisionerPolls++
 		if f.provisionerPolls < f.provisionerReadyAfter {
-			return "0", nil
+			return "1 0", nil
 		}
-		return "1", nil
+		return "1 1", nil
 	default:
 		return "", nil
 	}
@@ -141,4 +141,19 @@ func contains(args []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestDeploymentReadinessRequiresAllDesiredReplicas(t *testing.T) {
+	calls := 0
+	run := func(_ context.Context, _ string, _ ...string) (string, error) {
+		calls++
+		if calls == 1 {
+			return "2 1", nil
+		}
+		return "2 2", nil
+	}
+	check, err := WaitDeploymentAvailable(context.Background(), run, "fixture", "ace-apps", "ui-server", "ui-ready")
+	if err != nil || calls < 2 || !strings.Contains(check.Message, "2/2") {
+		t.Fatalf("readiness did not wait for total replicas: %+v, %v, polls=%d", check, err, calls)
+	}
 }

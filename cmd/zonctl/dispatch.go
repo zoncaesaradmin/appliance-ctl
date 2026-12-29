@@ -586,6 +586,7 @@ func runInstall(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 		TLSSecretName:                   opts.tlsSecretName,
 		ChannelIntegrationRuntimePath:   opts.channelIntegrationRuntimeFile,
 		AuthServiceOTPDeliveryMode:      opts.authServiceOTPDeliveryMode,
+		Deployment:                      opts.deploymentConfig,
 		MetadataBundlesDir:              hostdirs.MetadataBundlesDir,
 		NodeName:                        opts.nodeName,
 		ApplianceName:                   opts.applianceName,

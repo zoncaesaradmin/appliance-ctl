@@ -32,8 +32,8 @@ func (f *fakeCLI) Run(_ context.Context, name string, args ...string) (string, e
 
 	switch {
 	case name == "kubectl" && contains(args, "get") && contains(args, "deployment"):
-		if contains(args, "jsonpath={.status.availableReplicas}") {
-			return "1", nil
+		if contains(args, `jsonpath={.spec.replicas}{" "}{.status.availableReplicas}`) {
+			return "1 1", nil
 		}
 		return "deployment.apps/auth-service\ndeployment.apps/ui-server\n", nil
 	case name == "kubectl" && contains(args, "get") && contains(args, "namespace"):
@@ -173,8 +173,8 @@ func TestRestartDeploymentsUsesNamespaceRolloutRestart(t *testing.T) {
 		"kubectl --kubeconfig kubeconfig --namespace ace-apps get deployment -o name",
 		"kubectl --kubeconfig kubeconfig --namespace ace-apps rollout restart deployment/auth-service",
 		"kubectl --kubeconfig kubeconfig --namespace ace-apps rollout restart deployment/ui-server",
-		"kubectl --kubeconfig kubeconfig --namespace ace-apps get deployment auth-service -o jsonpath={.status.availableReplicas}",
-		"kubectl --kubeconfig kubeconfig --namespace ace-apps get deployment ui-server -o jsonpath={.status.availableReplicas}",
+		"kubectl --kubeconfig kubeconfig --namespace ace-apps get deployment auth-service -o jsonpath={.spec.replicas}{\" \"}{.status.availableReplicas}",
+		"kubectl --kubeconfig kubeconfig --namespace ace-apps get deployment ui-server -o jsonpath={.spec.replicas}{\" \"}{.status.availableReplicas}",
 	}
 	if len(fake.calls) != len(expectedCalls) {
 		t.Fatalf("unexpected namespace rollout restart call: %v", fake.calls)

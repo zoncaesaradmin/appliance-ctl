@@ -23,6 +23,14 @@ const EmbeddedEtcdV1 = "embedded-etcd-v1"
 
 const maxInventoryBytes = 64 * 1024
 
+// embedded-etcd-v1 is qualified for odd inventories up to three servers.
+// The count limit is separate from list processing and quorum calculation.
+const maxEmbeddedEtcdV1Servers = 3
+
+func QualifiedServerCount(count int) bool {
+	return count >= 1 && count <= maxEmbeddedEtcdV1Servers && count%2 == 1
+}
+
 var nodeNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Inventory is install-time topology input, not a release artifact. Its
@@ -83,14 +91,14 @@ func (in Inventory) Validate() error {
 	if in.Topology != EmbeddedEtcdV1 {
 		return fmt.Errorf("cluster inventory: topology must be %q", EmbeddedEtcdV1)
 	}
-	if len(in.Nodes) != 1 && len(in.Nodes) != 3 {
+	if !QualifiedServerCount(len(in.Nodes)) {
 		return errors.New("cluster inventory: exactly one or three server nodes are required")
 	}
 	if !nodeNamePattern.MatchString(in.BootstrapNode) {
 		return errors.New("cluster inventory: bootstrapNode must be a DNS-label node name")
 	}
-	names := make(map[string]struct{}, 3)
-	addresses := make(map[string]struct{}, 3)
+	names := make(map[string]struct{}, len(in.Nodes))
+	addresses := make(map[string]struct{}, len(in.Nodes))
 	for _, node := range in.Nodes {
 		if !nodeNamePattern.MatchString(node.Name) {
 			return fmt.Errorf("cluster inventory: invalid node name %q", node.Name)

@@ -56,6 +56,7 @@ func runClusterServerStage(ctx context.Context, opts cliOptions, logger *slog.Lo
 			ForceAdopt:                  opts.forceAdopt,
 			ImagePullRegistry:           registry,
 			GeoSnapshot:                 geoSnapshotConfig(opts),
+			Deployment:                  opts.deploymentConfig,
 			GeoSnapshotCredentialsPath:  opts.geoSnapshotCredentialsFile,
 		},
 		EnrollmentPath:      opts.enrollmentFile,
@@ -140,6 +141,7 @@ func runClusterFinalize(ctx context.Context, opts cliOptions, txnID string, logg
 		TLSSecretName:                   opts.tlsSecretName,
 		ChannelIntegrationRuntimePath:   opts.channelIntegrationRuntimeFile,
 		AuthServiceOTPDeliveryMode:      opts.authServiceOTPDeliveryMode,
+		Deployment:                      opts.deploymentConfig,
 		MetadataBundlesDir:              hostdirs.MetadataBundlesDir,
 		ControlPlaneDatabaseDataDir:     hostdirs.ControlPlaneDatabaseDataDir,
 		NodeName:                        opts.nodeName,
@@ -187,14 +189,14 @@ func clusterFinalizeResultData(installed *state.InstalledState) (json.RawMessage
 		"installedVersion": version,
 		"releaseId":        releaseID,
 		"clusterComplete":  true,
-		"kubernetesHA":     len(endpoints) == 3,
+		"kubernetesHA":     len(endpoints) > 1 && clustertopology.QualifiedServerCount(len(endpoints)),
 		"applicationHA":    false,
 		"apiEndpoints":     endpoints,
 	})
 }
 
 // runClusterServerEnrollmentCreate writes a short-lived, signed credential
-// for one of the two inventory peers. The server token is never printed or
+// for an inventory peer. The server token is never printed or
 // stored in the non-secret bootstrap receipt.
 func runClusterServerEnrollmentCreate(opts cliOptions, result commandResult) commandResult {
 	const command = "cluster-server-enrollment-create: "

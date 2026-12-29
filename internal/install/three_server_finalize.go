@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -31,6 +32,12 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 	}
 	if resolved.Compatibility.DeploymentTopology != clustertopology.EmbeddedEtcdV1 {
 		return nil, checks, errors.New("cluster finalize: signed bundle does not require embedded etcd")
+	}
+	if _, err := productconfig.DeploymentValues(opts.Deployment, resolved.EffectiveProfile, resolved.ProfileCatalog, resolved.Modules); err != nil {
+		return nil, checks, err
+	}
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
+		return nil, checks, err
 	}
 	inventory, err := clustertopology.Load(opts.ClusterInventoryPath)
 	if err != nil {
@@ -103,6 +110,9 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 			return nil, checks, loadErr
 		}
 		if embeddedEtcdInstallMatchesServerReadyStage(installed, staged, resolved.BundleVersion) {
+			if opts.Deployment != nil && !reflect.DeepEqual(opts.Deployment, installed.Deployment) {
+				return nil, checks, errors.New("cluster finalize: deployment policy changed; use a coordinated application refresh")
+			}
 			uid, uidErr := cluster.NodeUID(ctx, o.HelmRun, opts.KubeconfigPath, inventory.BootstrapNode)
 			if uidErr != nil {
 				return nil, checks, uidErr
@@ -123,6 +133,9 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 		}
 		if !embeddedEtcdInstallMatchesFinalizedStage(installed, staged, resolved.BundleVersion) {
 			return nil, checks, errors.New("cluster finalize: finalized bootstrap receipt does not match the installed appliance")
+		}
+		if opts.Deployment != nil && !reflect.DeepEqual(opts.Deployment, installed.Deployment) {
+			return nil, checks, errors.New("cluster finalize: deployment policy changed; use a coordinated application refresh")
 		}
 		return installed, checks, nil
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cloudflared"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cluster"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/helm"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
@@ -81,6 +82,7 @@ type Options struct {
 	// AuthServiceOTPDeliveryMode overrides the production-default event
 	// delivery mode for development/test upgrades. Empty selects event.
 	AuthServiceOTPDeliveryMode string
+	Deployment                 *deploymentconfig.Config
 	// MetadataBundlesDir is the host directory for extracted metadata bundles.
 	// Empty defaults to hostdirs.MetadataBundlesDir.
 	MetadataBundlesDir string
@@ -197,6 +199,9 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		return nil, checks, fmt.Errorf("upgrade: installed-state does not record appliance ownership")
 	}
 
+	if opts.Deployment == nil {
+		opts.Deployment = installed.Deployment
+	}
 	requestedProfile := strings.TrimSpace(opts.ApplianceProfile)
 	if requestedProfile == "" {
 		requestedProfile = strings.TrimSpace(installed.ApplianceProfile)
@@ -205,6 +210,9 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	checks = append(checks, resolveChecks...)
 	if err != nil {
 		return nil, checks, fmt.Errorf("upgrade: %w", err)
+	}
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
+		return nil, checks, err
 	}
 	coordinatedEmbedded := resolved.Compatibility.DeploymentTopology == state.DeploymentTopologyEmbeddedEtcdV1
 	if coordinatedEmbedded && !opts.CoordinatedEmbeddedEtcd {
@@ -392,6 +400,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		Origins:                    origins.OriginConfig,
 		TLSTermination:             opts.TLSTermination,
 		AuthServiceOTPDeliveryMode: opts.AuthServiceOTPDeliveryMode,
+		Deployment:                 opts.Deployment,
 		Images:                     resolved.ProductImageReferences(),
 		MiniApps:                   resolved.MiniApps,
 	})
@@ -1975,6 +1984,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		InstalledVersion:    targetVersion,
 		InstalledReleaseID:  resolved.ReleaseID,
 		ApplianceProfile:    effectiveProfile,
+		Deployment:          opts.Deployment,
 		ApplianceName:       identity.Name,
 		DNSZone:             identity.Zone,
 		Cluster:             cluster,

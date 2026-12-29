@@ -20,6 +20,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cloudflared"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cluster"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/helm"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
@@ -146,6 +147,7 @@ type Options struct {
 	// AuthServiceOTPDeliveryMode overrides the production-default event
 	// delivery mode for development/test installs. Empty selects event.
 	AuthServiceOTPDeliveryMode string
+	Deployment                 *deploymentconfig.Config
 	// MetadataBundlesDir is the host directory for extracted metadata bundles
 	// mounted into the control plane. Empty defaults to
 	// hostdirs.MetadataBundlesDir.
@@ -548,6 +550,12 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if err != nil {
 		return nil, checks, fmt.Errorf("install: %w", err)
 	}
+	if opts.Deployment == nil && existing != nil {
+		opts.Deployment = existing.Deployment
+	}
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
+		return nil, checks, err
+	}
 	effectiveProfile := resolved.EffectiveProfile
 	targetVersion := strings.TrimSpace(resolved.BundleVersion)
 	if targetVersion == "" {
@@ -617,6 +625,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		Origins:                    origins.OriginConfig,
 		TLSTermination:             opts.TLSTermination,
 		AuthServiceOTPDeliveryMode: opts.AuthServiceOTPDeliveryMode,
+		Deployment:                 opts.Deployment,
 		Images:                     resolved.ProductImageReferences(),
 	})
 	if err != nil {
@@ -1902,6 +1911,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		InstalledVersion:    targetVersion,
 		InstalledReleaseID:  resolved.ReleaseID,
 		ApplianceProfile:    effectiveProfile,
+		Deployment:          opts.Deployment,
 		ApplianceName:       identity.Name,
 		DNSZone:             identity.Zone,
 		Cluster:             &clusterRecord,

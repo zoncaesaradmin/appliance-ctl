@@ -180,8 +180,8 @@ func waitStorageClassReady(ctx context.Context, run cli.Runner, kubeconfig, stor
 	}
 }
 
-// WaitDeploymentAvailable polls until the named Deployment has at least one
-// available replica. Used for K3s baseline components and appliance-dns so
+// WaitDeploymentAvailable polls until the named Deployment has its desired
+// available replicas. Used for K3s baseline components and appliance-dns so
 // later steps (for example management Wi-Fi AP) see host :53 already owned.
 func WaitDeploymentAvailable(ctx context.Context, run cli.Runner, kubeconfig, namespace, deployment, checkID string) (evidence.Check, error) {
 	return waitDeploymentAvailable(ctx, run, kubeconfig, namespace, deployment, checkID)
@@ -319,18 +319,19 @@ func waitDeploymentAvailable(ctx context.Context, run cli.Runner, kubeconfig, na
 	deadline := time.Now().Add(clusterReadyTimeout)
 	var lastState string
 	for {
-		out, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "get", "deployment", deployment, "-o", "jsonpath={.status.availableReplicas}")
+		out, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "get", "deployment", deployment, "-o", `jsonpath={.spec.replicas}{" "}{.status.availableReplicas}`)
 		if err == nil {
-			value := strings.TrimSpace(out)
-			if value == "" {
-				lastState = fmt.Sprintf("%s/%s deployment exists but has no available replicas yet", namespace, deployment)
-			} else if replicas, convErr := strconv.Atoi(value); convErr == nil && replicas > 0 {
-				check.Status = evidence.StatusPass
-				check.Message = fmt.Sprintf("%s/%s is available with %d replica(s)", namespace, deployment, replicas)
-				return check, nil
-			} else {
-				lastState = fmt.Sprintf("%s/%s has %q available replicas", namespace, deployment, value)
+			counts := strings.Fields(out)
+			if len(counts) == 2 {
+				desired, desiredErr := strconv.Atoi(counts[0])
+				available, availableErr := strconv.Atoi(counts[1])
+				if desiredErr == nil && availableErr == nil && desired > 0 && available >= desired {
+					check.Status = evidence.StatusPass
+					check.Message = fmt.Sprintf("%s/%s is available with %d/%d desired replica(s)", namespace, deployment, available, desired)
+					return check, nil
+				}
 			}
+			lastState = fmt.Sprintf("%s/%s desired and available replicas: %q", namespace, deployment, strings.TrimSpace(out))
 		} else if !namespaceNotFound(err) && !isTransientKubeError(err) {
 			check.Status = evidence.StatusFail
 			check.Message = err.Error()

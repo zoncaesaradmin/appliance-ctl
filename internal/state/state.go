@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/lifecycle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/manifest"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/runtimeconfig"
@@ -151,6 +152,7 @@ type InstalledState struct {
 	ApplianceInstanceID string                             `json:"applianceInstanceId"`
 	InstalledVersion    string                             `json:"installedVersion"`
 	InstalledReleaseID  string                             `json:"installedReleaseId"`
+	Deployment          *deploymentconfig.Config           `json:"deployment,omitempty"`
 	ApplianceProfile    string                             `json:"applianceProfile,omitempty"`
 	ApplianceName       string                             `json:"applianceName,omitempty"`
 	DNSZone             string                             `json:"dnsZone,omitempty"`
@@ -183,11 +185,19 @@ func Load(path string) (*InstalledState, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("state: parse %s: %w", path, err)
 	}
+	if err := s.Deployment.Validate(); err != nil {
+		return nil, fmt.Errorf("state: invalid deployment config: %w", err)
+	}
 	return &s, nil
 }
 
 // Save schema-validates s and writes it atomically to path.
 func Save(path string, s *InstalledState) error {
+	if s != nil {
+		if err := s.Deployment.Validate(); err != nil {
+			return fmt.Errorf("state: invalid deployment config: %w", err)
+		}
+	}
 	data, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("state: marshal installed state: %w", err)

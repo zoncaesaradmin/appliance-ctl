@@ -1359,7 +1359,7 @@ func (f *fakeCLI) Run(_ context.Context, name string, args ...string) (string, e
 		return "storageclass.storage.k8s.io/local-path", nil
 	case name == "kubectl" && contains(args, "get") && contains(args, "deployment"):
 		// availableReplicas polls: coredns, local-path-provisioner, dns-server, …
-		return "1", nil
+		return "1 1", nil
 	case name == "kubectl" && contains(args, "get") && contains(args, "statefulset"):
 		return "1", nil
 	case name == "kubectl" && contains(args, "get") && contains(args, "svc") && contains(args, "traefik"):

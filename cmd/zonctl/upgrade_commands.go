@@ -122,6 +122,7 @@ func runUpgrade(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 		GeoSnapshot:                   geoSnapshotConfig(opts),
 		GeoSnapshotCredentialsPath:    opts.geoSnapshotCredentialsFile,
 		AuthServiceOTPDeliveryMode:    opts.authServiceOTPDeliveryMode,
+		Deployment:                    opts.deploymentConfig,
 		MetadataBundlesDir:            hostdirs.MetadataBundlesDir,
 		NodeName:                      opts.nodeName,
 		ApplianceName:                 applianceName,
