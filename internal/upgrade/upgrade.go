@@ -1054,6 +1054,15 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		checks = append(checks, rollbackChecks...)
 		return nil, checks, failErr
 	}
+	if !opts.ApplicationOnly {
+		dnsChecks, dnsErr := install.EnsureCNPGCoreDNS(ctx, o.HelmRun, opts.KubeconfigPath, cnpg)
+		checks = append(checks, dnsChecks...)
+		if dnsErr != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", dnsErr), rollback)
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
+	}
 	if !opts.ApplicationOnly && resolved.InferenceEnabled {
 		if err := cluster.LabelInferenceNode(ctx, o.HelmRun, opts.KubeconfigPath, opts.NodeName); err != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", err), func() []evidence.Check {

@@ -1099,6 +1099,11 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if err != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: %w", err), runRollbacks())
 	}
+	dnsChecks, dnsErr := EnsureCNPGCoreDNS(ctx, o.HelmRun, opts.KubeconfigPath, cnpg)
+	checks = append(checks, dnsChecks...)
+	if dnsErr != nil {
+		return nil, checks, failInstall(fmt.Errorf("install: %w", dnsErr), runRollbacks())
+	}
 	if resolved.InferenceEnabled {
 		if err := cluster.LabelInferenceNode(ctx, o.HelmRun, opts.KubeconfigPath, opts.NodeName); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: %w", err), runRollbacks())

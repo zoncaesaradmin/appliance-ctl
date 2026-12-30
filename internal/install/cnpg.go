@@ -168,6 +168,47 @@ func CNPGOperatorRelease(c *CNPGSelection) (helm.ChartRelease, func(), error) {
 	return helm.ChartRelease{Name: CNPGReleaseName, ChartPath: c.OperatorChart, Namespace: CNPGNamespace, ValuesPath: file.Name(), NamespaceLabels: helm.RestrictedNamespaceLabels()}, cleanup, nil
 }
 
+// EnsureCNPGCoreDNS gives the synchronous database a DNS endpoint on every
+// inventory server. The pinned K3s CoreDNS addon leaves replicas unspecified
+// and spreads its pods by hostname, so the scale subresource survives normal
+// addon reconciliation without replacing the bundled manifest or image.
+func EnsureCNPGCoreDNS(ctx context.Context, run cli.Runner, kubeconfig string, c *CNPGSelection) ([]evidence.Check, error) {
+	if c == nil || len(c.Inventory.Nodes) <= 1 {
+		return nil, nil
+	}
+	check := evidence.Check{ID: "cnpg-coredns-placement", Category: "k3s", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+	fail := func(err error) ([]evidence.Check, error) {
+		check.Status = evidence.StatusFail
+		check.Message = err.Error()
+		return []evidence.Check{check}, err
+	}
+	base := []string{"--kubeconfig", kubeconfig, "--namespace", "kube-system"}
+	if _, err := run(ctx, "kubectl", append(append([]string{}, base...), "scale", "deployment/coredns", fmt.Sprintf("--replicas=%d", len(c.Inventory.Nodes)))...); err != nil {
+		return fail(fmt.Errorf("scale CoreDNS for CNPG: %w", err))
+	}
+	ready, err := helm.WaitDeploymentAvailable(ctx, run, kubeconfig, "kube-system", "coredns", "cnpg-coredns-ready")
+	if err != nil {
+		return []evidence.Check{ready}, err
+	}
+	out, err := run(ctx, "kubectl", append(append([]string{}, base...), "get", "pods", "-l", "k8s-app=kube-dns", "-o", `jsonpath={range .items[*]}{.spec.nodeName}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}`)...)
+	if err != nil {
+		return fail(fmt.Errorf("check CoreDNS placement: %w", err))
+	}
+	nodes := make(map[string]bool)
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[1] == "True" && c.Inventory.HasNode(fields[0]) {
+			nodes[fields[0]] = true
+		}
+	}
+	if len(nodes) != len(c.Inventory.Nodes) {
+		return fail(fmt.Errorf("CoreDNS has ready pods on %d of %d inventory nodes", len(nodes), len(c.Inventory.Nodes)))
+	}
+	check.Status = evidence.StatusPass
+	check.Message = fmt.Sprintf("CoreDNS has ready pods on all %d inventory nodes", len(nodes))
+	return []evidence.Check{ready, check}, nil
+}
+
 func WaitCNPGOperator(ctx context.Context, run cli.Runner, kubeconfig string) ([]evidence.Check, error) {
 	check, err := helm.WaitDeploymentAvailable(ctx, run, kubeconfig, CNPGNamespace, "cnpg-controller-manager", "cnpg-operator-ready")
 	if err != nil {

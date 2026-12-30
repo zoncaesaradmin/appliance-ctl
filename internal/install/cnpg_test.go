@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -126,5 +127,60 @@ func TestWaitCNPGRequiresDistinctReadyNodes(t *testing.T) {
 	thirdNode = "node-a"
 	if _, err := WaitPostgresProvider(context.Background(), run, "kubeconfig", Resolved{}, selected); err == nil {
 		t.Fatal("CNPG readiness accepted colocated database instances")
+	}
+}
+
+func TestEnsureCNPGCoreDNSUsesInventoryAndChecksPlacement(t *testing.T) {
+	ctx := context.Background()
+	neverRun := func(_ context.Context, _ string, _ ...string) (string, error) {
+		t.Fatal("single-node or legacy database must preserve the existing CoreDNS configuration")
+		return "", nil
+	}
+	for _, selection := range []*CNPGSelection{nil, {Inventory: clustertopology.Inventory{Nodes: []clustertopology.Node{{Name: "node-a"}}}}} {
+		if checks, err := EnsureCNPGCoreDNS(ctx, neverRun, "kubeconfig", selection); err != nil || len(checks) != 0 {
+			t.Fatalf("unexpected single-node CoreDNS result: %v, %v", checks, err)
+		}
+	}
+	for _, test := range []struct {
+		name      string
+		nodeNames []string
+		placement string
+		wantErr   bool
+	}{
+		{"three nodes", []string{"a", "b", "c"}, "a True\nb True\nc True\n", false},
+		{"five nodes", []string{"a", "b", "c", "d", "e"}, "a True\nb True\nc True\nd True\ne True\n", false},
+		{"co-located pods", []string{"a", "b", "c"}, "a True\nb True\nb True\n", true},
+		{"unready pod", []string{"a", "b", "c"}, "a True\nb True\nc False\n", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			selection := &CNPGSelection{}
+			for _, node := range test.nodeNames {
+				selection.Inventory.Nodes = append(selection.Inventory.Nodes, clustertopology.Node{Name: node})
+			}
+			desired := strconv.Itoa(len(test.nodeNames))
+			var scaled bool
+			run := func(_ context.Context, name string, args ...string) (string, error) {
+				if name != "kubectl" {
+					t.Fatalf("unexpected command %s", name)
+				}
+				command := strings.Join(args, " ")
+				switch {
+				case strings.Contains(command, "scale deployment/coredns --replicas="+desired):
+					scaled = true
+					return "", nil
+				case strings.Contains(command, "get deployment coredns"):
+					return desired + " " + desired, nil
+				case strings.Contains(command, "get pods -l k8s-app=kube-dns"):
+					return test.placement, nil
+				default:
+					t.Fatalf("unexpected command %s", command)
+					return "", nil
+				}
+			}
+			_, err := EnsureCNPGCoreDNS(ctx, run, "kubeconfig", selection)
+			if !scaled || (err != nil) != test.wantErr {
+				t.Fatalf("scaled=%t, err=%v, wantErr=%t", scaled, err, test.wantErr)
+			}
+		})
 	}
 }
