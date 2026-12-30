@@ -146,6 +146,21 @@ func TestPortableVolumeArchiveVerifiesRestoredData(t *testing.T) {
 		return path
 	}
 	source := write("payment", nil)
+	importPath, cleanup, err := volumeImportArchive(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	entries, err := readVolumeArchive(importPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := entries["."]; ok {
+		t.Fatal("import archive can modify provisioned PVC root")
+	}
+	if err := compareVolumeArchives(source, importPath); err != nil {
+		t.Fatal(err)
+	}
 	if err := compareVolumeArchives(source, write("payment", nil)); err != nil {
 		t.Fatal(err)
 	}

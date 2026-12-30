@@ -229,7 +229,12 @@ func RestoreRuntimeVolumes(ctx context.Context, run cli.Runner, copy cli.FileInp
 		err = withVolumePod(ctx, run, kubeconfig, image, contract, node, false, func(name string) error {
 			// Only a freshly created, recovery-tagged, unserved claim can reach
 			// this step. Retry clears its partial import under the same fence.
-			if err := copy(ctx, path, "kubectl", "--kubeconfig", kubeconfig, "-n", v.Namespace, "exec", "-i", name, "--", "sh", "-ec", "find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; tar -C /data --no-same-owner --same-permissions --no-overwrite-dir -xf -"); err != nil {
+			importPath, cleanup, err := volumeImportArchive(path)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			if err := copy(ctx, importPath, "kubectl", "--kubeconfig", kubeconfig, "-n", v.Namespace, "exec", "-i", name, "--", "sh", "-ec", "find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; tar -C /data --no-same-owner --same-permissions --no-overwrite-dir -xf -"); err != nil {
 				return err
 			}
 			verified, err := os.CreateTemp(filepath.Dir(path), ".volume-verified-*")
@@ -253,6 +258,56 @@ func RestoreRuntimeVolumes(ctx context.Context, run cli.Runner, copy cli.FileInp
 // Reject traversal and writes through symlink paths before a restricted
 // recovery pod receives any archive bytes. Hardlinks must target regular
 // entries within the same declared tree.
+// volumeImportArchive leaves the Kubernetes-provisioned mount root under
+// Kubernetes control. GNU tar can attempt to change its mode even with
+// --no-overwrite-dir; the restricted service UID must restore only children.
+func volumeImportArchive(source string) (string, func(), error) {
+	input, err := os.Open(source)
+	if err != nil {
+		return "", nil, err
+	}
+	defer input.Close()
+	output, err := os.CreateTemp(filepath.Dir(source), ".volume-import-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.Remove(output.Name()) }
+	success := false
+	defer func() {
+		_ = output.Close()
+		if !success {
+			cleanup()
+		}
+	}()
+	reader, writer := tar.NewReader(input), tar.NewWriter(output)
+	for {
+		header, err := reader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if filepath.Clean(header.Name) == "." {
+			continue
+		}
+		if err := writer.WriteHeader(header); err != nil {
+			return "", nil, err
+		}
+		if _, err := io.Copy(writer, reader); err != nil {
+			return "", nil, err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return "", nil, err
+	}
+	if err := output.Close(); err != nil {
+		return "", nil, err
+	}
+	success = true
+	return output.Name(), cleanup, nil
+}
+
 type volumeEntry struct {
 	Kind   byte
 	Mode   int64
