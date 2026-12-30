@@ -81,11 +81,16 @@ func TestInspectCluster_DetectsForeignWorkloads(t *testing.T) {
 
 func TestInspectClusterStagedNamespaces(t *testing.T) {
 	nodes := "server-a Ready control-plane 15m v1.30.4+k3s1\n"
-	pods := "ace-core\nace-infra\nother-workloads\n"
+	pods := "ace-core\nace-infra\ncnpg-system\nother-workloads\n"
 	healthy, foreign, err := k3s.InspectCluster(context.Background(), fakeKubectl(nodes, pods, nil, nil),
-		"/etc/rancher/k3s/k3s.yaml", "ace-control", "ace-core", "ace-infra")
+		"/etc/rancher/k3s/k3s.yaml", "ace-control", "ace-core", "ace-infra", "cnpg-system")
 	if err != nil || !healthy || len(foreign) != 1 || foreign[0] != "other-workloads" {
 		t.Fatalf("inspect staged cluster: healthy=%t foreign=%v error=%v", healthy, foreign, err)
+	}
+	_, foreign, err = k3s.InspectCluster(context.Background(), fakeKubectl(nodes, pods, nil, nil),
+		"/etc/rancher/k3s/k3s.yaml", "ace-control", "ace-core", "ace-infra")
+	if err != nil || len(foreign) != 2 || foreign[0] != "cnpg-system" || foreign[1] != "other-workloads" {
+		t.Fatalf("inspect without staged CNPG: foreign=%v error=%v", foreign, err)
 	}
 }
 

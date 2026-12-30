@@ -893,6 +893,9 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			// before entering Install. A previous finalize can have deployed
 			// the product's split release namespaces before writing installed-state.
 			stagedNamespaces = productconfig.ProductNamespaces(opts.ChartNamespace)
+			if cnpg != nil {
+				stagedNamespaces = append(stagedNamespaces, CNPGNamespace)
+			}
 		}
 		healthy, foreignNamespaces, inspectErr := k3s.InspectCluster(ctx, o.ClusterRun, opts.KubeconfigPath, opts.ChartNamespace, stagedNamespaces...)
 		if inspectErr != nil {
