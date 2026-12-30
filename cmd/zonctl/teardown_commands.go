@@ -216,7 +216,9 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 	}
 
 	if opts.dryRun {
-		return finish(result, "succeeded", 0, "factory-reset: recovery inputs verified (dry run)", nil)
+		result.Confirmation = &confirmation{Mode: "non-interactive", AcknowledgedDataLoss: true, Token: opts.confirm}
+		data, _ := json.Marshal(map[string]any{"dataLossAcknowledged": true, "backupVerified": backupVerified})
+		return finish(result, "succeeded", 0, "factory-reset: recovery inputs verified (dry run)", data)
 	}
 	ops := k3s.DefaultOps()
 	miniAppsDataDir := hostdirs.MiniAppsDataDir

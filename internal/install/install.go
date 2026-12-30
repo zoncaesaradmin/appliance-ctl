@@ -1403,6 +1403,9 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		if err := verifyPortableWriterFence(ctx, o.HelmRun, opts.KubeconfigPath); err != nil {
 			return nil, checks, err
 		}
+		if err := o.restorePortableSecrets(ctx, opts); err != nil {
+			return nil, checks, err
+		}
 	}
 	if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, helm.RestrictedNamespaceLabels()); err != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: prepare infrastructure namespace: %w", err), runRollbacks())

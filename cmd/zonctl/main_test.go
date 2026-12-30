@@ -325,6 +325,16 @@ func TestRun_FactoryResetRequiresFullConfirmation(t *testing.T) {
 	}
 }
 
+func TestRun_FactoryResetDryRunReportsConfirmation(t *testing.T) {
+	stateDir := t.TempDir()
+	out, code := captureStdout(t, func() int {
+		return run([]string{"factory-reset", "--output", "json", "--state-dir", stateDir, "--dry-run", "--confirm", "fixture", "--acknowledge-data-loss", "--force-data-loss"})
+	})
+	if code != 0 || !strings.Contains(out, "recovery inputs verified (dry run)") || !strings.Contains(out, `"confirmation"`) {
+		t.Fatalf("dry run failed: %d %s", code, out)
+	}
+}
+
 func TestRun_MutatingCommandWritesJournal(t *testing.T) {
 	stateDir := t.TempDir()
 

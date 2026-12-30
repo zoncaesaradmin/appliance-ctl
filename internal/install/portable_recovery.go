@@ -149,7 +149,9 @@ func verifyPortableWriterFence(ctx context.Context, run cli.Runner, kubeconfig s
 	return nil
 }
 
-func (o *Orchestrator) restorePortableRuntime(ctx context.Context, opts Options, image string) error {
+// Seed identity keys before any Helm release prerequisites can generate a new
+// appliance-keys Secret (including the infrastructure-only release).
+func (o *Orchestrator) restorePortableSecrets(ctx context.Context, opts Options) error {
 	runtime := *opts.BootstrapRuntimeState
 	for _, s := range runtime.Secrets {
 		if s.Namespace == productconfig.InfrastructureNamespace || s.Name == "appliance-tls" || s.Name == "channel-integration-runtime" {
@@ -159,9 +161,11 @@ func (o *Orchestrator) restorePortableRuntime(ctx context.Context, opts Options,
 			return err
 		}
 	}
-	if err := recoveryset.RestoreRuntimeSecrets(ctx, o.HelmRun, opts.KubeconfigPath, runtime); err != nil {
-		return err
-	}
+	return recoveryset.RestoreRuntimeSecrets(ctx, o.HelmRun, opts.KubeconfigPath, runtime)
+}
+
+func (o *Orchestrator) restorePortableRuntime(ctx context.Context, opts Options, image string) error {
+	runtime := *opts.BootstrapRuntimeState
 	if err := recoveryset.RestoreRuntimeTrees(opts.BootstrapRuntimeRoot, runtime); err != nil {
 		return err
 	}
