@@ -1587,6 +1587,12 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, helm.PrivilegedNamespaceLabels()); err != nil {
 				return nil, checks, err
 			}
+			// The migration creates a credential replica before the apps chart
+			// runs. Reserve the namespace for that chart before those resources exist.
+			if err := helm.EnsureHelmNamespaceOwnership(ctx, o.HelmRun, opts.KubeconfigPath,
+				productconfig.GeoNamespace, rolloutsets.AceAppsReleaseName, opts.ChartNamespace); err != nil {
+				return nil, checks, err
+			}
 			if _, err := helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret); err != nil {
 				return nil, checks, err
 			}
