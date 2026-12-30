@@ -1427,6 +1427,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				installCloudflared = func(cloudflared.InstallSpec) (func() error, error) { return func() error { return nil }, nil }
 			}
 			cloudflaredRollback, err = installCloudflared(cloudflared.InstallSpec{
+				NodeName:         opts.NodeName,
 				SourceBinaryPath: resolved.CloudflaredBinaryPath,
 				BinaryDestPath:   opts.CloudflaredBinaryDestPath,
 				UnitPath:         opts.CloudflaredUnitPath,

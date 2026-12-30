@@ -52,7 +52,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/sh -c 'set -eu; chain=ZON-CLOUDFLARED-ORIGIN; post_chain=ZON-CLOUDFLARED-ORIGIN-POST; iptables=/usr/sbin/iptables; kubectl=/usr/local/bin/kubectl; "$iptables" -t nat -N "$chain" 2>/dev/null || true; "$iptables" -t nat -N "$post_chain" 2>/dev/null || true; while :; do pod_ip=$(KUBECONFIG=/etc/rancher/k3s/k3s.yaml "$kubectl" -n kube-system get pods -l svccontroller.k3s.cattle.io/svcname=traefik --field-selector=status.phase=Running -o jsonpath="{.items[0].status.podIP}" 2>/dev/null || true); case "$pod_ip" in *.*.*.*) ;; *) pod_ip="" ;; esac; if [ -n "$pod_ip" ] && { [ "$pod_ip" != "${last_pod_ip:-}" ] || ! "$iptables" -t nat -C OUTPUT -j "$chain" 2>/dev/null || ! "$iptables" -t nat -C POSTROUTING -j "$post_chain" 2>/dev/null; }; then "$iptables" -t nat -F "$chain"; "$iptables" -t nat -F "$post_chain"; while "$iptables" -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done; while "$iptables" -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done; "$iptables" -t nat -A "$chain" -p tcp -d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT --to-destination "$pod_ip:80"; "$iptables" -t nat -A "$post_chain" -s 127.0.0.1 -d "$pod_ip" -p tcp --dport 80 -j MASQUERADE; "$iptables" -t nat -I OUTPUT 1 -j "$chain"; "$iptables" -t nat -I POSTROUTING 1 -j "$post_chain"; last_pod_ip="$pod_ip"; fi; sleep 5; done'
+ExecStart=/bin/sh -c 'set -eu; chain=ZON-CLOUDFLARED-ORIGIN; post_chain=ZON-CLOUDFLARED-ORIGIN-POST; iptables=/usr/sbin/iptables; kubectl=/usr/local/bin/kubectl; "$iptables" -t nat -N "$chain" 2>/dev/null || true; "$iptables" -t nat -N "$post_chain" 2>/dev/null || true; while :; do pod_ip=$(KUBECONFIG=/etc/rancher/k3s/k3s.yaml "$kubectl" -n kube-system get pods -l svccontroller.k3s.cattle.io/svcname=traefik --field-selector=status.phase=Running,spec.nodeName=__ZON_LOCAL_NODE__ -o jsonpath="{.items[0].status.podIP}" 2>/dev/null || true); case "$pod_ip" in *.*.*.*) ;; *) pod_ip="" ;; esac; if [ -n "$pod_ip" ] && { [ "$pod_ip" != "${last_pod_ip:-}" ] || ! "$iptables" -t nat -C OUTPUT -j "$chain" 2>/dev/null || ! "$iptables" -t nat -C POSTROUTING -j "$post_chain" 2>/dev/null; }; then "$iptables" -t nat -F "$chain"; "$iptables" -t nat -F "$post_chain"; while "$iptables" -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done; while "$iptables" -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done; "$iptables" -t nat -A "$chain" -p tcp -d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT --to-destination "$pod_ip:80"; "$iptables" -t nat -A "$post_chain" -s 127.0.0.1 -d "$pod_ip" -p tcp --dport 80 -j MASQUERADE; "$iptables" -t nat -I OUTPUT 1 -j "$chain"; "$iptables" -t nat -I POSTROUTING 1 -j "$post_chain"; last_pod_ip="$pod_ip"; fi; sleep 5; done'
 ExecStop=/bin/sh -c 'set +e; chain=ZON-CLOUDFLARED-ORIGIN; post_chain=ZON-CLOUDFLARED-ORIGIN-POST; iptables=/usr/sbin/iptables; while "$iptables" -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done; while "$iptables" -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done; "$iptables" -t nat -F "$chain" 2>/dev/null; "$iptables" -t nat -F "$post_chain" 2>/dev/null; "$iptables" -t nat -X "$chain" 2>/dev/null; "$iptables" -t nat -X "$post_chain" 2>/dev/null; exit 0'
 
 [Install]
@@ -61,8 +61,10 @@ WantedBy=multi-user.target
 )
 
 var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]+$`)
+var nodeNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 
 type InstallSpec struct {
+	NodeName         string
 	SourceBinaryPath string
 	BinaryDestPath   string
 	UnitPath         string
@@ -82,8 +84,13 @@ func RenderUnit(binaryPath, tokenPath string) string {
 // the current Traefik ServiceLB pod, refreshing the pod IP across restarts and
 // masquerading the loopback source in POSTROUTING for the pod network; the
 // public tunnel configuration remains unchanged.
-func RenderOriginUnit() string {
-	return originUnitTemplate
+func RenderOriginUnit(nodeName string) (string, error) {
+	if !nodeNamePattern.MatchString(nodeName) {
+		return "", fmt.Errorf("cloudflared: a valid local Kubernetes node name is required")
+	}
+	// ServiceLB runs on every embedded-etcd server. The connector must use
+	// its local ServiceLB pod, whose pod IP is reachable from this host.
+	return strings.ReplaceAll(originUnitTemplate, "__ZON_LOCAL_NODE__", nodeName), nil
 }
 
 // InstallOrUpdate installs the verified connector and protected token, then
@@ -92,6 +99,10 @@ func RenderOriginUnit() string {
 func InstallOrUpdate(spec InstallSpec) (func() error, error) {
 	if strings.TrimSpace(spec.SourceBinaryPath) == "" || strings.TrimSpace(spec.BinaryDestPath) == "" || strings.TrimSpace(spec.UnitPath) == "" || strings.TrimSpace(spec.UnitName) == "" || strings.TrimSpace(spec.TokenSourcePath) == "" || strings.TrimSpace(spec.TokenDestPath) == "" {
 		return nil, fmt.Errorf("cloudflared: sourceBinaryPath, binaryDestPath, unitPath, unitName, tokenSourcePath, and tokenDestPath are required")
+	}
+	originUnit, err := RenderOriginUnit(spec.NodeName)
+	if err != nil {
+		return nil, err
 	}
 	token, err := readProtectedToken(spec.TokenSourcePath)
 	if err != nil {
@@ -163,7 +174,7 @@ func InstallOrUpdate(spec InstallSpec) (func() error, error) {
 	// Replace the old port-forward unit with a narrow, release-owned NAT bridge.
 	// The bridge preserves the operator's fixed Cloudflare origin of
 	// http://127.0.0.1:80 while routing to the current K3s ServiceLB pod.
-	if err := lifecycle.WriteFileAtomic(originUnitPath, []byte(RenderOriginUnit()), 0o644); err != nil {
+	if err := lifecycle.WriteFileAtomic(originUnitPath, []byte(originUnit), 0o644); err != nil {
 		_ = rollback()
 		return nil, fmt.Errorf("cloudflared: write local origin unit: %w", err)
 	}

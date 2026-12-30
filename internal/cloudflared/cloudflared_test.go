@@ -23,7 +23,10 @@ func TestRenderUnitUsesPinnedTokenFile(t *testing.T) {
 }
 
 func TestRenderOriginUnitUsesScopedLocalRedirect(t *testing.T) {
-	unit := RenderOriginUnit()
+	unit, err := RenderOriginUnit("192-168-1-155")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
 		"Description=Zon appliance localhost origin redirect",
 		"Requires=k3s.service",
@@ -31,7 +34,7 @@ func TestRenderOriginUnitUsesScopedLocalRedirect(t *testing.T) {
 		"chain=ZON-CLOUDFLARED-ORIGIN",
 		"post_chain=ZON-CLOUDFLARED-ORIGIN-POST",
 		"-n kube-system get pods",
-		"status.phase=Running",
+		"status.phase=Running,spec.nodeName=192-168-1-155",
 		"-C OUTPUT -j \"$chain\"",
 		"-C POSTROUTING -j \"$post_chain\"",
 		"-d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT",
@@ -42,6 +45,9 @@ func TestRenderOriginUnitUsesScopedLocalRedirect(t *testing.T) {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("origin unit missing %q:\n%s", want, unit)
 		}
+	}
+	if _, err := RenderOriginUnit("bad;node"); err == nil {
+		t.Fatal("expected invalid node name to be rejected")
 	}
 	if strings.Contains(unit, "kubectl port-forward") {
 		t.Fatalf("origin unit must not use a kubectl port-forward:\n%s", unit)
