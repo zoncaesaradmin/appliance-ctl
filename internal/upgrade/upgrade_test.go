@@ -1565,9 +1565,13 @@ func TestUpgrade_AudienceOriginsAcrossLifecycleModes(t *testing.T) {
 					if contains(args, "nodes") && contains(args, "json") {
 						raw, err := json.Marshal(map[string]any{"items": []map[string]any{{
 							"metadata": map[string]any{"name": opts.NodeName, "uid": "test-node-uid", "labels": map[string]string{"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"}},
+							"spec":     map[string]string{"podCIDR": "10.44.0.0/24"},
 							"status":   map[string]any{"addresses": []map[string]string{{"type": "InternalIP", "address": address}}, "conditions": []map[string]string{{"type": "Ready", "status": "True"}}, "nodeInfo": map[string]string{"kubeletVersion": spec.k3sVersion}},
 						}}})
 						return string(raw), err
+					}
+					if contains(args, "pods") && contains(args, "svccontroller.k3s.cattle.io/svcname=traefik") {
+						return fmt.Sprintf(`{"items":[{"metadata":{"name":"svclb-traefik-pod","ownerReferences":[{"kind":"DaemonSet","name":"svclb-traefik-owner","controller":true}]},"spec":{"nodeName":%q},"status":{"podIP":"10.44.0.2","phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}`, opts.NodeName), nil
 					}
 					if contains(args, "--raw=/readyz") {
 						return "ok", nil

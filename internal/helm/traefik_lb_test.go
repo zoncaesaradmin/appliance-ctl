@@ -2,6 +2,7 @@ package helm_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -9,6 +10,35 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/helm"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostagent"
 )
+
+func TestEnsureTraefikServiceLBRecyclesFormerPodCIDR(t *testing.T) {
+	deleted := false
+	run := func(_ context.Context, _ string, args ...string) (string, error) {
+		command := strings.Join(args, " ")
+		switch {
+		case strings.Contains(command, "get nodes"):
+			return `{"items":[{"metadata":{"name":"node-a"},"spec":{"podCIDR":"10.44.3.0/24"}}]}`, nil
+		case strings.Contains(command, "get pods"):
+			ip := "10.44.2.2"
+			if deleted {
+				ip = "10.44.3.2"
+			}
+			return fmt.Sprintf(`{"items":[{"metadata":{"name":"svclb-traefik-pod","ownerReferences":[{"kind":"DaemonSet","name":"svclb-traefik-owner","controller":true}]},"spec":{"nodeName":"node-a"},"status":{"podIP":%q,"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}`, ip), nil
+		case strings.Contains(command, "delete pod svclb-traefik-pod"):
+			if deleted {
+				t.Fatal("recycled the replacement pod")
+			}
+			deleted = true
+			return "", nil
+		default:
+			t.Fatalf("unexpected command: %s", command)
+			return "", nil
+		}
+	}
+	if err := helm.EnsureTraefikServiceLB(t.Context(), run, "/tmp/kubeconfig", []string{"node-a"}); err != nil || !deleted {
+		t.Fatalf("stale ServiceLB was not repaired: deleted=%t err=%v", deleted, err)
+	}
+}
 
 func TestEnsureTraefikManagementExternalIPs_AddsMissingIP(t *testing.T) {
 	var patched string

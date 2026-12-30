@@ -1194,6 +1194,9 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		return nil, checks, failInstall(fmt.Errorf("install: %w", traefikTimeoutErr), runRollbacks())
 	}
 	if len(embeddedInventory.Nodes) > 0 {
+		if err := helm.EnsureTraefikServiceLB(ctx, o.HelmRun, opts.KubeconfigPath, embeddedInventory.NodeNames()); err != nil {
+			return nil, checks, failInstall(err, runRollbacks())
+		}
 		vipCheck, vipErr := helm.EnsureLANIngressVIP(ctx, o.HelmRun, opts.KubeconfigPath, helm.LANIngressVIP{
 			Address: opts.Deployment.LANIngressVIP(), Interface: opts.Deployment.LANIngressInterface(), ImageReference: resolved.LANVIPImageReference, Nodes: embeddedInventory.NodeNames(),
 		})

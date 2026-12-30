@@ -1236,6 +1236,14 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		return nil, checks, failErr
 	}
 	if len(embeddedInventory.Nodes) > 0 {
+		if err := helm.EnsureTraefikServiceLB(ctx, o.HelmRun, opts.KubeconfigPath, embeddedInventory.NodeNames()); err != nil {
+			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", err), func() []evidence.Check {
+				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+				return rollback()
+			})
+			checks = append(checks, rollbackChecks...)
+			return nil, checks, failErr
+		}
 		vipCheck, vipErr := helm.EnsureLANIngressVIP(ctx, o.HelmRun, opts.KubeconfigPath, helm.LANIngressVIP{
 			Address: opts.Deployment.LANIngressVIP(), Interface: opts.Deployment.LANIngressInterface(), ImageReference: resolved.LANVIPImageReference, Nodes: embeddedInventory.NodeNames(),
 		})
