@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -31,9 +32,20 @@ func TestDatabaseConnectionReplicaReplacesStalePassword(t *testing.T) {
 			payload, _ := json.Marshal(map[string]any{"data": map[string]string{"password": targetPassword, "dsn": targetDSN}})
 			return string(payload), nil
 		case strings.Contains(call, "patch secret controlplane-database-connection"):
+			if strings.Contains(call, sourcePassword) || strings.Contains(call, sourceDSN) {
+				t.Fatal("secret patch appeared in process arguments")
+			}
 			for i, arg := range args {
-				if arg == "-p" && i+1 < len(args) {
-					patched = args[i+1]
+				if arg == "--patch-file" && i+1 < len(args) {
+					info, err := os.Stat(args[i+1])
+					if err != nil || info.Mode().Perm() != 0600 {
+						t.Fatalf("secret patch file permissions: %v", err)
+					}
+					data, err := os.ReadFile(args[i+1])
+					if err != nil {
+						t.Fatal(err)
+					}
+					patched = string(data)
 				}
 			}
 			return "", nil

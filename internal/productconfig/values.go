@@ -33,11 +33,11 @@ type CNPGValues struct {
 	Instances      int
 	StorageSize    string
 	APIServerCIDRs []string
-	NodeNames      []string
 }
 
 type ValuesConfig struct {
 	CNPG                       *CNPGValues
+	InventoryNodes             []string
 	Profile                    string
 	Deployment                 *deploymentconfig.Config
 	ProfileCatalog             ProfileCatalog
@@ -56,6 +56,7 @@ type ValuesConfig struct {
 
 type resolvedValuesConfig struct {
 	cnpg                       *CNPGValues
+	inventoryNodes             []string
 	images                     ImageReferences
 	workloadValues             map[string]any
 	deployment                 *deploymentconfig.Config
@@ -189,10 +190,10 @@ func resolveValuesConfig(input ValuesConfig) (resolvedValuesConfig, error) {
 		return resolvedValuesConfig{}, fmt.Errorf("product config: CNPG values must be resolved from the verified deployment and inventory")
 	}
 	if input.Deployment.UsesMultipleReplicas() || input.Deployment.UsesClusteredMessaging() || input.Deployment.UsesDistributedBlob() {
-		if input.CNPG == nil || len(input.CNPG.NodeNames) < 2 {
-			return resolvedValuesConfig{}, fmt.Errorf("product config: multiple application replicas require a validated CNPG server inventory")
+		if len(input.InventoryNodes) < 2 {
+			return resolvedValuesConfig{}, fmt.Errorf("product config: multiple application replicas require a validated server inventory")
 		}
-		if err := input.Deployment.ValidateReplicaCapacity(len(input.CNPG.NodeNames)); err != nil {
+		if err := input.Deployment.ValidateReplicaCapacity(len(input.InventoryNodes)); err != nil {
 			return resolvedValuesConfig{}, err
 		}
 		if input.Deployment.Replicas("auth-service") > 1 && authServiceOTPDeliveryMode == "local" {
@@ -207,6 +208,7 @@ func resolveValuesConfig(input ValuesConfig) (resolvedValuesConfig, error) {
 		workloadValues:             workloadValues,
 		deployment:                 input.Deployment,
 		cnpg:                       input.CNPG,
+		inventoryNodes:             input.InventoryNodes,
 		images:                     images,
 		effectiveProfile:           effectiveProfile,
 		profileCatalog:             profileCatalog,
@@ -348,6 +350,7 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		automationRuntime = map[string]any{}
 	}
 	automationRuntime["enabled"] = HasCapabilityInCatalog(c.effectiveProfile, CapabilityAutomations, c.profileCatalog)
+	automationRuntime["sharedState"] = automationRuntime["enabled"] == true && c.images.Postgres != ""
 	values["automationRuntime"] = automationRuntime
 	channelIntegration, _ := values["channelIntegration"].(map[string]any)
 	if channelIntegration == nil {
@@ -669,6 +672,9 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		hostAgent = map[string]any{}
 	}
 	hostAgent["enabled"] = c.hostAgentEnabled
+	if c.hostAgentEnabled && len(c.inventoryNodes) > 1 {
+		hostAgent["perNode"] = true
+	}
 	imageConfig, _ := hostAgent["image"].(map[string]any)
 	if imageConfig == nil {
 		imageConfig = map[string]any{}
@@ -685,7 +691,7 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		values["workloads"] = c.workloadValues
 	}
 	if c.deployment.UsesClusteredMessaging() {
-		values["messaging"] = map[string]any{"replicas": 3}
+		values["messaging"] = map[string]any{"replicas": len(c.inventoryNodes)}
 	}
 	if c.deployment.UsesDistributedBlob() {
 		blob := values["blobStorage"].(map[string]any)
@@ -698,13 +704,13 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		persistence["size"] = c.deployment.BlobStorageSize()
 		blob["persistence"] = persistence
 	}
-	if len(c.workloadValues) != 0 || c.deployment.UsesDistributedBlob() {
-		if c.cnpg != nil && len(c.cnpg.NodeNames) > 1 {
+	if len(c.workloadValues) != 0 || c.deployment.UsesDistributedBlob() || c.hostAgentEnabled {
+		if len(c.inventoryNodes) > 1 {
 			placement, _ := values["placement"].(map[string]any)
 			if placement == nil {
 				placement = map[string]any{}
 			}
-			placement["replicaNodes"] = c.cnpg.NodeNames
+			placement["replicaNodes"] = c.inventoryNodes
 			values["placement"] = placement
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 )
 
@@ -46,5 +47,25 @@ func TestRequireNoEmbeddedEtcdNodeLifecycleRejectsExpandableNodeCommands(t *test
 	}
 	if err := requireNoEmbeddedEtcdNodeLifecycle(&state.InstalledState{Cluster: &state.Cluster{}}, "cluster-node-register"); err != nil {
 		t.Fatalf("legacy node command unexpectedly rejected: %v", err)
+	}
+}
+
+func TestRecoverySetProtectsEnrolledServer(t *testing.T) {
+	recovered := &state.InstalledState{
+		ApplianceInstanceID: "appliance-instance", ApplianceName: "zon", DNSZone: "example.test", InstalledVersion: "release",
+		Cluster: &state.Cluster{ID: "cluster", Nodes: []state.ClusterNode{{Name: "peer", NodeUID: "uid"}}},
+	}
+	peer := &clustertopology.BootstrapState{ClusterID: "cluster", ApplianceName: "zon", DNSZone: "example.test", LocalNode: "peer", NodeUID: "uid"}
+	if !recoverySetProtectsHost(recovered, recovered, nil) || !recoverySetProtectsHost(recovered, nil, peer) {
+		t.Fatal("verified backup rejected for bootstrap or enrolled peer")
+	}
+	peer.NodeUID = "replacement"
+	if recoverySetProtectsHost(recovered, nil, peer) || recoverySetProtectsHost(recovered, nil, nil) {
+		t.Fatal("unrelated host accepted")
+	}
+	other := *recovered
+	other.ApplianceInstanceID = "different"
+	if recoverySetProtectsHost(recovered, &other, nil) {
+		t.Fatal("unrelated appliance accepted")
 	}
 }

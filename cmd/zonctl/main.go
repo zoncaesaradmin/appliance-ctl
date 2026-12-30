@@ -47,7 +47,7 @@ const (
 	defaultK3sUnitName           = "k3s.service"
 	defaultPublicKeyPath         = "/etc/zon/keys/release-signing.pub"
 	defaultChartReleaseName      = "appliance"
-	defaultChartNamespace        = "ace-control"
+	defaultChartNamespace        = productconfig.DefaultControlPlaneNamespace
 )
 
 var defaultK3sCNIInterfaces = []string{"cni0", "flannel.1"}
@@ -107,6 +107,7 @@ type cliOptions struct {
 	recoverySetPath               string
 	preparedConfigurationArchive  string
 	recoveryDataOnly              bool
+	portableRecovery              bool
 	channelIntegrationRuntimeFile string
 	cloudflareTunnelTokenFile     string
 	authServiceOTPDeliveryMode    string
@@ -259,6 +260,7 @@ func run(args []string) int {
 	recoverySetPath := fs.String("recovery-set", "", "empty destination directory for a PostgreSQL recovery set (required by backup on PostgreSQL installations)")
 	preparedConfigurationArchive := fs.String("prepared-configuration-archive", "", "internal: sealed configuration archive supplied by the host-agent backup operation")
 	recoveryDataOnly := fs.Bool("recovery-data-only", false, "internal: create a clean-reinstall recovery set without the separate configuration archive")
+	portableRecovery := fs.Bool("portable-recovery", false, "create an encrypted full-appliance recovery set for fresh inventory recovery; requires --configuration-archive-key-file")
 	channelIntegrationRuntimeFile := fs.String("channel-integration-runtime-file", "", "protected JSON runtime descriptor for the channel-integrations capability")
 	cloudflareTunnelTokenFile := fs.String("cloudflare-tunnel-token-file", "", "protected Cloudflare Tunnel token file for local LAN installs; omit for cloud installs")
 	deploymentConfig := fs.String("deployment-config", "", "non-secret deployment policy as JSON; omit to preserve current defaults")
@@ -341,6 +343,7 @@ func run(args []string) int {
 		recoverySetPath:               *recoverySetPath,
 		preparedConfigurationArchive:  *preparedConfigurationArchive,
 		recoveryDataOnly:              *recoveryDataOnly,
+		portableRecovery:              *portableRecovery,
 		channelIntegrationRuntimeFile: *channelIntegrationRuntimeFile,
 		cloudflareTunnelTokenFile:     *cloudflareTunnelTokenFile,
 		authServiceOTPDeliveryMode:    *authServiceOTPDeliveryMode,

@@ -81,6 +81,9 @@ func runBackup(ctx context.Context, opts cliOptions, logger *slog.Logger, result
 		return runPostgresRecoveryBackup(ctx, opts, installed, logger, result)
 	}
 
+	if opts.portableRecovery {
+		return finish(result, "failed", 1, "portable recovery requires an installed PostgreSQL appliance", nil)
+	}
 	ops := k3s.DefaultOps()
 	worker, inferenceWorker := localWorkerReceipt(installed, opts.nodeName)
 	var manifest *backup.Manifest

@@ -1082,7 +1082,19 @@ func ensureSecretDataReplicaNamed(ctx context.Context, run cli.Runner, kubeconfi
 		if err != nil {
 			return prepared, fmt.Errorf("helm: marshal %s replica patch: %w", description, err)
 		}
-		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", targetNamespace, "patch", "secret", targetName, "--type", "merge", "-p", string(body)); err != nil {
+		patch, err := os.CreateTemp("", "zon-secret-replica-*.json")
+		if err != nil {
+			return prepared, err
+		}
+		defer os.Remove(patch.Name())
+		if _, err := patch.Write(body); err != nil {
+			_ = patch.Close()
+			return prepared, err
+		}
+		if err := patch.Close(); err != nil {
+			return prepared, err
+		}
+		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", targetNamespace, "patch", "secret", targetName, "--type", "merge", "--patch-file", patch.Name()); err != nil {
 			return prepared, fmt.Errorf("helm: update %s replica: %w", description, err)
 		}
 		prepared.cleanups = append(prepared.cleanups, func() error {

@@ -144,6 +144,35 @@ func ChecksumFile(path string) (string, error) {
 // VerifyFiles confirms every declared member is still inside root and has the
 // exact digest in the manifest. The database artifact is deliberately checked
 // here too; restore adapters must call this before touching a target.
+// DeclaresArtifact is used by restore entry points before reading a separate
+// piece of the recovery set, including the appliance identity receipt.
+func (m Manifest) DeclaresArtifact(path string) bool {
+	for _, artifact := range m.Artifacts {
+		if artifact.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+// regularArtifactPath rejects symlinked descendants, including parent
+// directories. Backup roots may be selected by the operator.
+func regularArtifactPath(root, relative string) (string, error) {
+	if !filepath.IsLocal(relative) || relative == "." || filepath.Clean(relative) != relative {
+		return "", fmt.Errorf("recovery set: unsafe artifact path %q", relative)
+	}
+	current := root
+	components := strings.Split(relative, string(filepath.Separator))
+	for index, component := range components {
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if err != nil || (index < len(components)-1 && !info.IsDir()) || (index == len(components)-1 && !info.Mode().IsRegular()) {
+			return "", fmt.Errorf("recovery set: artifact %q is missing or has an unsafe path", relative)
+		}
+	}
+	return current, nil
+}
+
 func VerifyFiles(root string, m Manifest) error {
 	if err := m.Validate(); err != nil {
 		return err
@@ -152,20 +181,19 @@ func VerifyFiles(root string, m Manifest) error {
 	if m.ConfigurationArchive != "" {
 		entries = append(entries, Artifact{Path: m.ConfigurationArchive, SHA256: m.ConfigurationSHA256})
 	}
+	seen := map[string]bool{}
 	for _, entry := range entries {
-		if entry.Path == "" || filepath.IsAbs(entry.Path) || strings.HasPrefix(filepath.Clean(entry.Path), ".."+string(filepath.Separator)) {
-			return fmt.Errorf("recovery set: unsafe artifact path %q", entry.Path)
+		if seen[entry.Path] {
+			return fmt.Errorf("recovery set: duplicate artifact %q", entry.Path)
 		}
-		path := filepath.Join(root, entry.Path)
-		info, err := os.Lstat(path)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return fmt.Errorf("recovery set: artifact %q is missing or not a regular file", entry.Path)
+		seen[entry.Path] = true
+		path, err := regularArtifactPath(root, entry.Path)
+		if err != nil {
+			return err
 		}
-		if entry.SHA256 != "" {
-			sum, err := ChecksumFile(path)
-			if err != nil || sum != entry.SHA256 {
-				return fmt.Errorf("recovery set: artifact checksum mismatch for %q", entry.Path)
-			}
+		sum, err := ChecksumFile(path)
+		if err != nil || sum != entry.SHA256 {
+			return fmt.Errorf("recovery set: artifact checksum mismatch for %q", entry.Path)
 		}
 	}
 	return nil

@@ -23,8 +23,8 @@ func AceAppCoreOverlay() map[string]any {
 	return overlay
 }
 
-func AceAppsOverlay() map[string]any {
-	return rolloutOverlay(false, false, false, true, false, true)
+func AceAppsOverlay(geoEnabled bool) map[string]any {
+	return rolloutOverlay(false, false, false, true, false, geoEnabled)
 }
 
 func DNSSupportOverlay() map[string]any {

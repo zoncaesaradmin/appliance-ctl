@@ -130,14 +130,14 @@ func TestWaitCNPGRequiresDistinctReadyNodes(t *testing.T) {
 	}
 }
 
-func TestEnsureCNPGCoreDNSUsesInventoryAndChecksPlacement(t *testing.T) {
+func TestEnsureInventoryCoreDNSUsesInventoryAndChecksPlacement(t *testing.T) {
 	ctx := context.Background()
 	neverRun := func(_ context.Context, _ string, _ ...string) (string, error) {
-		t.Fatal("single-node or legacy database must preserve the existing CoreDNS configuration")
+		t.Fatal("single-node or legacy topology must preserve the existing CoreDNS configuration")
 		return "", nil
 	}
-	for _, selection := range []*CNPGSelection{nil, {Inventory: clustertopology.Inventory{Nodes: []clustertopology.Node{{Name: "node-a"}}}}} {
-		if checks, err := EnsureCNPGCoreDNS(ctx, neverRun, "kubeconfig", selection); err != nil || len(checks) != 0 {
+	for _, selection := range []clustertopology.Inventory{{}, {Nodes: []clustertopology.Node{{Name: "node-a"}}}} {
+		if checks, err := EnsureInventoryCoreDNS(ctx, neverRun, "kubeconfig", selection); err != nil || len(checks) != 0 {
 			t.Fatalf("unexpected single-node CoreDNS result: %v, %v", checks, err)
 		}
 	}
@@ -153,9 +153,9 @@ func TestEnsureCNPGCoreDNSUsesInventoryAndChecksPlacement(t *testing.T) {
 		{"unready pod", []string{"a", "b", "c"}, "a True\nb True\nc False\n", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			selection := &CNPGSelection{}
+			selection := clustertopology.Inventory{}
 			for _, node := range test.nodeNames {
-				selection.Inventory.Nodes = append(selection.Inventory.Nodes, clustertopology.Node{Name: node})
+				selection.Nodes = append(selection.Nodes, clustertopology.Node{Name: node})
 			}
 			desired := strconv.Itoa(len(test.nodeNames))
 			var scaled bool
@@ -168,8 +168,8 @@ func TestEnsureCNPGCoreDNSUsesInventoryAndChecksPlacement(t *testing.T) {
 				case strings.Contains(command, "scale deployment/coredns --replicas="+desired):
 					scaled = true
 					return "", nil
-				case strings.Contains(command, "get deployment coredns"):
-					return desired + " " + desired, nil
+				case strings.Contains(command, "rollout status deployment/coredns"):
+					return "", nil
 				case strings.Contains(command, "get pods -l k8s-app=kube-dns"):
 					return test.placement, nil
 				default:
@@ -177,7 +177,7 @@ func TestEnsureCNPGCoreDNSUsesInventoryAndChecksPlacement(t *testing.T) {
 					return "", nil
 				}
 			}
-			_, err := EnsureCNPGCoreDNS(ctx, run, "kubeconfig", selection)
+			_, err := EnsureInventoryCoreDNS(ctx, run, "kubeconfig", selection)
 			if !scaled || (err != nil) != test.wantErr {
 				t.Fatalf("scaled=%t, err=%v, wantErr=%t", scaled, err, test.wantErr)
 			}
@@ -215,7 +215,7 @@ func TestApplicationReplicaPlacementAfterReplacement(t *testing.T) {
 				t.Fatalf("unexpected command: %s", joined)
 				return "", nil
 			}
-			checks, err := VerifyApplicationReplicaPlacement(context.Background(), run, "fixture", configuration, selection)
+			checks, err := VerifyApplicationReplicaPlacement(context.Background(), run, "fixture", configuration, selection.Inventory, Resolved{EffectiveProfile: "core"})
 			if (err == nil) != scenario.success || len(checks) != 1 {
 				t.Fatalf("checks=%+v error=%v", checks, err)
 			}

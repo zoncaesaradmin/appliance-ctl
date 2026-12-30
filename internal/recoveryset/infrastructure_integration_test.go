@@ -1,0 +1,465 @@
+package recoveryset
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/minio/minio-go/v7/pkg/tags"
+	"github.com/nats-io/nats.go"
+)
+
+func localPort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	return port
+}
+func waitLocal(t *testing.T, fn func() error) {
+	t.Helper()
+	deadline := time.Now().Add(45 * time.Second)
+	var err error
+	for time.Now().Before(deadline) {
+		if err = fn(); err == nil {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatal(err)
+}
+func startLocal(t *testing.T, binary string, env []string, args ...string) *exec.Cmd {
+	t.Helper()
+	out, err := os.CreateTemp(t.TempDir(), "process-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, args...)
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Start(); err != nil {
+		out.Close()
+		t.Fatal(err)
+	}
+	out.Close()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd
+}
+func TestNativeJetStreamMigration(t *testing.T) {
+	binary := os.Getenv("ZON_TEST_NATS_SERVER")
+	if binary == "" {
+		t.Skip("set ZON_TEST_NATS_SERVER to the pinned binary")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	oldPort := localPort(t)
+	startLocal(t, binary, nil, "-a", "127.0.0.1", "-p", fmt.Sprint(oldPort), "-js", "-sd", filepath.Join(root, "old"))
+	var old *nats.Conn
+	waitLocal(t, func() error {
+		var err error
+		old, err = nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", oldPort))
+		return err
+	})
+	defer old.Close()
+	js, err := old.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = js.AddStream(&nats.StreamConfig{Name: "identity", Subjects: []string{"event.identity.>"}, Storage: nats.FileStorage, MaxAge: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"consumed", "pending"} {
+		if _, err := js.Publish("event.identity.test", []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = js.AddConsumer("identity", &nats.ConsumerConfig{Durable: "durable", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "event.identity.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("event.identity.test", "durable", nats.Bind("identity", "durable"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := sub.Fetch(1, nats.MaxWait(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := msgs[0].AckSync(); err != nil {
+		t.Fatal(err)
+	}
+	sub.Unsubscribe()
+	backup := filepath.Join(root, "backup")
+	if err := os.Mkdir(backup, 0700); err != nil {
+		t.Fatal(err)
+	}
+	artifacts, err := ExportMessaging(ctx, old, backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(artifacts) != 2 {
+		t.Fatalf("unexpected artifacts: %v", artifacts)
+	}
+	// Same-node recovery uses the same snapshot with the singleton replica
+	// policy and must preserve the durable acknowledgement position.
+	if err := resetMessaging(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreMessaging(ctx, old, backup, 1); err != nil {
+		t.Fatalf("singleton restore: %v", err)
+	}
+	singleton, err := js.StreamInfo("identity")
+	if err != nil || singleton.Config.Replicas != 1 || singleton.State.Msgs != 2 {
+		t.Fatalf("singleton stream state: %+v, %v", singleton, err)
+	}
+	singletonConsumer, err := js.ConsumerInfo("identity", "durable")
+	if err != nil || singletonConsumer.AckFloor.Stream != 1 {
+		t.Fatalf("singleton durable state: %+v, %v", singletonConsumer, err)
+	}
+	var clients, routes [3]int
+	var natsMembers [3]*exec.Cmd
+	var natsConfigs [3]string
+	for i := range clients {
+		clients[i], routes[i] = localPort(t), localPort(t)
+	}
+	var routeURLs []string
+	for _, p := range routes {
+		routeURLs = append(routeURLs, fmt.Sprintf("nats://127.0.0.1:%d", p))
+	}
+	for i := range clients {
+		config := fmt.Sprintf("server_name: node%d\nport: %d\njetstream {store_dir: %q}\ncluster {name: test, listen: 127.0.0.1:%d, routes: [%s]}\n", i, clients[i], filepath.Join(root, fmt.Sprintf("node%d", i)), routes[i], strings.Join(routeURLs, ","))
+		path := filepath.Join(root, fmt.Sprintf("node%d.conf", i))
+		if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		natsConfigs[i] = path
+		natsMembers[i] = startLocal(t, binary, nil, "-c", path)
+	}
+	var target *nats.Conn
+	waitLocal(t, func() error {
+		var err error
+		var endpoints []string
+		for _, port := range clients {
+			endpoints = append(endpoints, fmt.Sprintf("nats://127.0.0.1:%d", port))
+		}
+		target, err = nats.Connect(strings.Join(endpoints, ","), nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond))
+		return err
+	})
+	defer target.Close()
+	targetJS, err := target.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitLocal(t, func() error { _, err := targetJS.AccountInfo(); return err })
+	if err := RestoreMessaging(ctx, target, backup, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreMessaging(ctx, target, backup, 3); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	info, err := targetJS.StreamInfo("identity")
+	if err != nil || info.Config.Replicas != 3 {
+		t.Fatalf("replicas: %v", err)
+	}
+	restored, err := targetJS.PullSubscribe("event.identity.test", "durable", nats.Bind("identity", "durable"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []*nats.Msg
+	waitLocal(t, func() error {
+		var err error
+		got, err = restored.Fetch(1, nats.MaxWait(time.Second))
+		return err
+	})
+	if len(got) != 1 || string(got[0].Data) != "pending" {
+		t.Fatal("pending delivery lost")
+	}
+	restored.Unsubscribe()
+	// Prove both the recovered identity data and new acknowledged writes
+	// survive sequential member losses, including the active stream leader.
+	check, err := targetJS.AddStream(&nats.StreamConfig{Name: "recovery_failover", Subjects: []string{"recovery.member.>"}, Storage: nats.FileStorage, Replicas: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var leader int
+	if check.Cluster == nil {
+		t.Fatal("missing stream cluster")
+	}
+	if _, err := fmt.Sscanf(check.Cluster.Leader, "node%d", &leader); err != nil || leader < 0 || leader >= len(natsMembers) {
+		t.Fatalf("invalid leader %s", check.Cluster.Leader)
+	}
+	expected := []string{}
+	for i := 0; i < len(natsMembers); i++ {
+		member := (leader + i) % len(natsMembers)
+		t.Logf("NATS member %d stopped", member)
+		if err := natsMembers[member].Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = natsMembers[member].Wait()
+		value := fmt.Sprintf("acknowledged-while-member-%d-offline", member)
+		waitLocal(t, func() error {
+			info, err := targetJS.StreamInfo("recovery_failover")
+			if err != nil {
+				return err
+			}
+			if info.Cluster == nil || info.Cluster.Leader == "" || info.Cluster.Leader == fmt.Sprintf("node%d", member) {
+				return fmt.Errorf("stream has not elected a surviving leader")
+			}
+			_, err = targetJS.Publish("recovery.member.write", []byte(value), nats.MsgId(value))
+			return err
+		})
+		expected = append(expected, value)
+		for index, value := range expected {
+			message, err := targetJS.GetMsg("recovery_failover", uint64(index+1))
+			if err != nil || string(message.Data) != value {
+				t.Fatalf("acknowledged message %d lost: %v", index+1, err)
+			}
+		}
+		natsMembers[member] = startLocal(t, binary, nil, "-c", natsConfigs[member])
+		waitLocal(t, func() error {
+			info, err := targetJS.StreamInfo("recovery_failover")
+			if err != nil {
+				return err
+			}
+			if info.Cluster == nil || len(info.Cluster.Replicas) != 2 {
+				return fmt.Errorf("stream membership not restored")
+			}
+			for _, peer := range info.Cluster.Replicas {
+				if !peer.Current || peer.Offline || peer.Lag != 0 {
+					return fmt.Errorf("peer %s has not caught up", peer.Name)
+				}
+			}
+			return nil
+		})
+		t.Logf("NATS member %d rejoined; %d acknowledged messages present", member, len(expected))
+	}
+	// Export from the three-server provider and recover the same durable state
+	// onto a fresh singleton store with its own replica policy.
+	reverse := filepath.Join(root, "cluster-backup")
+	if err := os.Mkdir(reverse, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportMessaging(ctx, target, reverse); err != nil {
+		t.Fatal(err)
+	}
+	if err := resetMessaging(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreMessaging(ctx, old, reverse, 1); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.StreamInfo("identity")
+	if err != nil || stream.Config.Replicas != 1 || stream.State.Msgs != 2 {
+		t.Fatalf("reverse stream: %+v %v", stream, err)
+	}
+	consumer, err := js.ConsumerInfo("identity", "durable")
+	if err != nil || consumer.AckFloor.Stream != 1 {
+		t.Fatalf("reverse durable: %+v %v", consumer, err)
+	}
+	for index, value := range expected {
+		message, err := js.GetMsg("recovery_failover", uint64(index+1))
+		if err != nil || string(message.Data) != value {
+			t.Fatalf("reverse recovery lost acknowledged failover message %d: %v", index+1, err)
+		}
+	}
+}
+func TestLogicalBlobMigration(t *testing.T) {
+	binary := os.Getenv("ZON_TEST_MINIO")
+	if binary == "" {
+		t.Skip("set ZON_TEST_MINIO to the pinned binary")
+	}
+	root := t.TempDir()
+	env := []string{"MINIO_ROOT_USER=zon-test-user", "MINIO_ROOT_PASSWORD=zon-test-secret-local", "MINIO_BROWSER=off", "MINIO_UPDATE=off", "MINIO_ROOTDISK_THRESHOLD_SIZE=1B", "MINIO_STORAGE_CLASS_STANDARD=EC:1", "MINIO_STORAGE_CLASS_RRS=EC:1"}
+	oldPort := localPort(t)
+	startLocal(t, binary, env[:len(env)-2], "server", "--address", fmt.Sprintf("127.0.0.1:%d", oldPort), "--console-address", fmt.Sprintf("127.0.0.1:%d", localPort(t)), filepath.Join(root, "old"))
+	client := func(p int) *minio.Client {
+		c, err := minio.New(fmt.Sprintf("127.0.0.1:%d", p), &minio.Options{Creds: credentials.NewStaticV4("zon-test-user", "zon-test-secret-local", ""), Region: "us-east-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	ctx := context.Background()
+	old := client(oldPort)
+	waitLocal(t, func() error { _, err := old.ListBuckets(ctx); return err })
+	if err := old.MakeBucket(ctx, "appliance", minio.MakeBucketOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	bucketTags, err := tags.MapToBucketTags(map[string]string{"environment": "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.SetBucketTagging(ctx, "appliance", bucketTags); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{"files/a b.txt": "first", "nested/other": "second"} {
+		_, err := old.PutObject(ctx, "appliance", key, strings.NewReader(value), int64(len(value)), minio.PutObjectOptions{ContentType: "text/plain", UserMetadata: map[string]string{"test": "value"}, UserTags: map[string]string{"kind": "test"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	backup := filepath.Join(root, "backup")
+	if err := os.Mkdir(backup, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportBlobObjects(ctx, old, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := resetBlobObjects(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreBlobObjects(ctx, old, backup); err != nil {
+		t.Fatalf("singleton blob restore: %v", err)
+	}
+	if err := RestoreBlobObjects(ctx, old, backup); err != nil {
+		t.Fatalf("singleton blob restore retry: %v", err)
+	}
+	var ports, console [3]int
+	var minioMembers [3]*exec.Cmd
+	var minioArgs [3][]string
+	var endpoints []string
+	for i := range ports {
+		ports[i], console[i] = localPort(t), localPort(t)
+		dir := filepath.Join(root, fmt.Sprintf("disk%d", i))
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		endpoints = append(endpoints, fmt.Sprintf("http://127.0.0.1:%d%s", ports[i], dir))
+	}
+	for i := range ports {
+		minioArgs[i] = append([]string{"server", "--address", fmt.Sprintf("127.0.0.1:%d", ports[i]), "--console-address", fmt.Sprintf("127.0.0.1:%d", console[i])}, endpoints...)
+		minioMembers[i] = startLocal(t, binary, env, minioArgs[i]...)
+	}
+	target := client(ports[0])
+	waitLocal(t, func() error { _, err := target.ListBuckets(ctx); return err })
+	if err := RestoreBlobObjects(ctx, target, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreBlobObjects(ctx, target, backup); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	object, err := target.GetObject(ctx, "appliance", "files/a b.txt", minio.GetObjectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer object.Close()
+	data, err := io.ReadAll(object)
+	if err != nil || string(data) != "first" {
+		t.Fatalf("restored: %q %v", data, err)
+	}
+	restoredTags, err := target.GetBucketTagging(ctx, "appliance")
+	if err != nil || restoredTags.ToMap()["environment"] != "test" {
+		t.Fatalf("bucket tags not restored: %v, %v", restoredTags, err)
+	}
+	stat, err := target.StatObject(ctx, "appliance", "files/a b.txt", minio.StatObjectOptions{})
+	if err != nil || stat.ContentType != "text/plain" || stat.Metadata.Get("X-Amz-Meta-Test") != "value" {
+		t.Fatalf("metadata %v %v", stat.UserMetadata, err)
+	}
+	expectedObjects := map[string]string{"files/a b.txt": "first", "nested/other": "second"}
+	verifyObjects := func(c *minio.Client) error {
+		for key, want := range expectedObjects {
+			operation, cancel := context.WithTimeout(ctx, 5*time.Second)
+			object, err := c.GetObject(operation, "appliance", key, minio.GetObjectOptions{})
+			if err != nil {
+				cancel()
+				return fmt.Errorf("read %s: %w", key, err)
+			}
+			contents, err := io.ReadAll(object)
+			object.Close()
+			cancel()
+			if err != nil {
+				return fmt.Errorf("read %s: %w", key, err)
+			}
+			if string(contents) != want {
+				return fmt.Errorf("object %s content mismatch", key)
+			}
+		}
+		return nil
+	}
+	t.Run("sequential-member-failover", func(sub *testing.T) {
+		healClient := os.Getenv("ZON_TEST_MINIO_HEAL_CLIENT")
+		if healClient == "" {
+			sub.Skip("set ZON_TEST_MINIO_HEAL_CLIENT to a compatible client with recursive healing support")
+		}
+		for i := range minioMembers {
+			t.Logf("MinIO member %d stopped", i)
+			if err := minioMembers[i].Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = minioMembers[i].Wait()
+			survivor := client(ports[(i+1)%len(ports)])
+			waitLocal(t, func() error { return verifyObjects(survivor) })
+			key, value := fmt.Sprintf("failover/member-%d", i), fmt.Sprintf("acknowledged-while-member-%d-offline", i)
+			waitLocal(t, func() error {
+				operation, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				_, err := survivor.PutObject(operation, "appliance", key, strings.NewReader(value), int64(len(value)), minio.PutObjectOptions{})
+				return err
+			})
+			expectedObjects[key] = value
+			waitLocal(t, func() error { return verifyObjects(survivor) })
+			minioMembers[i] = startLocal(t, binary, env, minioArgs[i]...)
+			recoveredMember := client(ports[i])
+			waitLocal(t, func() error { return verifyObjects(recoveredMember) })
+			// Endpoint availability alone does not prove degraded-write shards
+			// have been rebuilt. Heal the test bucket and confirm the restored
+			// member has its local shard metadata before the next fault.
+			operation, cancel := context.WithTimeout(ctx, 90*time.Second)
+			heal := exec.CommandContext(operation, healClient, "admin", "heal", "--recursive", "--force", "--json", "qualification/appliance")
+			heal.Env = append(os.Environ(), "MC_CONFIG_DIR="+t.TempDir(), fmt.Sprintf("MC_HOST_qualification=http://zon-test-user:zon-test-secret-local@127.0.0.1:%d", ports[i]))
+			output, err := heal.CombinedOutput()
+			cancel()
+			if err != nil {
+				t.Fatalf("heal member %d: %v: %s", i, err, output)
+			}
+			waitLocal(t, func() error {
+				for key := range expectedObjects {
+					if _, err := os.Stat(filepath.Join(root, fmt.Sprintf("disk%d", i), "appliance", key, "xl.meta")); err != nil {
+						return err
+					}
+				}
+				return verifyObjects(recoveredMember)
+			})
+			t.Logf("MinIO member %d rejoined and healed; %d objects verified", i, len(expectedObjects))
+		}
+	})
+	reverse := filepath.Join(root, "cluster-backup")
+	if err := os.Mkdir(reverse, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportBlobObjects(ctx, target, reverse); err != nil {
+		t.Fatal(err)
+	}
+	if err := resetBlobObjects(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreBlobObjects(ctx, old, reverse); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := old.GetObject(ctx, "appliance", "nested/other", minio.GetObjectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovered.Close()
+	contents, err := io.ReadAll(recovered)
+	if err != nil || string(contents) != "second" {
+		t.Fatalf("reverse restore: %q %v", contents, err)
+	}
+	if err := verifyObjects(old); err != nil {
+		t.Fatal("reverse recovery lost acknowledged failover objects", err)
+	}
+}

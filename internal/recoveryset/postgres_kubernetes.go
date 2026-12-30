@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -280,4 +281,31 @@ func retryableVerifierStreamError(err error) bool {
 		}
 	}
 	return false
+}
+
+func RestorePostgresProvider(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, kubeconfig, namespace, dumpPath string, cnpg bool) error {
+	if cnpg {
+		if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("install: recovery-set database artifact is missing or invalid")
+		}
+		return RestoreCNPG(ctx, run, copy, kubeconfig, namespace, dumpPath)
+	}
+	return restoreBootstrapPostgres(ctx, run, copy, kubeconfig, namespace, dumpPath)
+}
+
+func restoreBootstrapPostgres(ctx context.Context, run cli.Runner, copyFile cli.FileInputRunner, kubeconfig, namespace, dumpPath string) error {
+	if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("install: recovery-set database artifact is missing or invalid")
+	}
+	const pod = "platform-postgres-0"
+	if copyFile == nil {
+		copyFile = cli.ExecFileInput
+	}
+	if err := copyFile(ctx, dumpPath, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "exec", "-i", pod, "-c", "postgres", "--", "sh", "-ec", "cat > /tmp/recovery-set.dump"); err != nil {
+		return fmt.Errorf("install: copy recovery-set database artifact: %w", err)
+	}
+	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "exec", pod, "-c", "postgres", "--", "sh", "-ec", DatabaseRestoreCommand()); err != nil {
+		return fmt.Errorf("install: restore recovery-set database artifact: %w", err)
+	}
+	return nil
 }

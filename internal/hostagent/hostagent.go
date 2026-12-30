@@ -1,6 +1,7 @@
 package hostagent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -102,6 +103,16 @@ func InstallOrUpdate(spec InstallSpec) (func() error, error) {
 		return nil, err
 	}
 
+	sourceBytes, err := os.ReadFile(spec.SourceBinaryPath)
+	if err != nil {
+		return nil, err
+	}
+	desiredUnit := UnitConfig{BinaryPath: spec.BinaryDestPath, SocketPath: spec.SocketPath, LogPath: spec.LogPath}.Render()
+	if binaryPrev.exists && unitPrev.exists && bytes.Equal(binaryPrev.data, sourceBytes) && string(unitPrev.data) == desiredUnit && runSystemctl("is-active", "--quiet", spec.UnitName) == nil {
+		if info, err := os.Stat(spec.SocketPath); err == nil && info.Mode()&os.ModeSocket != 0 {
+			return func() error { return nil }, nil
+		}
+	}
 	rollback := func() error {
 		var errs []error
 		if err := restoreFile(spec.BinaryDestPath, binaryPrev); err != nil {

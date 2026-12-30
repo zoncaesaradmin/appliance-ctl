@@ -5,26 +5,30 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/helm"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 )
 
 // PrepareInfrastructureStorage provisions one retained volume on each enrolled
 // server. Distinct classes isolate the three stateful providers.
-func PrepareInfrastructureStorage(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, c *CNPGSelection) error {
+func PrepareInfrastructureStorage(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory) error {
 	if config.UsesClusteredMessaging() {
-		if err := prepareRetainedLocalStorage(ctx, run, kubeconfig, c.Inventory, deploymentconfig.MessagingStorageClass, "zon-nats-", "message-broker", hostdirs.HAMessagingDataDir, config.MessagingStorageSize()); err != nil {
+		if err := prepareRetainedLocalStorage(ctx, run, kubeconfig, inventory, deploymentconfig.MessagingStorageClass, "zon-nats-", "message-broker", hostdirs.HAMessagingDataDir, config.MessagingStorageSize()); err != nil {
 			return err
 		}
 	}
 	if config.UsesDistributedBlob() {
-		if err := prepareRetainedLocalStorage(ctx, run, kubeconfig, c.Inventory, deploymentconfig.BlobStorageClass, "zon-blob-", "blob-storage", hostdirs.HABlobStorageDataDir, config.BlobStorageSize()); err != nil {
+		if err := prepareRetainedLocalStorage(ctx, run, kubeconfig, inventory, deploymentconfig.BlobStorageClass, "zon-blob-", "blob-storage", hostdirs.HABlobStorageDataDir, config.BlobStorageSize()); err != nil {
 			return err
 		}
 	}
@@ -73,13 +77,13 @@ func validateLocalVolumeDirectory(path string) error {
 	return nil
 }
 
-func BrokerRelease(resolved Resolved, config *deploymentconfig.Config, c *CNPGSelection) (helm.ChartRelease, func(), error) {
+func BrokerRelease(resolved Resolved, config *deploymentconfig.Config, inventory clustertopology.Inventory) (helm.ChartRelease, func(), error) {
 	rel := helm.ChartRelease{Name: messageBrokerReleaseName, ChartPath: resolved.MessageBrokerChartPath, Namespace: messageBrokerNamespace}
 	if !config.UsesClusteredMessaging() {
 		return rel, func() {}, nil
 	}
 	values := map[string]any{
-		"clustered": true, "replicaCount": 3, "nodeNames": c.Values().NodeNames,
+		"clustered": true, "replicaCount": len(inventory.Nodes), "nodeNames": inventory.NodeNames(),
 		"storage": map[string]any{"size": config.MessagingStorageSize(), "storageClassName": deploymentconfig.MessagingStorageClass},
 		"image":   map[string]any{"repository": "registry.local/nats", "digest": strings.TrimPrefix(resolved.MessageBrokerImageReference, "registry.local/nats@")},
 	}
@@ -101,17 +105,85 @@ func BrokerRelease(resolved Resolved, config *deploymentconfig.Config, c *CNPGSe
 	return rel, cleanup, nil
 }
 
-func WaitBlobProvider(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config) (evidence.Check, error) {
+func WaitBlobProvider(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory) (evidence.Check, error) {
 	if config.UsesDistributedBlob() {
-		return helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready", 3)
+		return helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready", len(inventory.Nodes))
 	}
 	return helm.WaitDeploymentAvailable(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready")
 }
 
-func WaitBrokerProvider(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config) (evidence.Check, error) {
+func WaitBrokerProvider(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory) (evidence.Check, error) {
 	replicas := 1
 	if config.UsesClusteredMessaging() {
-		replicas = 3
+		replicas = len(inventory.Nodes)
 	}
 	return helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, messageBrokerNamespace, "message-broker", "message-broker-ready", replicas)
+}
+
+// PrepareInfrastructureUpgradeNode prepares only newly enabled local volumes
+// and fences the staged receipt against incompatible future policies.
+func (o *Orchestrator) PrepareInfrastructureUpgradeNode(ctx context.Context, config *deploymentconfig.Config, receiptPath string) error {
+	staged, err := clustertopology.LoadBootstrapState(receiptPath)
+	if err != nil {
+		return err
+	}
+	if staged == nil {
+		return fmt.Errorf("HA migration requires an enrolled server receipt")
+	}
+	previous, target := staged.InfrastructurePolicy, config.InfrastructurePolicy()
+	merged, err := deploymentconfig.MergePreparedInfrastructurePolicy(previous, target)
+	if err != nil {
+		return err
+	}
+	// A prepared receipt must never authorize recreating a missing retained
+	// path. Validate existing storage before ownership preparation.
+	for _, volume := range []struct {
+		enabled      bool
+		policy, path string
+	}{
+		{config.UsesClusteredMessaging(), "nats:", hostdirs.HAMessagingDataDir},
+		{config.UsesDistributedBlob(), "blob:", hostdirs.HABlobStorageDataDir},
+	} {
+		if volume.enabled && strings.Contains(previous, volume.policy) {
+			if _, err := os.Stat(volume.path); err != nil {
+				return fmt.Errorf("prepared volume %s is unavailable: %w", volume.path, err)
+			}
+		}
+	}
+	if err := o.prepareInfrastructureHostDirectories(ctx, config); err != nil {
+		return err
+	}
+	if merged == previous {
+		return nil
+	}
+	detect := o.DetectHost
+	if detect == nil {
+		detect = host.Detect
+	}
+	for _, volume := range []struct {
+		enabled            bool
+		prefix, path, size string
+	}{
+		{config.UsesClusteredMessaging(), "nats:", hostdirs.HAMessagingDataDir, config.MessagingStorageSize()},
+		{config.UsesDistributedBlob(), "blob:", hostdirs.HABlobStorageDataDir, config.BlobStorageSize()},
+	} {
+		if !volume.enabled || strings.Contains(previous, volume.prefix) {
+			continue
+		}
+		entries, err := os.ReadDir(volume.path)
+		if err != nil {
+			return err
+		}
+		if len(entries) > 0 {
+			return fmt.Errorf("HA migration target volume %s contains retained data", volume.path)
+		}
+		facts, err := detect(host.Options{DataDir: volume.path})
+		size, parseErr := strconv.ParseUint(strings.TrimSuffix(volume.size, "Gi"), 10, 64)
+		if err != nil || parseErr != nil || facts.DataDirFreeBytes < size*(1<<30) {
+			return fmt.Errorf("HA migration %s requires %s free capacity", volume.path, volume.size)
+		}
+	}
+	staged.InfrastructurePolicy = merged
+	staged.UpdatedAt = time.Now().UTC()
+	return clustertopology.SaveBootstrapState(receiptPath, *staged)
 }

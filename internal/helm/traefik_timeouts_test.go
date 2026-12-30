@@ -3,11 +3,13 @@ package helm
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
+	"gopkg.in/yaml.v3"
 )
 
 func TestEnsureTraefikTransferTimeoutsAppliesManifest(t *testing.T) {
@@ -27,9 +29,9 @@ func TestEnsureTraefikTransferTimeoutsAppliesManifest(t *testing.T) {
 				for _, want := range []string{
 					"kind: HelmChartConfig",
 					"name: traefik",
-					"writeTimeout: 30m",
-					"readTimeout: 30m",
-					"websecure:",
+					"writeTimeout=30m",
+					"readTimeout=30m",
+					"entrypoints.websecure.transport",
 					"allowCrossNamespace: true",
 					"kubernetesCRD:",
 					"kubernetes.io/hostname: 192-168-1-151",
@@ -46,7 +48,7 @@ func TestEnsureTraefikTransferTimeoutsAppliesManifest(t *testing.T) {
 		return "helmchartconfig.helm.cattle.io/traefik configured", nil
 	}
 
-	check, err := EnsureTraefikTransferTimeouts(context.Background(), run, "/tmp/kubeconfig", false, "192-168-1-151")
+	check, err := EnsureTraefikTransferTimeouts(context.Background(), run, "/tmp/kubeconfig", false, TraefikPlacement{BootstrapNode: "192-168-1-151"})
 	if err != nil {
 		t.Fatalf("EnsureTraefikTransferTimeouts: %v", err)
 	}
@@ -70,7 +72,7 @@ func TestEnsureTraefikTransferTimeoutsAppliesManifest(t *testing.T) {
 }
 
 func TestEnsureTraefikTransferTimeoutsNilRunner(t *testing.T) {
-	check, err := EnsureTraefikTransferTimeouts(context.Background(), nil, "/tmp/kubeconfig", false, "")
+	check, err := EnsureTraefikTransferTimeouts(context.Background(), nil, "/tmp/kubeconfig", false, TraefikPlacement{})
 	if err == nil {
 		t.Fatal("expected error for nil runner")
 	}
@@ -89,10 +91,8 @@ func TestEnsureTraefikTransferTimeoutsEnablesPlaintextHTTP(t *testing.T) {
 				}
 				text := string(body)
 				for _, want := range []string{
-					"redirectTo: null",
-					"redirections: {}",
-					"writeTimeout: 30m",
-					"websecure:",
+					"writeTimeout=30m",
+					"entrypoints.websecure.transport",
 				} {
 					if !strings.Contains(text, want) {
 						t.Fatalf("plaintext HTTP manifest missing %q:\n%s", want, text)
@@ -103,7 +103,7 @@ func TestEnsureTraefikTransferTimeoutsEnablesPlaintextHTTP(t *testing.T) {
 		return "helmchartconfig.helm.cattle.io/traefik configured", nil
 	}
 
-	check, err := EnsureTraefikTransferTimeouts(context.Background(), run, "/tmp/kubeconfig", true, "")
+	check, err := EnsureTraefikTransferTimeouts(context.Background(), run, "/tmp/kubeconfig", true, TraefikPlacement{})
 	if err != nil {
 		t.Fatalf("EnsureTraefikTransferTimeouts: %v", err)
 	}
@@ -112,5 +112,104 @@ func TestEnsureTraefikTransferTimeoutsEnablesPlaintextHTTP(t *testing.T) {
 	}
 	if !strings.Contains(check.Message, "plaintext HTTP") {
 		t.Fatalf("message = %q, want plaintext HTTP noted", check.Message)
+	}
+}
+
+func TestReplicatedTraefikPlacement(t *testing.T) {
+	placement := TraefikPlacement{BootstrapNode: "a", Nodes: []string{"a", "b", "c"}, Replicas: 3}
+	manifest := traefikHelmChartConfigManifest(placement)
+	for _, expected := range []string{"replicas: 3", "nodeSelector: {}", `values: ["a","b","c"]`, "requiredDuringSchedulingIgnoredDuringExecution:", "maxSurge: 0", "podDisruptionBudget:", "allowCrossNamespace: true"} {
+		if !strings.Contains(manifest, expected) {
+			t.Fatalf("missing %q: %s", expected, manifest)
+		}
+	}
+	if strings.Contains(manifest, "kubernetes.io/hostname: a") {
+		t.Fatal("replicated ingress still pinned to bootstrap")
+	}
+	singleton := traefikHelmChartConfigManifest(TraefikPlacement{BootstrapNode: "a", Nodes: []string{"a"}, Replicas: 1})
+	if !strings.Contains(singleton, "replicas: 1") || !strings.Contains(singleton, "kubernetes.io/hostname: a") {
+		t.Fatalf("incorrect singleton configuration: %s", singleton)
+	}
+
+	ready := func(node string) string {
+		return `{"spec":{"nodeName":"` + node + `"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}`
+	}
+	for _, scenario := range []struct {
+		name, ingress, serviceLB string
+		wantErr                  bool
+	}{
+		{"distinct", ready("a") + "," + ready("b") + "," + ready("c"), ready("a") + "," + ready("b") + "," + ready("c"), false},
+		{"colocated", ready("a") + "," + ready("a") + "," + ready("c"), ready("a") + "," + ready("b") + "," + ready("c"), true},
+		{"missing service LB", ready("a") + "," + ready("b") + "," + ready("c"), ready("a") + "," + ready("b"), true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			run := func(_ context.Context, _ string, args ...string) (string, error) {
+				command := strings.Join(args, " ")
+				switch {
+				case strings.Contains(command, "get deployment traefik"):
+					return `{"metadata":{"generation":2},"spec":{"replicas":3,"template":{"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{}},"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[]}}}}},"status":{"observedGeneration":2,"updatedReplicas":3,"readyReplicas":3,"availableReplicas":3}}`, nil
+				case strings.Contains(command, "app.kubernetes.io/name=traefik"):
+					return `{"items":[` + scenario.ingress + `]}`, nil
+				case strings.Contains(command, "svccontroller.k3s.cattle.io/svcname=traefik"):
+					return `{"items":[` + scenario.serviceLB + `]}`, nil
+				default:
+					t.Fatalf("unexpected kubectl invocation: %s", command)
+					return "", nil
+				}
+			}
+			err := checkTraefikPlacement(context.Background(), run, "fixture", placement)
+			if (err != nil) != scenario.wantErr {
+				t.Fatalf("expected error=%t, got %v", scenario.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestPinnedTraefikChartRendering(t *testing.T) {
+	chart := os.Getenv("ZON_TEST_TRAEFIK_CHART")
+	if chart == "" {
+		t.Skip("set ZON_TEST_TRAEFIK_CHART to the bundled upstream chart archive")
+	}
+	for _, count := range []int{1, 3} {
+		var config struct {
+			Spec struct {
+				ValuesContent string `yaml:"valuesContent"`
+			}
+		}
+		err := yaml.Unmarshal([]byte(traefikHelmChartConfigManifest(TraefikPlacement{
+			BootstrapNode: "a", Nodes: []string{"a", "b", "c"}, Replicas: count,
+		})), &config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := filepath.Join(t.TempDir(), "values.yaml")
+		if err := os.WriteFile(values, []byte(config.Spec.ValuesContent), 0600); err != nil {
+			t.Fatal(err)
+		}
+		rendered, err := exec.Command("helm", "template", "traefik", chart, "--namespace", "kube-system", "-f", values).CombinedOutput()
+		if err != nil {
+			t.Fatalf("helm template: %v: %s", err, rendered)
+		}
+		body := string(rendered)
+		for _, entrypoint := range []string{"web", "websecure"} {
+			for _, timeout := range []string{"readTimeout", "writeTimeout", "idleTimeout"} {
+				flag := "--entrypoints." + entrypoint + ".transport.respondingTimeouts." + timeout + "=30m"
+				if strings.Count(body, flag) != 1 {
+					t.Fatalf("expected exactly one %s", flag)
+				}
+			}
+		}
+		if strings.Contains(body, ".http.redirections.entryPoint.to=") {
+			t.Fatal("unexpected redirect in bundled chart")
+		}
+		if count == 3 {
+			for _, want := range []string{"replicas: 3", "kind: PodDisruptionBudget", "maxSurge: 0", "podAntiAffinity:", "kubernetes.io/hostname"} {
+				if !strings.Contains(body, want) {
+					t.Fatalf("missing %q from rendered chart", want)
+				}
+			}
+		} else if !strings.Contains(body, "replicas: 1") || !strings.Contains(body, "kubernetes.io/hostname: a") || strings.Contains(body, "kind: PodDisruptionBudget") {
+			t.Fatalf("singleton chart has wrong placement")
+		}
 	}
 }

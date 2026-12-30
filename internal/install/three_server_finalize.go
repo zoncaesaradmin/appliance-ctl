@@ -36,7 +36,7 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 	if _, err := productconfig.DeploymentValues(opts.Deployment, resolved.EffectiveProfile, resolved.ProfileCatalog, resolved.Modules); err != nil {
 		return nil, checks, err
 	}
-	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment, productconfig.DeploymentChartFeatures{AutomationSharedState: resolved.AutomationsEnabled && resolved.PostgresImageReference != "", InventoryHostAgents: resolved.HostEnabled && opts.ClusterInventoryPath != ""}); err != nil {
 		return nil, checks, err
 	}
 	inventory, err := clustertopology.Load(opts.ClusterInventoryPath)
@@ -110,6 +110,9 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 			return nil, checks, loadErr
 		}
 		if embeddedEtcdInstallMatchesServerReadyStage(installed, staged, resolved.BundleVersion) {
+			if err := verifyPortableCompletion(opts, installed, staged.ClusterID); err != nil {
+				return nil, checks, err
+			}
 			if opts.Deployment != nil && !reflect.DeepEqual(opts.Deployment, installed.Deployment) {
 				return nil, checks, errors.New("cluster finalize: deployment policy changed; use a coordinated application refresh")
 			}
@@ -133,6 +136,9 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 		}
 		if !embeddedEtcdInstallMatchesFinalizedStage(installed, staged, resolved.BundleVersion) {
 			return nil, checks, errors.New("cluster finalize: finalized bootstrap receipt does not match the installed appliance")
+		}
+		if err := verifyPortableCompletion(opts, installed, staged.ClusterID); err != nil {
+			return nil, checks, err
 		}
 		if opts.Deployment != nil && !reflect.DeepEqual(opts.Deployment, installed.Deployment) {
 			return nil, checks, errors.New("cluster finalize: deployment policy changed; use a coordinated application refresh")
@@ -292,7 +298,7 @@ func embeddedEtcdInstallMatchesServerReadyStage(installed *state.InstalledState,
 	if installed.Cluster.DeploymentTopology != state.DeploymentTopologyEmbeddedEtcdV1 {
 		return false
 	}
-	return installed.ApplianceInstanceID == staged.ClusterID &&
+	return installed.Cluster.ID == staged.ClusterID &&
 		installed.InstalledVersion == bundleVersion &&
 		installed.ApplianceName == staged.ApplianceName &&
 		installed.ApplianceProfile == staged.ApplianceProfile &&
@@ -306,7 +312,7 @@ func embeddedEtcdInstallMatchesStage(installed *state.InstalledState, staged *cl
 	if installed.Cluster.DeploymentTopology != state.DeploymentTopologyEmbeddedEtcdV1 {
 		return false
 	}
-	return installed.ApplianceInstanceID == staged.ClusterID &&
+	return installed.Cluster.ID == staged.ClusterID &&
 		installed.InstalledReleaseID == staged.ReleaseID &&
 		installed.InstalledVersion == bundleVersion &&
 		installed.ApplianceName == staged.ApplianceName &&

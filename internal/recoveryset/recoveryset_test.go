@@ -62,3 +62,31 @@ func TestVerifyFilesRejectsSymlinkedArtifact(t *testing.T) {
 		t.Fatal("symlinked artifact accepted")
 	}
 }
+
+func TestVerifyFilesRejectsSymlinkedParentAndDuplicate(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	source := filepath.Join(outside, "database.dump")
+	if err := os.WriteFile(source, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checksum, err := ChecksumFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "nested")); err != nil {
+		t.Fatal(err)
+	}
+	manifest := Manifest{Format: Format, ID: "test", CreatedAt: time.Now().UTC(), Database: DatabaseArtifact{Engine: "postgres", Format: "custom", Path: "nested/database.dump", SHA256: checksum}}
+	if err := VerifyFiles(root, manifest); err == nil {
+		t.Fatal("symlinked parent accepted")
+	}
+	if err := os.WriteFile(filepath.Join(root, "database.dump"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Database.Path = "database.dump"
+	manifest.Artifacts = []Artifact{{Path: "database.dump", SHA256: checksum}}
+	if err := VerifyFiles(root, manifest); err == nil {
+		t.Fatal("duplicate artifact accepted")
+	}
+}

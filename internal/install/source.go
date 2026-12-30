@@ -58,6 +58,7 @@ type Resolved struct {
 	MessageBrokerChartPath     string
 	CNPGOperatorChartPath      string
 	CNPGOperatorImageReference string
+	LANVIPImageReference       string
 	CNPGPostgresImageReference string
 	CNPGEnabled                bool
 	ConfigurationPath          string
@@ -1061,6 +1062,9 @@ func componentRootDir(b entrySource, component string) string {
 func (r Resolved) FilterOCIImages(all []images.Image) []images.Image {
 	out := make([]images.Image, 0, len(all))
 	for _, image := range all {
+		if strings.HasPrefix(image.Name, "registry.local/kube-vip@") && image.Name != r.LANVIPImageReference {
+			continue
+		}
 		if isCNPGImageReference(image.Name) && !r.CNPGEnabled {
 			continue
 		}
@@ -1112,6 +1116,7 @@ func (r Resolved) FilterApplicationOCIImages(all []images.Image) []images.Image 
 	allowed := map[string]struct{}{}
 	for _, ref := range []string{
 		r.PostGISImageReference,
+		r.LANVIPImageReference,
 		r.ChannelIntegrationImageReference,
 		r.OfferingSvcImageReference,
 		r.ProviderSvcImageReference,

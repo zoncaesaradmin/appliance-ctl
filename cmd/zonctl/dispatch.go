@@ -15,6 +15,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/configarchive"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/helm"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdns"
@@ -24,7 +25,6 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/manifest"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/preflight"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
-	"github.com/zoncaesaradmin/appliance-ctl/internal/recoveryset"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/verify"
 )
@@ -234,7 +234,8 @@ func runClusterHACheck(ctx context.Context, opts cliOptions, result commandResul
 		return finish(result, "failed", 1, "cluster-ha-check: "+err.Error(), nil)
 	}
 	recordedUIDs := map[string]string{}
-	if installed, err := state.Load(filepath.Join(opts.stateDir, "installed-state.json")); err != nil {
+	installed, err := state.Load(filepath.Join(opts.stateDir, "installed-state.json"))
+	if err != nil {
 		return finish(result, "failed", 1, "cluster-ha-check: "+err.Error(), nil)
 	} else if err := installedBundleVersionMismatch(installed, resolved.BundleVersion); err != nil {
 		return finish(result, "failed", 1, err.Error(), nil)
@@ -247,9 +248,37 @@ func runClusterHACheck(ctx context.Context, opts cliOptions, result commandResul
 	}
 	nodes := cluster.ValidateEmbeddedEtcdNodeReadiness(ctx, cli.Exec, defaultKubeconfigPath, inventory, resolved.Compatibility.K3sVersion, recordedUIDs)
 	apiEndpoints := cluster.ValidateEmbeddedEtcdAPIEndpoints(ctx, cli.Exec, defaultKubeconfigPath, inventory)
-	data, _ := json.Marshal(map[string]bool{"kubernetesNodesReady": nodes.Healthy, "directAPIEndpointsReady": apiEndpoints.Healthy, "embeddedEtcdNodesReady": nodes.Healthy, "applicationHA": false})
+	findings := map[string]bool{"kubernetesNodesReady": nodes.Healthy, "directAPIEndpointsReady": apiEndpoints.Healthy, "embeddedEtcdNodesReady": nodes.Healthy, "applicationHA": false}
+	data, _ := json.Marshal(findings)
 	if !nodes.Healthy || !apiEndpoints.Healthy {
 		return finish(result, "failed", 1, "cluster-ha-check: Kubernetes: "+nodes.Message+"; direct APIs: "+apiEndpoints.Message, data)
+	}
+	if installed != nil && installed.Deployment.LANIngressVIP() != "" {
+		err := helm.VerifyLANIngressVIP(ctx, cli.Exec, defaultKubeconfigPath, helm.LANIngressVIP{Address: installed.Deployment.LANIngressVIP(), Nodes: inventory.NodeNames()})
+		findings["lanIngressVIPReady"] = err == nil
+		data, _ = json.Marshal(findings)
+		if err != nil {
+			return finish(result, "failed", 1, "cluster-ha-check: "+err.Error(), data)
+		}
+	}
+	if installed != nil {
+		if _, err := install.VerifyApplicationReplicaPlacement(ctx, cli.Exec, defaultKubeconfigPath, installed.Deployment, inventory, resolved); err != nil {
+			findings["applicationPlacementReady"] = false
+			data, _ = json.Marshal(findings)
+			return finish(result, "failed", 1, "cluster-ha-check: "+err.Error(), data)
+		}
+		findings["applicationPlacementReady"] = true
+		data, _ = json.Marshal(findings)
+	}
+	if installed != nil && installed.Deployment.IngressReplicas(len(inventory.Nodes)) > 1 {
+		placement := helm.TraefikPlacement{BootstrapNode: inventory.BootstrapNode, Nodes: inventory.NodeNames(), Replicas: installed.Deployment.IngressReplicas(len(inventory.Nodes))}
+		_, err := helm.VerifyTraefikPlacement(ctx, cli.Exec, defaultKubeconfigPath, placement)
+		findings["ingressReplicasReady"] = err == nil
+		data, _ = json.Marshal(findings)
+		if err != nil {
+			return finish(result, "failed", 1, "cluster-ha-check: "+err.Error(), data)
+		}
+		return finish(result, "succeeded", 0, "cluster-ha-check: substrate and configured workload placement pass", data)
 	}
 	return finish(result, "succeeded", 0, "cluster-ha-check: Kubernetes and embedded-etcd substrate pass; application HA is not established", data)
 }
@@ -484,7 +513,9 @@ func runInstall(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 	bootstrapArchiveID := ""
 	bootstrapDatabaseRestorePath := ""
 	bootstrapBlobRestorePath := ""
+	bootstrapProviderRestoreRoot := ""
 	bootstrapRecoverySetID := ""
+	var portableInputs bootstrapRecoveryInputs
 	if opts.bootstrapMode == string(install.BootstrapRestoreConfig) {
 		if opts.confirm != "restore-config" {
 			return finish(result, "failed", 2, "install: --bootstrap-mode restore-config requires --confirm restore-config", nil)
@@ -507,53 +538,29 @@ func runInstall(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 		bootstrapPayload, bootstrapArchiveID = payload, manifest.ArchiveID
 	}
 	if opts.bootstrapMode == string(install.BootstrapRestoreRecoverySet) {
-		if opts.confirm != "restore-recovery-set" {
-			return finish(result, "failed", 2, "install: --bootstrap-mode restore-recovery-set requires --confirm restore-recovery-set", nil)
-		}
-		if opts.recoverySetPath == "" || opts.configurationArchiveKeyFile == "" {
-			return finish(result, "failed", 2, "install: restore-recovery-set requires --recovery-set and --configuration-archive-key-file", nil)
-		}
-		set, loadErr := recoveryset.Load(opts.recoverySetPath)
-		if loadErr != nil {
-			return finish(result, "failed", 2, "install: recovery-set verification failed: "+loadErr.Error(), nil)
-		}
-		if verifyErr := recoveryset.VerifyFiles(opts.recoverySetPath, set); verifyErr != nil {
-			return finish(result, "failed", 2, "install: recovery-set verification failed: "+verifyErr.Error(), nil)
-		}
-		if set.PlatformVersion != "" && strings.TrimSpace(resolved.BundleVersion) != "" && set.PlatformVersion != resolved.BundleVersion {
-			return finish(result, "failed", 2, "install: recovery-set platform version does not match the signed bundle", nil)
-		}
-		recoveredState, stateErr := state.Load(filepath.Join(opts.recoverySetPath, "installed-state.json"))
-		if stateErr != nil || recoveredState == nil || recoveredState.Components.DatabaseEngine != "postgres" || recoveredState.Components.PostgresImageReference != resolved.PostgresImageReference {
-			return finish(result, "failed", 2, "install: recovery-set database image is incompatible with the signed bundle", nil)
-		}
-		if err := validateRecoveryDatabaseProvider(recoveredState, opts, resolved); err != nil {
+		inputs, err := resolveBootstrapRecoveryInputs(opts, resolved)
+		if err != nil {
 			return finish(result, "failed", 2, "install: "+err.Error(), nil)
 		}
-		key, keyErr := readConfigurationArchiveKey(opts.configurationArchiveKeyFile)
-		if keyErr != nil {
-			return finish(result, "failed", 2, "install: "+keyErr.Error(), nil)
+		portableInputs = inputs
+		if inputs.cleanup != nil {
+			defer inputs.cleanup()
 		}
-		archive, readErr := os.ReadFile(filepath.Join(opts.recoverySetPath, set.ConfigurationArchive))
-		if readErr != nil {
-			return finish(result, "failed", 2, "install: read recovery-set configuration archive: "+readErr.Error(), nil)
+		if inputs.channelRuntimePath != "" {
+			opts.channelIntegrationRuntimeFile = inputs.channelRuntimePath
 		}
-		if _, _, openErr := configarchive.Open(archive, key); openErr != nil {
-			return finish(result, "failed", 2, "install: recovery-set configuration archive verification failed: "+openErr.Error(), nil)
+		if inputs.tlsCertPath != "" {
+			opts.tlsCertificateFile = inputs.tlsCertPath
+			opts.tlsKeyFile = inputs.tlsKeyPath
 		}
-		bootstrapDatabaseRestorePath = filepath.Join(opts.recoverySetPath, set.Database.Path)
-		foundBlob := false
-		for _, artifact := range set.Artifacts {
-			if artifact.Path == "blob-storage.tar" {
-				bootstrapBlobRestorePath, foundBlob = filepath.Join(opts.recoverySetPath, artifact.Path), true
-				break
-			}
-		}
-		if !foundBlob {
-			return finish(result, "failed", 2, "install: system backup does not include required blob-storage artifact", nil)
-		}
-		bootstrapRecoverySetID = set.ID
+		bootstrapDatabaseRestorePath = inputs.databasePath
+		bootstrapBlobRestorePath = inputs.blobPath
+		bootstrapProviderRestoreRoot = inputs.providerRoot
+		bootstrapRecoverySetID = inputs.setID
+		bootstrapPayload = inputs.configPayload
+		bootstrapArchiveID = inputs.archiveID
 	}
+
 	installOpts := install.Options{
 		ApplianceVersion:                version,
 		ClusterInventoryPath:            opts.clusterInventoryPath,
@@ -609,7 +616,11 @@ func runInstall(ctx context.Context, opts cliOptions, txn *lifecycle.Transaction
 		BootstrapConfigurationArchiveID: bootstrapArchiveID,
 		BootstrapDatabaseRestorePath:    bootstrapDatabaseRestorePath,
 		BootstrapBlobRestorePath:        bootstrapBlobRestorePath,
+		BootstrapProviderRestoreRoot:    bootstrapProviderRestoreRoot,
 		BootstrapRecoverySetID:          bootstrapRecoverySetID,
+		BootstrapRuntimeState:           portableInputs.runtime,
+		BootstrapRuntimeRoot:            portableInputs.runtimeRoot,
+		BootstrapRuntimeDigest:          portableInputs.runtimeDigest,
 		ControlPlaneDatabaseDataDir:     hostdirs.ControlPlaneDatabaseDataDir,
 		GeoSnapshot:                     geoSnapshotConfig(opts),
 		GeoSnapshotCredentialsPath:      opts.geoSnapshotCredentialsFile,

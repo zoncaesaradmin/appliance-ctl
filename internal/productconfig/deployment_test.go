@@ -106,7 +106,8 @@ func TestWorkloadOverridesRequireVerifiedChartSupport(t *testing.T) {
 func TestDistributedReplicaValuesPreserveInventoryAndPrime(t *testing.T) {
 	cfg := completeValuesConfig()
 	cfg.Deployment, _ = deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","workloads":{"ui-server":{"replicas":2}}}`)
-	cfg.CNPG = &productconfig.CNPGValues{Instances: 3, NodeNames: []string{"server-a", "server-b", "server-c"}, StorageSize: "24Gi"}
+	cfg.CNPG = &productconfig.CNPGValues{Instances: 3, StorageSize: "24Gi"}
+	cfg.InventoryNodes = []string{"server-a", "server-b", "server-c"}
 	rendered, err := productconfig.RenderValues([]byte("{}"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -134,8 +135,62 @@ func TestDistributedReplicaValuesPreserveInventoryAndPrime(t *testing.T) {
 	if values.Placement.NodeName != "server-a" || len(values.Placement.ReplicaNodes) != 3 {
 		t.Fatalf("placement lost: %+v", values.Placement)
 	}
-	cfg.CNPG.NodeNames = []string{"server-a"}
+	cfg.InventoryNodes = []string{"server-a"}
 	if _, err := productconfig.RenderValues([]byte("{}"), cfg); err == nil {
 		t.Fatal("accepted undersized inventory")
+	}
+}
+
+func TestHAAvailabilityUsesEnabledWorkloadDefaults(t *testing.T) {
+	config, err := deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","availability":"ha","messaging":{"mode":"clustered"},"blob_storage":{"mode":"distributed"},"workloads":{"ui-server":{"replicas":3}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := productconfig.DeploymentValues(config, "core", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if values["controlplane"].(map[string]any)["replicas"] != 2 || values["ui-server"].(map[string]any)["replicas"] != 3 {
+		t.Fatalf("incorrect preset values: %+v", values)
+	}
+	if _, ok := values["provider-svc"]; ok {
+		t.Fatalf("disabled provider workload enabled by preset: %+v", values)
+	}
+	if _, ok := values["channel-integration"]; ok {
+		t.Fatalf("unqualified channel workload changed by preset: %+v", values)
+	}
+}
+
+func TestGeoSnapshotPolicyUsesSharedProviderOnlyForEnabledGeo(t *testing.T) {
+	standard, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, nil, true)
+	if err != nil || standard.Enabled {
+		t.Fatalf("standard singleton should use local snapshots: %+v %v", standard, err)
+	}
+	ha, err := deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","availability":"ha","messaging":{"mode":"clustered"},"blob_storage":{"mode":"distributed"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, ha, true)
+	if err != nil || !managed.Enabled || !managed.Managed || managed.Prefix != "geo/zones" {
+		t.Fatalf("managed shared snapshot selection: %+v %v", managed, err)
+	}
+	disabled, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, ha, false)
+	if err != nil || disabled.Enabled {
+		t.Fatalf("disabled Geo was enabled: %+v %v", disabled, err)
+	}
+	external := productconfig.GeoSnapshotConfig{Enabled: true, Endpoint: "https://s3.site.test", Bucket: "snapshots", Region: "us-east-1", CredentialsSecret: "geo-snapshot-credentials"}
+	selected, err := productconfig.ResolveGeoSnapshotPolicy(external, ha, true)
+	if err != nil || selected.Managed || selected.Endpoint != external.Endpoint {
+		t.Fatalf("external selection was replaced: %+v %v", selected, err)
+	}
+	geoOnly, err := deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","workloads":{"geo-data-api":{"replicas":2}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, geoOnly, true); err == nil {
+		t.Fatal("replicated Geo accepted node-local snapshots")
+	}
+	if _, err := productconfig.ResolveGeoSnapshotPolicy(external, geoOnly, true); err != nil {
+		t.Fatal(err)
 	}
 }

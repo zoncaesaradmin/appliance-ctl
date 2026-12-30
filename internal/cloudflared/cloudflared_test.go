@@ -10,7 +10,7 @@ import (
 func TestRenderUnitUsesPinnedTokenFile(t *testing.T) {
 	unit := RenderUnit("/usr/local/lib/zon/bin/cloudflared", "/etc/zon/cloudflared/tunnel-token")
 	for _, want := range []string{
-		"ExecStart=/usr/local/lib/zon/bin/cloudflared tunnel --no-autoupdate run --token-file /etc/zon/cloudflared/tunnel-token",
+		"ExecStart=/usr/local/lib/zon/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:49312 run --token-file /etc/zon/cloudflared/tunnel-token",
 		"Requires=zon-traefik-local-origin.service",
 		"After=network-online.target zon-traefik-local-origin.service",
 		"User=cloudflared",
@@ -28,22 +28,28 @@ func TestRenderOriginUnitUsesScopedLocalRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Description=Zon appliance localhost origin redirect",
-		"Requires=k3s.service",
-		"Type=simple",
-		"chain=ZON-CLOUDFLARED-ORIGIN",
-		"post_chain=ZON-CLOUDFLARED-ORIGIN-POST",
-		"-n kube-system get pods",
-		"status.phase=Running,spec.nodeName=192-168-1-155",
-		"-C OUTPUT -j \"$chain\"",
-		"-C POSTROUTING -j \"$post_chain\"",
-		"-d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT",
-		"--to-destination \"$pod_ip:80\"",
-		"-s 127.0.0.1 -d \"$pod_ip\" -p tcp --dport 80 -j MASQUERADE",
-		"ExecStop=/bin/sh -c",
+		"Wants=network-online.target k3s.service",
+		"ExecStart=/usr/local/lib/zon/bin/zon-cloudflared-origin serve 192-168-1-155 zon-cloudflared.service",
+		"ExecStop=/usr/local/lib/zon/bin/zon-cloudflared-origin cleanup",
+		"Restart=always",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("origin unit missing %q:\n%s", want, unit)
+		}
+	}
+	for _, want := range []string{
+		"chain=ZON-CLOUDFLARED-ORIGIN",
+		"post_chain=ZON-CLOUDFLARED-ORIGIN-POST",
+		"status.phase=Running,spec.nodeName=$node",
+		"-d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT",
+		"--to-destination \"$pod_ip:80\"",
+		"-s 127.0.0.1 -d \"$pod_ip\" -p tcp --dport 80 -j MASQUERADE",
+		"/usr/sbin/runuser -u cloudflared -- /usr/bin/curl",
+		"systemctl --no-block stop \"$connector\"",
+		"systemctl --no-block start \"$connector\"",
+	} {
+		if !strings.Contains(originScript, want) {
+			t.Fatalf("origin script missing %q", want)
 		}
 	}
 	if _, err := RenderOriginUnit("bad;node"); err == nil {

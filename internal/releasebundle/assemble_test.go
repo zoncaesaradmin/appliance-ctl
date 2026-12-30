@@ -44,6 +44,7 @@ func buildReleaseInputDir(t *testing.T) string {
 		"coredns.oci.tar.zst":                               "dns-image",
 		"appliance-dns-1.14.4.tgz":                          "dns-chart",
 		"blob-storage.oci.tar.zst":                          "blob-storage-image",
+		"kube-vip-image.tar":                                "kube-vip-image",
 		"inference-runtime.oci.tar.zst":                     "inference-image",
 		"inference-manager.oci.tar.zst":                     "inference-manager-image",
 		"open-webui.oci.tar.zst":                            "open-webui-image",
@@ -101,6 +102,7 @@ func buildReleaseInputDir(t *testing.T) string {
 			"artifactServerChart":   map[string]any{"path": "appliance-registry-2.1.7.tgz", "digest": digestOf("appliance-registry-2.1.7.tgz"), "sizeBytes": len("artifact-server-chart")},
 			"dnsImage":              map[string]any{"path": "coredns.oci.tar.zst", "digest": digestOf("coredns.oci.tar.zst"), "sizeBytes": len("dns-image"), "imageReference": "registry.local/coredns@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
 			"dnsChart":              map[string]any{"path": "appliance-dns-1.14.4.tgz", "digest": digestOf("appliance-dns-1.14.4.tgz"), "sizeBytes": len("dns-chart")},
+			"extraOCIImages":        []map[string]any{{"path": "kube-vip-image.tar", "digest": digestOf("kube-vip-image.tar"), "sizeBytes": len("kube-vip-image"), "imageReference": "registry.local/kube-vip@sha256:686f5858b7ed53fab58099424b048b680c5418084739a5d431d23a22a761b116"}},
 			"blobStorageImage":      map[string]any{"path": "blob-storage.oci.tar.zst", "digest": digestOf("blob-storage.oci.tar.zst"), "sizeBytes": len("blob-storage-image"), "imageReference": "registry.local/blob-storage@sha256:abababababababababababababababababababababababababababababababab"},
 			"inferenceRuntimeImage": map[string]any{"path": "inference-runtime.oci.tar.zst", "digest": digestOf("inference-runtime.oci.tar.zst"), "sizeBytes": len("inference-image"), "imageReference": "registry.local/inference-runtime@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
 			"inferenceManagerImage": map[string]any{"path": "inference-manager.oci.tar.zst", "digest": digestOf("inference-manager.oci.tar.zst"), "sizeBytes": len("inference-manager-image"), "imageReference": "registry.local/inference-manager@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
@@ -372,6 +374,20 @@ func TestAssemblePackFoundationExcludesWorkflowAndInference(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(result.BundleDir, "oci-images", "appliance-ui.oci.tar.zst")); err != nil {
 		t.Fatalf("foundation pack must keep UI image: %v", err)
 	}
+	verified, err := releasebundle.VerifyBundle(result.BundleDir, result.PublicKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundVIP := false
+	for _, image := range verified.Entries("oci-images") {
+		if image.ImageReference == "registry.local/kube-vip@sha256:686f5858b7ed53fab58099424b048b680c5418084739a5d431d23a22a761b116" &&
+			filepath.Base(image.Path) == "kube-vip-image.tar" {
+			foundVIP = true
+		}
+	}
+	if !foundVIP {
+		t.Fatal("foundation signed manifest lacks its LAN ingress image")
+	}
 	for _, path := range []string{
 		"oci-images/appliance-host-agent.oci.tar.zst",
 		"oci-images/artifact-server.oci.tar.zst",
@@ -438,6 +454,9 @@ func TestAssemblePackDeviceUserOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(result.BundleDir, "oci-images", "artifact-server.oci.tar.zst")); !os.IsNotExist(err) {
 		t.Fatalf("deviceuser pack must exclude artifact-server, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(result.BundleDir, "oci-images", "kube-vip-image.tar")); !os.IsNotExist(err) {
+		t.Fatalf("deviceuser pack must exclude the foundation LAN ingress image, stat err=%v", err)
 	}
 }
 

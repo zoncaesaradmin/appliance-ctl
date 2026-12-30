@@ -173,10 +173,15 @@ type Options struct {
 	// BootstrapBlobRestorePath is the checksum-verified blob-storage archive
 	// from a system backup. It is restored before blob-storage is deployed.
 	BootstrapBlobRestorePath string
-	BootstrapRecoverySetID   string
-	NodeName                 string
-	ApplianceName            string
-	DNSZone                  string
+	// BootstrapProviderRestoreRoot contains the verified logical S3 and JetStream artifacts.
+	BootstrapProviderRestoreRoot string
+	BootstrapRecoverySetID       string
+	BootstrapRuntimeState        *recoveryset.RuntimeState
+	BootstrapRuntimeRoot         string
+	BootstrapRuntimeDigest       string
+	NodeName                     string
+	ApplianceName                string
+	DNSZone                      string
 	// Host packages from the super-set bundle are always staged when present so
 	// day-2 host APIs can enable mDNS / client Wi-Fi / Wi-Fi AP. Services are not enabled here.
 	TLSSANs                []string
@@ -259,30 +264,11 @@ func createBootstrapConfigurationSecret(ctx context.Context, run cli.Runner, kub
 // it yet, so restoring a logical dump cannot race schema migration or normal
 // configuration reconciliation.
 func restoreBootstrapPostgresProvider(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, kubeconfig, namespace, dumpPath string, cnpg bool) error {
-	if cnpg {
-		if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
-			return fmt.Errorf("install: recovery-set database artifact is missing or invalid")
-		}
-		return recoveryset.RestoreCNPG(ctx, run, copy, kubeconfig, namespace, dumpPath)
-	}
-	return restoreBootstrapPostgres(ctx, run, copy, kubeconfig, namespace, dumpPath)
+	return recoveryset.RestorePostgresProvider(ctx, run, copy, kubeconfig, namespace, dumpPath, cnpg)
 }
 
-func restoreBootstrapPostgres(ctx context.Context, run cli.Runner, copyFile cli.FileInputRunner, kubeconfig, namespace, dumpPath string) error {
-	if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("install: recovery-set database artifact is missing or invalid")
-	}
-	const pod = "platform-postgres-0"
-	if copyFile == nil {
-		copyFile = cli.ExecFileInput
-	}
-	if err := copyFile(ctx, dumpPath, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "exec", "-i", pod, "-c", "postgres", "--", "sh", "-ec", "cat > /tmp/recovery-set.dump"); err != nil {
-		return fmt.Errorf("install: copy recovery-set database artifact: %w", err)
-	}
-	if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", namespace, "exec", pod, "-c", "postgres", "--", "sh", "-ec", recoveryset.DatabaseRestoreCommand()); err != nil {
-		return fmt.Errorf("install: restore recovery-set database artifact: %w", err)
-	}
-	return nil
+func restoreBootstrapPostgres(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, kubeconfig, namespace, dumpPath string) error {
+	return recoveryset.RestorePostgresProvider(ctx, run, copy, kubeconfig, namespace, dumpPath, false)
 }
 
 func restoreBootstrapBlobStorage(archivePath, destination string) error {
@@ -358,7 +344,6 @@ func restoreBootstrapBlobStorage(archivePath, destination string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(previous)
 	if err := os.Remove(previous); err != nil {
 		return err
 	}
@@ -373,7 +358,9 @@ func restoreBootstrapBlobStorage(archivePath, destination string) error {
 	}
 	if err := os.Rename(staged, destination); err != nil {
 		if hadDestination {
-			_ = os.Rename(previous, destination)
+			if rollbackErr := os.Rename(previous, destination); rollbackErr != nil {
+				return errors.Join(err, fmt.Errorf("original blob storage retained at %s: %w", previous, rollbackErr))
+			}
 		}
 		return err
 	}
@@ -465,7 +452,13 @@ func NewOrchestrator() *Orchestrator {
 func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options) (*state.InstalledState, []evidence.Check, error) {
 	var checks []evidence.Check
 	var rollbacks []func() error
+	if opts.BootstrapRuntimeState != nil {
+		opts.PreserveFailedState = true
+	}
 	runRollbacks := func() error {
+		if opts.BootstrapRuntimeState != nil {
+			return nil
+		}
 		var errs []error
 		for i := len(rollbacks) - 1; i >= 0; i-- {
 			if err := rollbacks[i](); err != nil {
@@ -504,10 +497,15 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if err != nil {
 		return nil, checks, err
 	}
+	var embeddedInventory clustertopology.Inventory
 	if resolved.Compatibility.DeploymentTopology == clustertopology.EmbeddedEtcdV1 {
 		inventory, err := clustertopology.Load(opts.ClusterInventoryPath)
 		if err != nil {
 			return nil, checks, fmt.Errorf("install: %w", err)
+		}
+		embeddedInventory = inventory
+		if err := opts.Deployment.ValidateReplicaCapacity(len(inventory.Nodes)); err != nil {
+			return nil, checks, err
 		}
 		if !inventory.HasNode(opts.NodeName) {
 			return nil, checks, fmt.Errorf("install: node %q is not in the embedded-etcd inventory", opts.NodeName)
@@ -531,6 +529,11 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, fmt.Errorf("install: embedded-etcd finalization does not match the verified inventory")
 		}
 	}
+	if len(embeddedInventory.Nodes) == 0 {
+		if err := opts.Deployment.ValidateReplicaCapacity(1); err != nil {
+			return nil, checks, err
+		}
+	}
 	embeddedFinalize := opts.EmbeddedEtcdFinalization != nil && resolved.Compatibility.DeploymentTopology == clustertopology.EmbeddedEtcdV1
 	bootstrapMode := opts.BootstrapMode
 	if bootstrapMode == "" {
@@ -550,7 +553,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if bootstrapMode == BootstrapRestoreConfig && len(opts.BootstrapConfigurationPayload) == 0 {
 		return nil, checks, fmt.Errorf("install: bootstrap mode %q requires a verified configuration archive payload", bootstrapMode)
 	}
-	if bootstrapMode == BootstrapRestoreRecoverySet && (opts.Deployment.UsesDistributedBlob() || opts.Deployment.UsesClusteredMessaging()) {
+	if bootstrapMode == BootstrapRestoreRecoverySet && opts.BootstrapRuntimeState == nil && (opts.Deployment.UsesDistributedBlob() || opts.Deployment.UsesClusteredMessaging()) {
 		return nil, checks, fmt.Errorf("install: clustered infrastructure recovery migration requires a qualified logical restore")
 	}
 	if bootstrapMode == BootstrapRestoreRecoverySet && strings.TrimSpace(opts.BootstrapDatabaseRestorePath) == "" {
@@ -566,16 +569,23 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if opts.Deployment == nil && existing != nil {
 		opts.Deployment = existing.Deployment
 	}
+	if err := SelectLANIngress(ctx, &resolved, opts.Deployment, embeddedInventory, opts.NodeName); err != nil {
+		return nil, checks, err
+	}
 	if existing != nil && existing.Deployment.InfrastructurePolicy() != opts.Deployment.InfrastructurePolicy() {
 		return nil, checks, fmt.Errorf("install: changing stateful infrastructure requires a qualified logical migration")
 	}
-	if bootstrapMode == BootstrapRestoreRecoverySet && opts.Deployment.InfrastructurePolicy() != "" {
+	if bootstrapMode == BootstrapRestoreRecoverySet && opts.BootstrapRuntimeState == nil && opts.Deployment.InfrastructurePolicy() != "" {
 		return nil, checks, fmt.Errorf("install: clustered infrastructure recovery migration requires a qualified logical restore")
 	}
-	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment, productconfig.DeploymentChartFeatures{AutomationSharedState: resolved.AutomationsEnabled && resolved.PostgresImageReference != "", InventoryHostAgents: resolved.HostEnabled && opts.ClusterInventoryPath != ""}); err != nil {
 		return nil, checks, err
 	}
 	cnpg, err := SelectCNPG(&resolved, opts.Deployment, opts.ClusterInventoryPath)
+	if err != nil {
+		return nil, checks, err
+	}
+	portablePhase, err := beginPortableRecovery(opts, existing)
 	if err != nil {
 		return nil, checks, err
 	}
@@ -589,6 +599,27 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 	}
 
+	if existing != nil && existing.GeoSnapshot != nil && resolved.GeoEnabled && !opts.GeoSnapshot.Enabled && opts.GeoSnapshot.Endpoint == "" {
+		opts.GeoSnapshot = *existing.GeoSnapshot
+	}
+	if opts.BootstrapRuntimeState != nil && resolved.GeoEnabled {
+		source := opts.BootstrapRuntimeState.SourceGeoSnapshot
+		if opts.GeoSnapshot.Enabled || opts.GeoSnapshot.Endpoint != "" {
+			if source == nil || !productconfig.SameGeoSnapshotLocation(*source, opts.GeoSnapshot) {
+				return nil, checks, fmt.Errorf("portable Geo recovery requires the source storage location or the managed migration policy")
+			}
+		}
+		if source != nil && source.Enabled {
+			opts.GeoSnapshot = *source
+		}
+	}
+	opts.GeoSnapshot, err = productconfig.ResolveGeoSnapshotPolicy(opts.GeoSnapshot, opts.Deployment, resolved.GeoEnabled)
+	if err != nil {
+		return nil, checks, err
+	}
+	if existing != nil && existing.GeoSnapshot != nil && resolved.GeoEnabled && !productconfig.SameGeoSnapshotLocation(*existing.GeoSnapshot, opts.GeoSnapshot) {
+		return nil, checks, fmt.Errorf("install: changing the recorded shared Geo snapshot destination requires a verified storage migration")
+	}
 	effectiveProfile := resolved.EffectiveProfile
 	targetVersion := strings.TrimSpace(resolved.BundleVersion)
 	if targetVersion == "" {
@@ -660,6 +691,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		AuthServiceOTPDeliveryMode: opts.AuthServiceOTPDeliveryMode,
 		Deployment:                 opts.Deployment,
 		CNPG:                       cnpg.Values(),
+		InventoryNodes:             embeddedInventory.NodeNames(),
 		Images:                     resolved.ProductImageReferences(),
 	})
 	if err != nil {
@@ -1108,7 +1140,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if err != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: %w", err), runRollbacks())
 	}
-	dnsChecks, dnsErr := EnsureCNPGCoreDNS(ctx, o.HelmRun, opts.KubeconfigPath, cnpg)
+	dnsChecks, dnsErr := EnsureInventoryCoreDNS(ctx, o.HelmRun, opts.KubeconfigPath, embeddedInventory)
 	checks = append(checks, dnsChecks...)
 	if dnsErr != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: %w", dnsErr), runRollbacks())
@@ -1148,15 +1180,24 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	// topology server; this still is not an application-HA guarantee. Host-native
 	// Cloudflare connectors use ServiceLB's host port on 127.0.0.1; Kubernetes
 	// rejects loopback values in Service.spec.externalIPs.
-	traefikLBCheck, traefikLBErr := helm.EnsureTraefikManagementExternalIPs(ctx, o.HelmRun, opts.KubeconfigPath, hostdns.LiteralIPv4s(opts.TLSSANs...)...)
+	traefikLBCheck, traefikLBErr := helm.EnsureTraefikManagementExternalIPs(ctx, o.HelmRun, opts.KubeconfigPath, hostdns.ManagementIngressIPv4s(opts.Deployment.LANIngressVIP(), opts.TLSSANs...)...)
 	checks = append(checks, traefikLBCheck)
 	if traefikLBErr != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: %w", traefikLBErr), runRollbacks())
 	}
-	traefikTimeoutCheck, traefikTimeoutErr := helm.EnsureTraefikTransferTimeouts(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityPlaintextHTTP, resolved.ProfileCatalog), opts.NodeName)
+	traefikTimeoutCheck, traefikTimeoutErr := helm.EnsureTraefikTransferTimeouts(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityPlaintextHTTP, resolved.ProfileCatalog), helm.TraefikPlacement{BootstrapNode: opts.NodeName, Nodes: embeddedInventory.NodeNames(), Replicas: opts.Deployment.IngressReplicas(len(embeddedInventory.Nodes))})
 	checks = append(checks, traefikTimeoutCheck)
 	if traefikTimeoutErr != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: %w", traefikTimeoutErr), runRollbacks())
+	}
+	if len(embeddedInventory.Nodes) > 0 {
+		vipCheck, vipErr := helm.EnsureLANIngressVIP(ctx, o.HelmRun, opts.KubeconfigPath, helm.LANIngressVIP{
+			Address: opts.Deployment.LANIngressVIP(), Interface: opts.Deployment.LANIngressInterface(), ImageReference: resolved.LANVIPImageReference, Nodes: embeddedInventory.NodeNames(),
+		})
+		checks = append(checks, vipCheck)
+		if vipErr != nil {
+			return nil, checks, failInstall(vipErr, runRollbacks())
+		}
 	}
 	applier := &helm.Applier{Run: o.HelmRun, Kubeconfig: opts.KubeconfigPath}
 
@@ -1205,7 +1246,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		return nil, checks, failInstall(fmt.Errorf("install: prepare ace-core values: %w", err), runRollbacks())
 	}
 	defer cleanupAceAppCoreValues()
-	aceAppsValuesPath, cleanupAceAppsValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceAppsOverlay())
+	aceAppsValuesPath, cleanupAceAppsValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceAppsOverlay(resolved.GeoEnabled))
 	if err != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: prepare ace-apps values: %w", err), runRollbacks())
 	}
@@ -1358,10 +1399,20 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		})
 	}
 
+	if opts.BootstrapRuntimeState != nil && !portablePhase.Ready {
+		if err := verifyPortableWriterFence(ctx, o.HelmRun, opts.KubeconfigPath); err != nil {
+			return nil, checks, err
+		}
+	}
 	if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, helm.RestrictedNamespaceLabels()); err != nil {
 		return nil, checks, failInstall(fmt.Errorf("install: prepare infrastructure namespace: %w", err), runRollbacks())
 	}
-	if bootstrapMode == BootstrapRestoreRecoverySet && opts.BootstrapBlobRestorePath != "" {
+	if opts.BootstrapRuntimeState != nil && !portablePhase.Ready {
+		if err := recoveryset.RestoreProviderSecrets(ctx, o.HelmRun, opts.KubeconfigPath, *opts.BootstrapRuntimeState); err != nil {
+			return nil, checks, err
+		}
+	}
+	if bootstrapMode == BootstrapRestoreRecoverySet && opts.BootstrapBlobRestorePath != "" && !portablePhase.Ready {
 		if err := restoreBootstrapBlobStorage(opts.BootstrapBlobRestorePath, hostdirs.BlobStorageDir); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: restore system-backup blob storage: %w", err), runRollbacks())
 		}
@@ -1423,12 +1474,12 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, failInstall(err, cleanupOnFailure())
 		}
 	}
-	if err := PrepareInfrastructureStorage(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, cnpg); err != nil {
+	if err := PrepareInfrastructureStorage(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, embeddedInventory); err != nil {
 		return nil, checks, failInstall(err, cleanupOnFailure())
 	}
 	set1Releases := []helm.ChartRelease{aceInfraRelease}
 	if resolved.MessageBrokerChartPath != "" {
-		broker, cleanup, err := BrokerRelease(resolved, opts.Deployment, cnpg)
+		broker, cleanup, err := BrokerRelease(resolved, opts.Deployment, embeddedInventory)
 		if err != nil {
 			return nil, checks, failInstall(err, cleanupOnFailure())
 		}
@@ -1452,7 +1503,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 	}
 
-	ready, waitErr := WaitBlobProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment)
+	ready, waitErr := WaitBlobProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, embeddedInventory)
 	checks = append(checks, ready)
 	if waitErr != nil {
 		blobDiag := aceInfraRelease
@@ -1476,7 +1527,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, failInstall(fmt.Errorf("install: %w", databaseReplicaErr), cleanupOnFailure(databaseReplica.Cleanup))
 		}
 		rollbacks = append(rollbacks, databaseReplica.Cleanup)
-		if bootstrapMode == BootstrapRestoreRecoverySet {
+		if bootstrapMode == BootstrapRestoreRecoverySet && !portablePhase.Ready {
 			if err := restoreBootstrapPostgresProvider(ctx, o.HelmRun, o.FileInput, opts.KubeconfigPath, productconfig.InfrastructureNamespace, opts.BootstrapDatabaseRestorePath, cnpg != nil); err != nil {
 				return nil, checks, failInstall(err, cleanupOnFailure())
 			}
@@ -1484,7 +1535,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 	}
 	if resolved.MessageBrokerChartPath != "" {
-		ready, waitErr = WaitBrokerProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment)
+		ready, waitErr = WaitBrokerProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, embeddedInventory)
 		checks = append(checks, ready)
 		if waitErr != nil {
 			brokerDiag := helm.ChartRelease{
@@ -1496,6 +1547,24 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, failInstall(fmt.Errorf("install: wait for message broker: %w", waitErr), cleanupOnFailure())
 		}
 	}
+	if bootstrapMode == BootstrapRestoreRecoverySet && opts.BootstrapProviderRestoreRoot != "" && !portablePhase.Ready {
+		if resolved.MessageBrokerChartPath == "" {
+			return nil, checks, failInstall(fmt.Errorf("install: recovery set requires the signed messaging provider"), cleanupOnFailure())
+		}
+		provider := recoveryset.KubernetesInfrastructure{Kubeconfig: opts.KubeconfigPath}
+		set, err := recoveryset.Load(opts.BootstrapProviderRestoreRoot)
+		if err != nil {
+			return nil, checks, failInstall(err, cleanupOnFailure())
+		}
+		// No application writers have started; retries can replace a partial import.
+		replicas := 1
+		if opts.Deployment.UsesClusteredMessaging() {
+			replicas = len(embeddedInventory.Nodes)
+		}
+		if err := provider.Replace(ctx, opts.BootstrapProviderRestoreRoot, set, true, true, replicas); err != nil {
+			return nil, checks, failInstall(fmt.Errorf("install: restore logical providers: %w", err), cleanupOnFailure())
+		}
+	}
 	blobReplica, blobReplicaErr := helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath,
 		productconfig.InfrastructureNamespace, opts.ChartNamespace, "blob-storage-credentials")
 	checks = append(checks, blobReplica.Checks...)
@@ -1504,6 +1573,30 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	}
 	rollbacks = append(rollbacks, blobReplica.Cleanup)
 
+	if opts.BootstrapRuntimeState != nil && !portablePhase.Ready {
+		if err := o.restorePortableRuntime(ctx, opts, resolved.PostgresImageReference); err != nil {
+			return nil, checks, failInstall(err, cleanupOnFailure())
+		}
+		if resolved.GeoEnabled && opts.GeoSnapshot.Managed && (opts.BootstrapRuntimeState.SourceGeoSnapshot == nil || !opts.BootstrapRuntimeState.SourceGeoSnapshot.Enabled) {
+			if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, helm.PrivilegedNamespaceLabels()); err != nil {
+				return nil, checks, err
+			}
+			if _, err := helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret); err != nil {
+				return nil, checks, err
+			}
+			image, err := SignedControlPlaneImage(resolved, preparedValuesPath)
+			if err != nil {
+				return nil, checks, err
+			}
+			if err := recoveryset.MigrateGeoSnapshots(ctx, o.HelmRun, opts.KubeconfigPath, image, []string{opts.NodeName}, opts.GeoSnapshot); err != nil {
+				return nil, checks, err
+			}
+		}
+		if err := completePortableRecovery(opts, portablePhase); err != nil {
+			return nil, checks, err
+		}
+		checks = append(checks, evidence.Check{ID: "portable-runtime-restored", Category: "backup-restore", Status: evidence.StatusPass, Message: "verified runtime keys, application volumes and host data restored before application startup", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+	}
 	// Control-plane pods mount appliance-ca (public ca.crt) and IngressRoutes
 	// reference appliance-tls. Create both before the ace-control release so the
 	// Deployment can schedule and Traefik has a secret to attach.
@@ -1665,6 +1758,14 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		rollbacks = append(rollbacks, keysReplica.Cleanup)
 	}
+	if resolved.AutomationsEnabled && resolved.PostgresImageReference != "" {
+		replica, err := helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "blob-storage-credentials")
+		checks = append(checks, replica.Checks...)
+		if err != nil {
+			return nil, checks, failInstall(err, cleanupOnFailure(replica.Cleanup))
+		}
+		rollbacks = append(rollbacks, replica.Cleanup)
+	}
 	if resolved.ChannelIntegrationsEnabled {
 		if strings.TrimSpace(opts.ChannelIntegrationRuntimePath) == "" {
 			return nil, checks, failInstall(fmt.Errorf("install: channel-integrations capability requires --channel-integration-runtime-file"), cleanupOnFailure())
@@ -1676,7 +1777,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		rollbacks = append(rollbacks, runtimeSecret.Cleanup)
 	}
-	if (resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled) && resolved.PostgresImageReference != "" {
+	if (resolved.AutomationsEnabled || resolved.CommerceEnabled || resolved.ProviderManagementEnabled || resolved.ApplicationIdentityEnabled) && resolved.PostgresImageReference != "" {
 		dbReplica, dbReplicaErr := helm.EnsureControlPlaneDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "controlplane-database-connection")
 		checks = append(checks, dbReplica.Checks...)
 		if dbReplicaErr != nil {
@@ -1714,7 +1815,9 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
 		var snapshotSecret helm.PreparedRelease
 		var snapshotErr error
-		if strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
+		if opts.GeoSnapshot.Managed {
+			snapshotSecret, snapshotErr = helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret)
+		} else if strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
 			snapshotSecret, snapshotErr = helm.EnsureGeoSnapshotCredentialsFromFile(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret, opts.GeoSnapshotCredentialsPath)
 		} else {
 			snapshotSecret, snapshotErr = helm.EnsureSecretPresent(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret, "accessKey")
@@ -1800,7 +1903,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, failInstall(fmt.Errorf("install: wait for %s: %w", wait.deploy, waitErr), cleanupOnFailure())
 		}
 	}
-	replicaChecks, replicaErr := VerifyApplicationReplicaPlacement(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, cnpg)
+	replicaChecks, replicaErr := VerifyApplicationReplicaPlacement(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, embeddedInventory, resolved)
 	checks = append(checks, replicaChecks...)
 	if replicaErr != nil {
 		return nil, checks, failInstall(replicaErr, cleanupOnFailure())
@@ -1982,17 +2085,27 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		return nil, checks, failInstall(fmt.Errorf("install: staged enrollment signer differs from local key"), runRollbacks())
 	}
 	clusterRecord.EnrollmentSignerFingerprint = signerFingerprint
+	geoReceipt := productconfig.GeoSnapshotReceipt(opts.GeoSnapshot)
+	if existing != nil && !resolved.GeoEnabled {
+		geoReceipt = existing.GeoSnapshot
+	}
+	if opts.BootstrapRuntimeState != nil {
+		instanceID = opts.BootstrapRuntimeState.ApplianceInstanceID
+	}
 	installed := &state.InstalledState{
-		SchemaVersion:       1,
-		ApplianceInstanceID: instanceID,
-		InstalledVersion:    targetVersion,
-		InstalledReleaseID:  resolved.ReleaseID,
-		ApplianceProfile:    effectiveProfile,
-		Deployment:          opts.Deployment,
-		ApplianceName:       identity.Name,
-		DNSZone:             identity.Zone,
-		Cluster:             &clusterRecord,
-		Runtimes:            resolved.Runtimes,
+		SchemaVersion:          1,
+		ApplianceInstanceID:    instanceID,
+		InstalledVersion:       targetVersion,
+		InstalledReleaseID:     resolved.ReleaseID,
+		ApplianceProfile:       effectiveProfile,
+		Deployment:             opts.Deployment,
+		GeoSnapshot:            geoReceipt,
+		AutomationSharedState:  resolved.AutomationsEnabled && resolved.PostgresImageReference != "",
+		ChannelDeliveryJournal: resolved.ChannelIntegrationsEnabled,
+		ApplianceName:          identity.Name,
+		DNSZone:                identity.Zone,
+		Cluster:                &clusterRecord,
+		Runtimes:               resolved.Runtimes,
 		Components: state.Components{
 			K3sVersion:                 resolved.Compatibility.K3sVersion,
 			ChartVersion:               resolved.Compatibility.ChartVersion,
@@ -2030,6 +2143,11 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		return nil, checks, failInstall(fmt.Errorf("install: %w", err), cleanupErr)
 	}
 
+	if opts.BootstrapRuntimeState != nil {
+		if err := recordPortableCompletion(opts, portablePhase); err != nil {
+			return installed, checks, fmt.Errorf("record completed portable recovery: %w", err)
+		}
+	}
 	return installed, checks, nil
 }
 

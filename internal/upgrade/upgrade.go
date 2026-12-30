@@ -195,6 +195,13 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if installed == nil {
 		return nil, checks, fmt.Errorf("upgrade: nothing is installed; run install first")
 	}
+	for _, name := range []string{"ha-restore.json", "ha-backup.json"} {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(opts.InstalledStatePath), name)); err == nil {
+			return nil, checks, fmt.Errorf("upgrade: resume pending recovery operation %s", name)
+		} else if !os.IsNotExist(err) {
+			return nil, checks, err
+		}
+	}
 	if !installed.K3sOwnership.Owned {
 		return nil, checks, fmt.Errorf("upgrade: installed-state does not record appliance ownership")
 	}
@@ -211,14 +218,24 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if err != nil {
 		return nil, checks, fmt.Errorf("upgrade: %w", err)
 	}
-	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment, productconfig.DeploymentChartFeatures{AutomationSharedState: resolved.AutomationsEnabled && resolved.PostgresImageReference != "", InventoryHostAgents: resolved.HostEnabled && opts.ClusterInventoryPath != ""}); err != nil {
 		return nil, checks, err
 	}
-	if installed.Deployment.UsesClusteredMessaging() != opts.Deployment.UsesClusteredMessaging() ||
-		installed.Deployment.UsesDistributedBlob() != opts.Deployment.UsesDistributedBlob() ||
-		installed.Deployment.MessagingStorageSize() != opts.Deployment.MessagingStorageSize() ||
-		installed.Deployment.BlobStorageSize() != opts.Deployment.BlobStorageSize() {
-		return nil, checks, fmt.Errorf("upgrade: changing stateful infrastructure layouts or capacities requires a qualified logical migration")
+	if err := deploymentconfig.ValidateInfrastructureTransition(installed.Deployment, opts.Deployment); err != nil {
+		return nil, checks, err
+	}
+	migration, err := loadMigration(opts, installed)
+	if err != nil {
+		return nil, checks, err
+	}
+	needsMigration := installed.Deployment.InfrastructurePolicy() != opts.Deployment.InfrastructurePolicy()
+	if needsMigration {
+		// A requested additive storage transition promotes a same-version
+		// application refresh to the existing coordinated infrastructure upgrade.
+		opts.ApplicationOnly = false
+		if requestedProfile != installed.ApplianceProfile {
+			return nil, checks, fmt.Errorf("HA migration requires retaining the installed appliance profile")
+		}
 	}
 	if installed.Deployment.UsesCNPG() != opts.Deployment.UsesCNPG() {
 		return nil, checks, fmt.Errorf("upgrade: changing PostgreSQL providers requires an explicit verified recovery migration")
@@ -235,6 +252,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		return nil, checks, fmt.Errorf("upgrade: changing CNPG operator or operand pins requires a separately qualified rolling upgrade")
 	}
 
+	var embeddedInventory clustertopology.Inventory
 	coordinatedEmbedded := resolved.Compatibility.DeploymentTopology == state.DeploymentTopologyEmbeddedEtcdV1
 	if coordinatedEmbedded && !opts.CoordinatedEmbeddedEtcd {
 		return nil, checks, fmt.Errorf("upgrade: signed embedded-etcd-v1 release requires the coordinated upgrade operation")
@@ -255,6 +273,13 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		inventory, inventoryErr := clustertopology.Load(opts.ClusterInventoryPath)
 		if inventoryErr != nil {
 			return nil, checks, fmt.Errorf("upgrade: load embedded-etcd inventory: %w", inventoryErr)
+		}
+		embeddedInventory = inventory
+		if err := opts.Deployment.ValidateReplicaCapacity(len(inventory.Nodes)); err != nil {
+			return nil, checks, err
+		}
+		if installed.Deployment.IngressReplicas(len(inventory.Nodes)) != opts.Deployment.IngressReplicas(len(inventory.Nodes)) || installed.Deployment.LANIngressVIP() != opts.Deployment.LANIngressVIP() || installed.Deployment.LANIngressInterface() != opts.Deployment.LANIngressInterface() {
+			opts.ApplicationOnly = false
 		}
 		if !inventory.HasNode(opts.NodeName) || inventory.BootstrapNode != opts.NodeName {
 			return nil, checks, fmt.Errorf("upgrade: coordinated embedded-etcd upgrade must run on bootstrap node %q (got %q)", inventory.BootstrapNode, opts.NodeName)
@@ -285,6 +310,72 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		if strings.TrimSpace(opts.ImagePullRegistry.Registry) != "" {
 			return nil, checks, fmt.Errorf("upgrade: coordinated embedded-etcd upgrades do not change the K3s image-pull registry; keep the existing registry configuration unchanged")
 		}
+	}
+	if len(embeddedInventory.Nodes) == 0 {
+		if err := opts.Deployment.ValidateReplicaCapacity(1); err != nil {
+			return nil, checks, err
+		}
+	}
+	if err := install.SelectLANIngress(ctx, &resolved, opts.Deployment, embeddedInventory, opts.NodeName); err != nil {
+		return nil, checks, err
+	}
+	var liveGeo liveGeoSnapshot
+	geoCutover := false
+	geoSwitchAttempted := false
+	if resolved.GeoEnabled {
+		liveGeo, err = inspectGeoSnapshot(ctx, o.HelmRun, opts.KubeconfigPath)
+		if err != nil {
+			return nil, checks, fmt.Errorf("upgrade: inspect Geo snapshot target: %w", err)
+		}
+		if !opts.GeoSnapshot.Enabled && opts.GeoSnapshot.Endpoint == "" {
+			if liveGeo.Policy.Enabled {
+				opts.GeoSnapshot = liveGeo.Policy
+			} else if installed.GeoSnapshot != nil {
+				opts.GeoSnapshot = *installed.GeoSnapshot
+			}
+		}
+	}
+	opts.GeoSnapshot, err = productconfig.ResolveGeoSnapshotPolicy(opts.GeoSnapshot, opts.Deployment, resolved.GeoEnabled)
+	if err != nil {
+		return nil, checks, err
+	}
+	if resolved.GeoEnabled && installed.GeoSnapshot != nil && !productconfig.SameGeoSnapshotLocation(*installed.GeoSnapshot, opts.GeoSnapshot) {
+		return nil, checks, fmt.Errorf("upgrade: changing the recorded shared Geo snapshot destination requires a verified storage migration")
+	}
+	if resolved.GeoEnabled && liveGeo.Policy.Enabled {
+		if !productconfig.SameGeoSnapshotLocation(liveGeo.Policy, opts.GeoSnapshot) {
+			return nil, checks, fmt.Errorf("upgrade: changing an existing shared Geo snapshot destination requires a verified storage migration")
+		}
+		// A previously interrupted cutover may have started writing to the
+		// shared store before the final installed receipt was saved.
+		geoSwitchAttempted = installed.GeoSnapshot == nil || !productconfig.SameGeoSnapshotLocation(*installed.GeoSnapshot, liveGeo.Policy)
+	}
+	geoCutover = resolved.GeoEnabled && opts.GeoSnapshot.Enabled && !liveGeo.Policy.Enabled &&
+		(liveGeo.Exists || installed.GeoSnapshot == nil)
+	if geoCutover || (opts.GeoSnapshot.Managed && (installed.GeoSnapshot == nil || !installed.GeoSnapshot.Managed)) {
+		// The foundation chart must grant Geo the selected blob route before
+		// the local snapshots can be copied.
+		opts.ApplicationOnly = false
+	}
+	channelCutover := false
+	channelSwitchAttempted := false
+	if resolved.ChannelIntegrationsEnabled {
+		exists, journal, err := inspectChannelJournal(ctx, o.HelmRun, opts.KubeconfigPath)
+		if err != nil {
+			return nil, checks, fmt.Errorf("upgrade: inspect channel delivery journal: %w", err)
+		}
+		channelCutover = exists && !journal
+		channelSwitchAttempted = journal && !installed.ChannelDeliveryJournal
+	}
+	automationCutover := false
+	automationSwitchAttempted := false
+	if resolved.AutomationsEnabled && resolved.PostgresImageReference != "" {
+		exists, shared, inspectErr := inspectAutomationRuntime(ctx, o.HelmRun, opts.KubeconfigPath)
+		if inspectErr != nil {
+			return nil, checks, inspectErr
+		}
+		automationCutover = exists && !shared
+		automationSwitchAttempted = shared && !installed.AutomationSharedState
 	}
 	effectiveProfile := resolved.EffectiveProfile
 	targetVersion := strings.TrimSpace(resolved.BundleVersion)
@@ -423,6 +514,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		AuthServiceOTPDeliveryMode: opts.AuthServiceOTPDeliveryMode,
 		Deployment:                 opts.Deployment,
 		CNPG:                       cnpg.Values(),
+		InventoryNodes:             embeddedInventory.NodeNames(),
 		Images:                     resolved.ProductImageReferences(),
 		MiniApps:                   resolved.MiniApps,
 	})
@@ -491,7 +583,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		return nil, checks, fmt.Errorf("upgrade: prepare ace-core values: %w", err)
 	}
 	defer cleanupAceAppCoreValues()
-	aceAppsValuesPath, cleanupAceAppsValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceAppsOverlay())
+	aceAppsValuesPath, cleanupAceAppsValues, err := productconfig.PrepareValuesOverlayFile(preparedValuesPath, rolloutsets.AceAppsOverlay(resolved.GeoEnabled))
 	if err != nil {
 		return nil, checks, fmt.Errorf("upgrade: prepare ace-apps values: %w", err)
 	}
@@ -636,6 +728,12 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		checks = append(checks, evidence.Check{ID: "upgrade-postgres-checkpoint", Category: "backup-restore", Status: evidence.StatusPass, Message: "verified PostgreSQL logical checkpoint created before coordinated workload upgrade", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 	}
 	failUpgrade := func(primary error, cleanup func() []evidence.Check) ([]evidence.Check, error) {
+		if migration != nil {
+			return nil, fmt.Errorf("%w (HA migration journal preserved; rerun the same deployment policy to resume)", primary)
+		}
+		if geoSwitchAttempted || channelSwitchAttempted || automationSwitchAttempted {
+			return nil, fmt.Errorf("%w (durable application cutover preserved; rerun the same deployment policy to resume)", primary)
+		}
 		if opts.PreserveFailedState {
 			return nil, fmt.Errorf("%w (failed state preserved due to --preserve-failed-state)", primary)
 		}
@@ -1061,7 +1159,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		return nil, checks, failErr
 	}
 	if !opts.ApplicationOnly {
-		dnsChecks, dnsErr := install.EnsureCNPGCoreDNS(ctx, o.HelmRun, opts.KubeconfigPath, cnpg)
+		dnsChecks, dnsErr := install.EnsureInventoryCoreDNS(ctx, o.HelmRun, opts.KubeconfigPath, embeddedInventory)
 		checks = append(checks, dnsChecks...)
 		if dnsErr != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", dnsErr), rollback)
@@ -1115,7 +1213,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		})
 	}
 	if !opts.ApplicationOnly {
-		traefikLBCheck, traefikLBErr := helm.EnsureTraefikManagementExternalIPs(ctx, o.HelmRun, opts.KubeconfigPath, hostdns.LiteralIPv4s(opts.TLSSANs...)...)
+		traefikLBCheck, traefikLBErr := helm.EnsureTraefikManagementExternalIPs(ctx, o.HelmRun, opts.KubeconfigPath, hostdns.ManagementIngressIPv4s(opts.Deployment.LANIngressVIP(), opts.TLSSANs...)...)
 		checks = append(checks, traefikLBCheck)
 		if traefikLBErr != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", traefikLBErr), func() []evidence.Check {
@@ -1125,27 +1223,36 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
-		traefikTimeoutCheck, traefikTimeoutErr := helm.EnsureTraefikTransferTimeouts(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityPlaintextHTTP, resolved.ProfileCatalog), opts.NodeName)
-		checks = append(checks, traefikTimeoutCheck)
-		if traefikTimeoutErr != nil {
-			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", traefikTimeoutErr), func() []evidence.Check {
-				_ = importer.Rollback(ctx, preloadResult.NewlyImported)
-				return rollback()
-			})
-			checks = append(checks, rollbackChecks...)
-			return nil, checks, failErr
-		}
 	}
 
+	traefikTimeoutCheck, traefikTimeoutErr := helm.EnsureTraefikTransferTimeouts(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.HasCapabilityInCatalog(effectiveProfile, productconfig.CapabilityPlaintextHTTP, resolved.ProfileCatalog), helm.TraefikPlacement{BootstrapNode: opts.NodeName, Nodes: embeddedInventory.NodeNames(), Replicas: opts.Deployment.IngressReplicas(len(embeddedInventory.Nodes)), VerifySingleton: len(embeddedInventory.Nodes) > 0 && (installed.Deployment.IngressReplicas(len(embeddedInventory.Nodes)) > 1 || (opts.Deployment != nil && opts.Deployment.Ingress != nil))})
+	checks = append(checks, traefikTimeoutCheck)
+	if traefikTimeoutErr != nil {
+		rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: %w", traefikTimeoutErr), func() []evidence.Check {
+			_ = importer.Rollback(ctx, preloadResult.NewlyImported)
+			return rollback()
+		})
+		checks = append(checks, rollbackChecks...)
+		return nil, checks, failErr
+	}
+	if len(embeddedInventory.Nodes) > 0 {
+		vipCheck, vipErr := helm.EnsureLANIngressVIP(ctx, o.HelmRun, opts.KubeconfigPath, helm.LANIngressVIP{
+			Address: opts.Deployment.LANIngressVIP(), Interface: opts.Deployment.LANIngressInterface(), ImageReference: resolved.LANVIPImageReference, Nodes: embeddedInventory.NodeNames(),
+		})
+		checks = append(checks, vipCheck)
+		if vipErr != nil {
+			return nil, checks, vipErr
+		}
+	}
 	applier := &helm.Applier{Run: o.HelmRun, Kubeconfig: opts.KubeconfigPath}
 	var pausedLegacyMiniApps []pausedMiniApp
 	coordinatedChart := func(rel helm.ChartRelease) helm.ChartRelease {
 		if coordinatedEmbedded {
-			rel.Atomic = true
+			rel.Atomic = migration == nil
 			rel.Wait = true
 			rel.Timeout = "15m"
 		}
-		if rel.Name == aceAppsRelease.Name && len(pausedLegacyMiniApps) > 0 {
+		if rel.Name == aceAppsRelease.Name && (geoCutover || geoSwitchAttempted || channelCutover || automationCutover || automationSwitchAttempted || len(pausedLegacyMiniApps) > 0) {
 			// Stop pods using the new claims before rolling the chart back.
 			rel.Atomic = false
 		}
@@ -1159,6 +1266,29 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return fmt.Errorf("upgrade: %s: %w", label, applyErr)
 		}
 		return nil
+	}
+	if opts.Deployment.InfrastructurePolicy() != "" {
+		installer := install.NewOrchestrator()
+		installer.EnsureOwnedDir = o.EnsureOwnedDir
+		installer.DetectHost = o.DetectHost
+		if err := installer.PrepareInfrastructureUpgradeNode(ctx, opts.Deployment, filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json")); err != nil {
+			return nil, checks, err
+		}
+	}
+	if needsMigration {
+		if migration == nil {
+			migration, err = beginHAMigration(ctx, o.HelmRun, opts, installed)
+			if err != nil {
+				return nil, checks, err
+			}
+		}
+		if err := migration.prepareBackup(ctx, o.HelmRun, opts, installed, resolved, preparedValuesPath); err != nil {
+			return nil, checks, fmt.Errorf("HA migration backup: %w", err)
+		}
+		checks = append(checks, evidence.Check{ID: "ha-migration-backup", Category: "backup-restore", Status: evidence.StatusPass, Message: "verified logical PostgreSQL, S3 and JetStream recovery set retained", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+		if err := migration.removeLegacyBroker(ctx, o.HelmRun, opts.KubeconfigPath); err != nil {
+			return nil, checks, err
+		}
 	}
 	if !opts.ApplicationOnly {
 		if err := helm.EnsureNamespace(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, helm.RestrictedNamespaceLabels()); err != nil {
@@ -1187,7 +1317,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				return nil, checks, failErr
 			}
 		}
-		if err := install.PrepareInfrastructureStorage(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, cnpg); err != nil {
+		if err := install.PrepareInfrastructureStorage(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, embeddedInventory); err != nil {
 			rollbackChecks, failErr := failUpgrade(err, rollback)
 			return nil, append(checks, rollbackChecks...), failErr
 		}
@@ -1200,7 +1330,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, failErr
 		}
 		if resolved.MessageBrokerChartPath != "" {
-			broker, cleanup, err := install.BrokerRelease(resolved, opts.Deployment, cnpg)
+			broker, cleanup, err := install.BrokerRelease(resolved, opts.Deployment, embeddedInventory)
 			if err != nil {
 				rollbackChecks, failErr := failUpgrade(err, rollback)
 				return nil, append(checks, rollbackChecks...), failErr
@@ -1215,7 +1345,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				return nil, checks, failErr
 			}
 		}
-		ready, waitErr := install.WaitBlobProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment)
+		ready, waitErr := install.WaitBlobProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, embeddedInventory)
 		checks = append(checks, ready)
 		if waitErr != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for blob storage: %w", waitErr), func() []evidence.Check {
@@ -1250,7 +1380,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			}
 		}
 		if resolved.MessageBrokerChartPath != "" {
-			ready, waitErr = install.WaitBrokerProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment)
+			ready, waitErr = install.WaitBrokerProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, embeddedInventory)
 			checks = append(checks, ready)
 			if waitErr != nil {
 				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for message broker: %w", waitErr), func() []evidence.Check {
@@ -1260,6 +1390,12 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				checks = append(checks, rollbackChecks...)
 				return nil, checks, failErr
 			}
+		}
+		if migration != nil {
+			if err := migration.restoreProviders(ctx, opts.KubeconfigPath); err != nil {
+				return nil, checks, err
+			}
+			checks = append(checks, evidence.Check{ID: "ha-migration-restored", Category: "backup-restore", Status: evidence.StatusPass, Message: "clustered provider data restored and verified before application rollout", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 		}
 		blobReplica, blobReplicaErr := helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath,
 			productconfig.InfrastructureNamespace, opts.ChartNamespace, "blob-storage-credentials")
@@ -1332,7 +1468,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 	logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost := targetArtifact, targetFiles, targetDNS, targetInference, resolved.HostEnabled
 	if opts.ApplicationOnly {
-		logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost = false, false, false, false, false
+		logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference = false, false, false, false
 	}
 	ownedDirs := hostdirs.ServiceLogDirs(logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost, true, resolved.GeoEnabled)
 	ownedDirs = append(ownedDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
@@ -1352,7 +1488,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 	fileIncludeArtifact, fileIncludeFiles, fileIncludeDNS, fileIncludeInference, fileIncludeHost := targetArtifact, targetFiles, targetDNS, targetInference, resolved.HostEnabled
 	if opts.ApplicationOnly {
-		fileIncludeArtifact, fileIncludeFiles, fileIncludeDNS, fileIncludeInference, fileIncludeHost = false, false, false, false, false
+		fileIncludeArtifact, fileIncludeFiles, fileIncludeDNS, fileIncludeInference = false, false, false, false
 	}
 	for _, file := range hostdirs.ServiceLogFiles(fileIncludeArtifact, fileIncludeFiles, fileIncludeDNS, fileIncludeInference, fileIncludeHost) {
 		if o.EnsureOwnedFile == nil {
@@ -1369,7 +1505,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 		})
 	}
-	if !opts.ApplicationOnly {
+	if !opts.ApplicationOnly || resolved.HostEnabled {
 		{
 			installHostAgent := o.InstallHostAgent
 			if installHostAgent == nil {
@@ -1395,7 +1531,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				Message:   fmt.Sprintf("host agent installed at %s and running via %s", opts.HostAgentBinaryDestPath, opts.HostAgentUnitName),
 				Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 			})
-			if targetLANDiscovery {
+			if !opts.ApplicationOnly && targetLANDiscovery {
 				enableMDNS := o.EnsureMDNSEnabled
 				if enableMDNS == nil {
 					enableMDNS = hostagent.EnsureMDNSEnabled
@@ -1410,7 +1546,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 					Message:   "lan-discovery mDNS enabled for appliance discovery",
 					Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 				})
-			} else {
+			} else if !opts.ApplicationOnly {
 				disableMDNS := o.EnsureMDNSDisabled
 				if disableMDNS == nil {
 					disableMDNS = hostagent.EnsureMDNSDisabled
@@ -1431,7 +1567,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			// AP bind-probe falls back to DHCP-only DNS mode for manage.ap.
 		}
 	}
-	if !opts.ApplicationOnly {
+	if !opts.ApplicationOnly || strings.TrimSpace(opts.CloudflaredTunnelTokenPath) != "" {
 		if strings.TrimSpace(opts.CloudflaredTunnelTokenPath) != "" {
 			if !resolved.ChannelIntegrationsEnabled && !resolved.ApplicationIdentityEnabled && !resolved.ApplicationAuthEnabled {
 				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: Cloudflare Tunnel connector requires an application-facing capability"), rollback)
@@ -1510,7 +1646,9 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
 		var snapshotSecret helm.PreparedRelease
 		var snapshotErr error
-		if strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
+		if opts.GeoSnapshot.Managed {
+			snapshotSecret, snapshotErr = helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret)
+		} else if strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "" {
 			snapshotSecret, snapshotErr = helm.EnsureGeoSnapshotCredentialsFromFile(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret, opts.GeoSnapshotCredentialsPath)
 		} else {
 			snapshotSecret, snapshotErr = helm.EnsureSecretPresent(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.GeoNamespace, opts.GeoSnapshot.CredentialsSecret, "accessKey")
@@ -1524,7 +1662,86 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
-		defer snapshotSecret.Cleanup()
+		// The target Secret is required when a pod later restarts or moves.
+		// Retain it after the successful upgrade and on a resumable cutover.
+	}
+	if resolved.AutomationsEnabled && resolved.PostgresImageReference != "" {
+		for _, replica := range []func() (helm.PreparedRelease, error){
+			func() (helm.PreparedRelease, error) {
+				return helm.EnsureControlPlaneDatabaseConnectionReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "controlplane-database-connection")
+			},
+			func() (helm.PreparedRelease, error) {
+				return helm.EnsureBlobStorageCredentialsReplica(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, productconfig.ControlPlaneAppsNamespace, "blob-storage-credentials")
+			},
+		} {
+			result, err := replica()
+			checks = append(checks, result.Checks...)
+			if err != nil {
+				return nil, checks, err
+			}
+		}
+	}
+	if automationCutover {
+		// From quiescence onward a retry must resume with the new state.
+		automationSwitchAttempted = true
+		image, err := install.SignedControlPlaneImage(resolved, preparedValuesPath)
+		if err != nil {
+			return nil, checks, err
+		}
+		if err := migrateAutomationState(ctx, o.HelmRun, opts.KubeconfigPath, image); err != nil {
+			return nil, checks, err
+		}
+		checks = append(checks, evidence.Check{ID: "automation-runtime-shared-state", Category: "storage", Status: evidence.StatusPass, Message: "legacy automation database and completed results preserved in shared storage", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+	}
+	geoPaused := false
+	channelPaused := false
+	// A failure before the new applications are applied may safely restore
+	// the old workloads. After cutover begins, resume forward to avoid
+	// accepting external side effects with a superseded storage contract.
+	defer func() {
+		if migration != nil {
+			return
+		}
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if geoPaused && !geoSwitchAttempted && liveGeo.Exists {
+			_ = scaleGeoDeployment(recoveryCtx, o.HelmRun, opts.KubeconfigPath, installed.Deployment.Replicas("geo-data-api"))
+		}
+		if channelPaused && !channelSwitchAttempted {
+			_ = scaleChannelDeployment(recoveryCtx, o.HelmRun, opts.KubeconfigPath, installed.Deployment.Replicas("channel-integration"))
+		}
+	}()
+	if geoCutover {
+		if liveGeo.Exists {
+			geoPaused = true
+			if err := scaleGeoDeployment(ctx, o.HelmRun, opts.KubeconfigPath, 0); err != nil {
+				return nil, checks, err
+			}
+		}
+		if err := waitGeoQuiesced(ctx, o.HelmRun, opts.KubeconfigPath); err != nil {
+			return nil, checks, err
+		}
+		image, err := install.SignedControlPlaneImage(resolved, preparedValuesPath)
+		if err != nil {
+			return nil, checks, err
+		}
+		nodes := embeddedInventory.NodeNames()
+		if len(nodes) == 0 {
+			nodes = []string{opts.NodeName}
+		}
+		if err := recoveryset.MigrateGeoSnapshots(ctx, o.HelmRun, opts.KubeconfigPath, image, nodes, opts.GeoSnapshot); err != nil {
+			return nil, checks, err
+		}
+		checks = append(checks, evidence.Check{ID: "geo-snapshots-shared", Category: "storage", Status: evidence.StatusPass, Message: "verified local Geo snapshots copied to the configured shared provider", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+	}
+	if channelCutover {
+		channelPaused = true
+		if err := scaleChannelDeployment(ctx, o.HelmRun, opts.KubeconfigPath, 0); err != nil {
+			return nil, checks, err
+		}
+		if err := waitChannelQuiesced(ctx, o.HelmRun, opts.KubeconfigPath); err != nil {
+			return nil, checks, err
+		}
 	}
 	restoreLegacyMiniApps := func(rollbackCtx context.Context, err error) {
 		if err == nil {
@@ -1542,7 +1759,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		// back to their old ace-control broker endpoint would create a second
 		// outage. Leave the coordinated application topology in place; the next
 		// idempotent run will reconcile any later failed optional step.
-		if legacyMessageBrokerRemoved {
+		if migration != nil || legacyMessageBrokerRemoved || geoSwitchAttempted || channelSwitchAttempted || automationSwitchAttempted {
 			return
 		}
 		if len(pausedLegacyMiniApps) > 0 {
@@ -1597,6 +1814,10 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				return nil, checks, failErr
 			}
 		}
+		if applicationRelease.release.Name == aceAppsRelease.Name {
+			geoSwitchAttempted = geoSwitchAttempted || geoCutover
+			channelSwitchAttempted = channelSwitchAttempted || channelCutover
+		}
 		if err := applyRelease(applicationRelease.release, applicationRelease.label); err != nil {
 			rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
 				_ = cleanupPrepared()
@@ -1606,6 +1827,19 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			})
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
+		}
+	}
+	// Explicitly reconcile the replica targets after quiescing the old
+	// Deployments. A retry can encounter a new pod template with a retained
+	// zero replica count from an interrupted cutover.
+	if resolved.GeoEnabled && geoSwitchAttempted {
+		if err := scaleGeoDeployment(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment.Replicas("geo-data-api")); err != nil {
+			return nil, checks, fmt.Errorf("upgrade: resume Geo workload after shared storage cutover: %w", err)
+		}
+	}
+	if resolved.ChannelIntegrationsEnabled && channelSwitchAttempted {
+		if err := scaleChannelDeployment(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment.Replicas("channel-integration")); err != nil {
+			return nil, checks, fmt.Errorf("upgrade: resume channel workload after durable journal cutover: %w", err)
 		}
 	}
 	// Secret volumes update asynchronously, but channel-integration reads its
@@ -1798,7 +2032,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		}
 	}
 
-	replicaChecks, replicaErr := install.VerifyApplicationReplicaPlacement(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, cnpg)
+	replicaChecks, replicaErr := install.VerifyApplicationReplicaPlacement(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, embeddedInventory, resolved)
 	checks = append(checks, replicaChecks...)
 	if replicaErr != nil {
 		rollbackChecks, failErr := failUpgrade(replicaErr, rollback)
@@ -2082,19 +2316,26 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		runtimes = installed.Runtimes
 	}
 	components.MiniApps = resolved.MiniAppComponents()
+	geoReceipt := productconfig.GeoSnapshotReceipt(opts.GeoSnapshot)
+	if !resolved.GeoEnabled {
+		geoReceipt = installed.GeoSnapshot
+	}
 	updated := &state.InstalledState{
-		SchemaVersion:       1,
-		ApplianceInstanceID: installed.ApplianceInstanceID,
-		InstalledVersion:    targetVersion,
-		InstalledReleaseID:  resolved.ReleaseID,
-		ApplianceProfile:    effectiveProfile,
-		Deployment:          opts.Deployment,
-		ApplianceName:       identity.Name,
-		DNSZone:             identity.Zone,
-		Cluster:             cluster,
-		Runtimes:            runtimes,
-		Components:          components,
-		K3sOwnership:        state.K3sOwnership{Owned: true, OwnerApplianceVersion: targetVersion},
+		SchemaVersion:          1,
+		ApplianceInstanceID:    installed.ApplianceInstanceID,
+		InstalledVersion:       targetVersion,
+		InstalledReleaseID:     resolved.ReleaseID,
+		ApplianceProfile:       effectiveProfile,
+		Deployment:             opts.Deployment,
+		GeoSnapshot:            geoReceipt,
+		AutomationSharedState:  resolved.AutomationsEnabled && resolved.PostgresImageReference != "",
+		ChannelDeliveryJournal: resolved.ChannelIntegrationsEnabled,
+		ApplianceName:          identity.Name,
+		DNSZone:                identity.Zone,
+		Cluster:                cluster,
+		Runtimes:               runtimes,
+		Components:             components,
+		K3sOwnership:           state.K3sOwnership{Owned: true, OwnerApplianceVersion: targetVersion},
 		LastOperation: state.Operation{
 			Type:          "upgrade",
 			Status:        "completed",
@@ -2117,6 +2358,12 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		})
 		checks = append(checks, rollbackChecks...)
 		return nil, checks, failErr
+	}
+
+	if migration != nil {
+		if err := os.Remove(migration.path); err != nil {
+			return updated, checks, fmt.Errorf("HA migration committed but journal cleanup failed: %w", err)
+		}
 	}
 
 	return updated, checks, nil

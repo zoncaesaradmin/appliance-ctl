@@ -167,6 +167,15 @@ func (in Inventory) APISANs() []string {
 	return sans
 }
 
+// NodeNames returns the placement domain of the validated inventory.
+func (in Inventory) NodeNames() []string {
+	names := make([]string, 0, len(in.Nodes))
+	for _, node := range in.Nodes {
+		names = append(names, node.Name)
+	}
+	return names
+}
+
 func (in Inventory) HasNode(name string) bool {
 	for _, node := range in.Nodes {
 		if node.Name == name {

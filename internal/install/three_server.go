@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/cloudflared"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,7 +18,9 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/hostagent"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/hostpackages"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/images"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/preflight"
@@ -63,7 +66,7 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if _, err := productconfig.DeploymentValues(base.Deployment, resolved.EffectiveProfile, resolved.ProfileCatalog, resolved.Modules); err != nil {
 		return nil, checks, err
 	}
-	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, base.Deployment); err != nil {
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, base.Deployment, productconfig.DeploymentChartFeatures{AutomationSharedState: resolved.AutomationsEnabled && resolved.PostgresImageReference != "", InventoryHostAgents: resolved.HostEnabled && base.ClusterInventoryPath != ""}); err != nil {
 		return nil, checks, err
 	}
 	identity, err := productconfig.ResolveApplianceIdentity(base.ApplianceName, base.DNSZone)
@@ -72,6 +75,12 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	}
 	inventory, err := clustertopology.Load(base.ClusterInventoryPath)
 	if err != nil {
+		return nil, checks, err
+	}
+	if err := base.Deployment.ValidateReplicaCapacity(len(inventory.Nodes)); err != nil {
+		return nil, checks, err
+	}
+	if err := validateReplicatedTunnel(resolved, base, inventory); err != nil {
 		return nil, checks, err
 	}
 	localAddresses := o.LocalAddresses
@@ -83,6 +92,9 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 		return nil, checks, err
 	}
 	if err := inventory.ValidateLocalAddress(base.NodeName, addresses); err != nil {
+		return nil, checks, err
+	}
+	if err := SelectLANIngress(ctx, &resolved, base.Deployment, inventory, base.NodeName); err != nil {
 		return nil, checks, err
 	}
 	cnpg, err := SelectCNPG(&resolved, base.Deployment, base.ClusterInventoryPath)
@@ -104,7 +116,10 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 		return nil, checks, err
 	}
 	if staged != nil && staged.InfrastructurePolicy != base.Deployment.InfrastructurePolicy() {
-		return nil, checks, errors.New("cluster server stage: infrastructure policy differs from staged storage policy")
+		merged, mergeErr := deploymentconfig.MergePreparedInfrastructurePolicy(staged.InfrastructurePolicy, base.Deployment.InfrastructurePolicy())
+		if mergeErr != nil || merged != staged.InfrastructurePolicy || (staged.Phase != clustertopology.PhaseJoined && staged.Phase != clustertopology.PhaseFinalized) {
+			return nil, checks, errors.New("cluster server stage: infrastructure policy differs from staged storage policy")
+		}
 	}
 	if staged != nil && staged.CNPGStorageSize != cnpg.StorageSizeOrEmpty() {
 		return nil, checks, errors.New("cluster server stage: CNPG deployment differs from staged storage policy")
@@ -288,6 +303,22 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 				return nil, checks, err
 			}
 		}
+		connectorChecks, err := o.reconcilePeerTunnel(resolved, base, inventory)
+		checks = append(checks, connectorChecks...)
+		if err != nil {
+			return nil, checks, err
+		}
+		if err := o.prepareReplicaMetadata(base, resolved); err != nil {
+			return nil, checks, err
+		}
+		logChecks, err := o.prepareReplicaLogDirs(base.Deployment, resolved)
+		checks = append(checks, logChecks...)
+		if err != nil {
+			return nil, checks, err
+		}
+		if err := o.reconcilePeerHostAgent(resolved, base, inventory); err != nil {
+			return nil, checks, err
+		}
 		return staged, checks, nil
 	}
 	detectHost := o.DetectHost
@@ -424,7 +455,10 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if err := o.prepareReplicaMetadata(base, resolved); err != nil {
 		return nil, checks, err
 	}
-	logChecks, err := o.prepareReplicaLogDirs(base.Deployment)
+	if err := o.reconcilePeerHostAgent(resolved, base, inventory); err != nil {
+		return nil, checks, err
+	}
+	logChecks, err := o.prepareReplicaLogDirs(base.Deployment, resolved)
 	checks = append(checks, logChecks...)
 	if err != nil {
 		return nil, checks, err
@@ -462,6 +496,11 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if err := clustertopology.SaveBootstrapState(stagePath, *staged); err != nil {
 		return nil, checks, err
 	}
+	connectorChecks, err := o.reconcilePeerTunnel(resolved, base, inventory)
+	checks = append(checks, connectorChecks...)
+	if err != nil {
+		return nil, checks, err
+	}
 	return staged, checks, nil
 }
 
@@ -494,11 +533,17 @@ func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, sour
 	if _, err := productconfig.DeploymentValues(base.Deployment, resolved.EffectiveProfile, resolved.ProfileCatalog, resolved.Modules); err != nil {
 		return checks, err
 	}
-	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, base.Deployment); err != nil {
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, base.Deployment, productconfig.DeploymentChartFeatures{AutomationSharedState: resolved.AutomationsEnabled && resolved.PostgresImageReference != "", InventoryHostAgents: resolved.HostEnabled && base.ClusterInventoryPath != ""}); err != nil {
 		return checks, err
 	}
 	inventory, err := clustertopology.Load(base.ClusterInventoryPath)
 	if err != nil {
+		return checks, err
+	}
+	if err := base.Deployment.ValidateReplicaCapacity(len(inventory.Nodes)); err != nil {
+		return checks, err
+	}
+	if err := validateReplicatedTunnel(resolved, base, inventory); err != nil {
 		return checks, err
 	}
 	localAddresses := o.LocalAddresses
@@ -510,6 +555,9 @@ func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, sour
 		return checks, err
 	}
 	if err := inventory.ValidateLocalAddress(base.NodeName, addresses); err != nil {
+		return checks, err
+	}
+	if err := SelectLANIngress(ctx, &resolved, base.Deployment, inventory, base.NodeName); err != nil {
 		return checks, err
 	}
 	identity, err := productconfig.ResolveApplianceIdentity(base.ApplianceName, base.DNSZone)
@@ -528,11 +576,15 @@ func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, sour
 	if err := staged.MatchesSubstrate(inventory, resolved.Compatibility.K3sVersion, base.NodeName, identity.Name, staged.ApplianceProfile, identity.Zone); err != nil {
 		return checks, err
 	}
-	if staged.InfrastructurePolicy != base.Deployment.InfrastructurePolicy() {
-		return checks, errors.New("application preload: stateful infrastructure policy differs from staged server")
-	}
-	if _, err := SelectCNPG(&resolved, base.Deployment, base.ClusterInventoryPath); err != nil {
+	if _, err := deploymentconfig.MergePreparedInfrastructurePolicy(staged.InfrastructurePolicy, base.Deployment.InfrastructurePolicy()); err != nil {
 		return checks, err
+	}
+	cnpg, err := SelectCNPG(&resolved, base.Deployment, base.ClusterInventoryPath)
+	if err != nil {
+		return checks, err
+	}
+	if staged.CNPGStorageSize != cnpg.StorageSizeOrEmpty() {
+		return checks, errors.New("application preload: deployment differs from enrolled PostgreSQL storage policy")
 	}
 	service, err := o.K3s.DetectService(base.K3sUnitName)
 	if err != nil {
@@ -551,10 +603,16 @@ func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, sour
 	if nodeUID != staged.NodeUID {
 		return checks, errors.New("application preload: Kubernetes node identity changed")
 	}
+	if err := o.PrepareInfrastructureUpgradeNode(ctx, base.Deployment, filepath.Join(filepath.Dir(base.InstalledStatePath), "cluster-bootstrap-state.json")); err != nil {
+		return checks, err
+	}
 	if err := o.prepareReplicaMetadata(base, resolved); err != nil {
 		return checks, err
 	}
-	logChecks, err := o.prepareReplicaLogDirs(base.Deployment)
+	if err := o.reconcilePeerHostAgent(resolved, base, inventory); err != nil {
+		return checks, err
+	}
+	logChecks, err := o.prepareReplicaLogDirs(base.Deployment, resolved)
 	checks = append(checks, logChecks...)
 	if err != nil {
 		return checks, err
@@ -572,11 +630,78 @@ func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, sour
 		}
 	}
 	preloaded, err := importer.PreloadAll(ctx, applicationImages)
-	return append(checks, preloaded.Checks...), err
+	checks = append(checks, preloaded.Checks...)
+	if err != nil {
+		return checks, err
+	}
+	connectorChecks, err := o.reconcilePeerTunnel(resolved, base, inventory)
+	return append(checks, connectorChecks...), err
+}
+
+// Tunnel configuration follows the ingress policy and verified inventory, not
+// the bootstrap role. The existing signed binary and protected token are used
+// on every selected host; stages defer the connected check until finalization.
+func validateReplicatedTunnel(resolved Resolved, base Options, inventory clustertopology.Inventory) error {
+	if base.Deployment.IngressReplicas(len(inventory.Nodes)) <= 1 || !strings.EqualFold(strings.TrimSpace(base.TLSTermination), "cloudflare") {
+		return nil
+	}
+	if strings.TrimSpace(base.CloudflaredTunnelTokenPath) == "" {
+		return errors.New("replicated Cloudflare ingress requires the protected tunnel token")
+	}
+	if strings.TrimSpace(resolved.CloudflaredBinaryPath) == "" {
+		return errors.New("replicated Cloudflare ingress requires the signed connector binary")
+	}
+	if !resolved.ChannelIntegrationsEnabled && !resolved.ApplicationIdentityEnabled && !resolved.ApplicationAuthEnabled {
+		return errors.New("replicated Cloudflare ingress requires an application-facing capability")
+	}
+	return nil
+}
+
+func (o *Orchestrator) reconcilePeerTunnel(resolved Resolved, base Options, inventory clustertopology.Inventory) ([]evidence.Check, error) {
+	if base.NodeName == inventory.BootstrapNode {
+		return nil, nil
+	}
+	replicated := base.Deployment.IngressReplicas(len(inventory.Nodes)) > 1 && strings.EqualFold(strings.TrimSpace(base.TLSTermination), "cloudflare")
+	if !replicated {
+		// Retire only the installer-owned peer connector when the operator
+		// explicitly selects another TLS mode or a singleton ingress policy.
+		if base.CloudflaredUnitPath == "" || (base.TLSTermination == "" && base.Deployment == nil) {
+			return nil, nil
+		}
+		if _, err := os.Stat(base.CloudflaredUnitPath); os.IsNotExist(err) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+		if err := cloudflared.Uninstall(cloudflared.InstallSpec{
+			UnitName: base.CloudflaredUnitName, UnitPath: base.CloudflaredUnitPath,
+			BinaryDestPath: base.CloudflaredBinaryDestPath, TokenDestPath: base.CloudflaredTokenDestPath,
+		}); err != nil {
+			return nil, err
+		}
+		return []evidence.Check{{ID: "cloudflared-peer-retired", Category: "host", Status: evidence.StatusPass, Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true, Message: "peer connector retired according to ingress policy"}}, nil
+	}
+	check := evidence.Check{ID: "cloudflared-peer-prepared", Category: "host", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+	install := o.InstallCloudflared
+	if install == nil {
+		install = cloudflared.InstallOrUpdate
+	}
+	_, err := install(cloudflared.InstallSpec{
+		NodeName: base.NodeName, SourceBinaryPath: resolved.CloudflaredBinaryPath,
+		BinaryDestPath: base.CloudflaredBinaryDestPath, UnitName: base.CloudflaredUnitName,
+		UnitPath: base.CloudflaredUnitPath, TokenSourcePath: base.CloudflaredTunnelTokenPath,
+		TokenDestPath: base.CloudflaredTokenDestPath, DeferReadiness: true,
+	})
+	if err != nil {
+		check.Status, check.Message = evidence.StatusFail, "peer connector preparation failed"
+		return []evidence.Check{check}, err
+	}
+	check.Status, check.Message = evidence.StatusPass, "protected connector prepared on enrolled server; final readiness follows ingress deployment"
+	return []evidence.Check{check}, nil
 }
 
 func (o *Orchestrator) prepareReplicaMetadata(opts Options, resolved Resolved) error {
-	if !opts.Deployment.UsesDistributedBlob() {
+	if !opts.Deployment.UsesDistributedBlob() && !resolved.AutomationsEnabled {
 		return nil
 	}
 	metadataDir := strings.TrimSpace(opts.MetadataBundlesDir)
@@ -590,8 +715,15 @@ func (o *Orchestrator) prepareReplicaMetadata(opts Options, resolved Resolved) e
 	return err
 }
 
-func (o *Orchestrator) prepareReplicaLogDirs(config *deploymentconfig.Config) ([]evidence.Check, error) {
+func (o *Orchestrator) prepareReplicaLogDirs(config *deploymentconfig.Config, resolved Resolved) ([]evidence.Check, error) {
 	var dirs []hostdirs.OwnedDir
+	if resolved.AutomationsEnabled {
+		for _, dir := range hostdirs.ServiceLogDirs(false, false, false, false, false, true) {
+			if dir.Path == hostdirs.AutomationRuntimeLogDir {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
 	if config.Replicas("ui-server") > 1 || config.UsesDistributedBlob() {
 		for _, dir := range hostdirs.ServiceLogDirs(false, false, false, false, false, false) {
 			if (dir.Path == hostdirs.UILogDir && config.Replicas("ui-server") > 1) || (dir.Path == hostdirs.APIServerLogDir && config.UsesDistributedBlob()) {
@@ -599,7 +731,17 @@ func (o *Orchestrator) prepareReplicaLogDirs(config *deploymentconfig.Config) ([
 			}
 		}
 	}
-	dirs = append(dirs, hostdirs.ApplicationLogDirs(config.Replicas("offering-svc") > 1, config.Replicas("provider-svc") > 1)...)
+	dirs = append(dirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled() && config.Replicas("offering-svc") > 1, resolved.ProviderManagementEnabled && config.Replicas("provider-svc") > 1)...)
+	if resolved.GeoEnabled {
+		for _, dir := range hostdirs.ServiceLogDirs(false, false, false, false, false, false, true) {
+			if dir.Path == hostdirs.GeoDataAPILogDir {
+				dirs = append(dirs, dir)
+			}
+		}
+		// Retain an inventory-local directory on all enrolled hosts so a
+		// migration can read historical local snapshots from any prior host.
+		dirs = append(dirs, hostdirs.GeoSnapshotDirs(true)...)
+	}
 	var checks []evidence.Check
 	for _, dir := range dirs {
 		check := evidence.Check{ID: dir.CheckID, Category: "storage", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
@@ -642,4 +784,45 @@ func verifyJoinedServerCA(dataDir, expectedHash string) error {
 		return errors.New("cluster server stage: joined K3s CA differs from signed enrollment")
 	}
 	return nil
+}
+
+// Each enrolled host owns its own privileged daemon. Never turn on the
+// bootstrap's appliance mDNS alias or reset an existing peer's Wi-Fi state.
+func (o *Orchestrator) reconcilePeerHostAgent(resolved Resolved, opts Options, inventory clustertopology.Inventory) error {
+	if opts.NodeName == inventory.BootstrapNode || !resolved.HostEnabled {
+		return nil
+	}
+	if o.InstallHostAgent == nil {
+		return fmt.Errorf("peer host agent installer unavailable")
+	}
+	for _, dir := range hostdirs.ServiceLogDirs(false, false, false, false, true, false) {
+		if dir.Path == hostdirs.HostAgentLogDir {
+			if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
+				return err
+			}
+		}
+	}
+	for _, file := range hostdirs.ServiceLogFiles(false, false, false, false, true) {
+		if file.Path == hostdirs.HostAgentDaemonLog && o.EnsureOwnedFile != nil {
+			if err := o.EnsureOwnedFile(file.Path, file.UID, file.GID, file.Mode); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := os.Stat(opts.HostAgentUnitPath); os.IsNotExist(err) {
+		if o.InstallHostPackages == nil || o.DetectHost == nil {
+			return fmt.Errorf("peer host package installer unavailable")
+		}
+		facts, err := o.DetectHost(host.Options{DataDir: opts.K3sDataDir})
+		if err != nil {
+			return err
+		}
+		if _, err := o.InstallHostPackages(hostpackages.InstallSpec{RootDir: resolved.HostPackagesRootDir, OS: facts.OS, OSVersion: facts.OSVersion, Arch: facts.Arch}); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	_, err := o.InstallHostAgent(hostagent.InstallSpec{SourceBinaryPath: resolved.HostAgentBinaryPath, BinaryDestPath: opts.HostAgentBinaryDestPath, UnitPath: opts.HostAgentUnitPath, UnitName: opts.HostAgentUnitName, SocketPath: opts.HostAgentSocketPath, LogPath: opts.HostAgentLogPath})
+	return err
 }

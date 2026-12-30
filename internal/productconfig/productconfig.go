@@ -10,18 +10,20 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/metadatabundle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/runtimeconfig"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	ProfileCore          = "core"
-	ProfileStorage       = "storage"
-	ProfileLANDNS        = "landns"
-	ProfileStorageLANDNS = "storage-landns"
-	ProfileLANLLM        = "lanllm"
-	ProfileTraining      = "training"
+	DefaultControlPlaneNamespace = "ace-control"
+	ProfileCore                  = "core"
+	ProfileStorage               = "storage"
+	ProfileLANDNS                = "landns"
+	ProfileStorageLANDNS         = "storage-landns"
+	ProfileLANLLM                = "lanllm"
+	ProfileTraining              = "training"
 
 	// ControlPlaneAppsNamespace hosts ui-server, host-agent, and
 	// automation-runtime. controlplane itself uses defaultChartNamespace
@@ -47,27 +49,25 @@ const (
 	ImagePullSecretName = "appliance-image-pull"
 )
 
+// ApplicationNamespaces identifies the product workloads that can write to
+// application data providers. Infrastructure providers remain available while
+// these workloads are quiesced.
+func ApplicationNamespaces(controlPlaneNS string) []string {
+	if strings.TrimSpace(controlPlaneNS) == "" {
+		controlPlaneNS = DefaultControlPlaneNamespace
+	}
+	return []string{controlPlaneNS, ApplicationCoreNamespace, ControlPlaneAppsNamespace, MiniAppsNamespace, GeoNamespace}
+}
+
 // ProductNamespaces returns every appliance-owned namespace that may run product
 // pods. controlPlaneNS is the chart release namespace for controlplane.
 // Shared message broker and blob storage live in ace-infra.
 // kube-system
 // and other K3s system namespaces are intentionally excluded.
 func ProductNamespaces(controlPlaneNS string) []string {
-	controlPlaneNS = strings.TrimSpace(controlPlaneNS)
-	if controlPlaneNS == "" {
-		controlPlaneNS = "ace-control"
-	}
-	return []string{
-		InfrastructureNamespace,
-		controlPlaneNS,
-		ApplicationCoreNamespace,
-		ControlPlaneAppsNamespace,
-		MiniAppsNamespace,
-		ArtifactsNamespace,
-		DNSNamespace,
-		InferenceNamespace,
-		GeoNamespace,
-	}
+	namespaces := []string{InfrastructureNamespace}
+	namespaces = append(namespaces, ApplicationNamespaces(controlPlaneNS)...)
+	return append(namespaces, ArtifactsNamespace, DNSNamespace, InferenceNamespace)
 }
 
 // ProductNamespacesForImagePullPreflight returns product namespaces that may
@@ -445,13 +445,71 @@ func InjectImagePullSecrets(valuesPath, secretName string) error {
 
 // GeoSnapshotConfig is the install-time, non-secret S3 target configuration.
 // Credentials are provisioned separately from a protected descriptor file.
-type GeoSnapshotConfig struct {
-	Enabled           bool
-	Endpoint          string
-	Bucket            string
-	Region            string
-	Prefix            string
-	CredentialsSecret string
+type GeoSnapshotConfig = deploymentconfig.GeoSnapshotPolicy
+
+// ResolveGeoSnapshotPolicy selects the shared foundation store when a Geo
+// profile uses distributed blob storage, or retains an explicitly configured
+// external S3 destination. A singleton without either keeps local snapshots.
+func ResolveGeoSnapshotPolicy(requested GeoSnapshotConfig, policy *deploymentconfig.Config, geoEnabled bool) (GeoSnapshotConfig, error) {
+	requested.Enabled = requested.Enabled || requested.Endpoint != "" || requested.Bucket != ""
+	if !geoEnabled {
+		if requested.Enabled {
+			return GeoSnapshotConfig{}, fmt.Errorf("Geo snapshot configuration requires the Geo capability")
+		}
+		return GeoSnapshotConfig{}, nil
+	}
+	if !requested.Enabled && policy.UsesDistributedBlob() {
+		requested = GeoSnapshotConfig{
+			Enabled: true, Managed: true,
+			Endpoint: "http://blob-storage.ace-infra.svc.cluster.local:9000",
+			Bucket:   "appliance", Region: "us-east-1", Prefix: "geo/zones",
+			CredentialsSecret: "blob-storage-credentials",
+		}
+	}
+	if policy.Replicas("geo-data-api") > 1 && !requested.Enabled {
+		return GeoSnapshotConfig{}, fmt.Errorf("Geo data API replicas require distributed blob storage or a configured shared S3 snapshot target")
+	}
+	if !requested.Enabled {
+		return GeoSnapshotConfig{}, nil
+	}
+	requested.Endpoint = strings.TrimRight(strings.TrimSpace(requested.Endpoint), "/")
+	requested.Bucket = strings.Trim(strings.TrimSpace(requested.Bucket), "/")
+	requested.Region = strings.TrimSpace(requested.Region)
+	requested.Prefix = strings.Trim(strings.TrimSpace(requested.Prefix), "/")
+	requested.CredentialsSecret = strings.TrimSpace(requested.CredentialsSecret)
+	if requested.Prefix == "" {
+		requested.Prefix = "geo/zones"
+	}
+	if requested.Endpoint == "" || requested.Bucket == "" || requested.Region == "" || requested.CredentialsSecret == "" {
+		return GeoSnapshotConfig{}, fmt.Errorf("Geo snapshot configuration requires endpoint, bucket, region and credentials Secret")
+	}
+	return requested, nil
+}
+
+// SameGeoSnapshotLocation compares storage identity independently of credential
+// rotation. Changing the location requires copying the retained history.
+func SameGeoSnapshotLocation(a, b GeoSnapshotConfig) bool {
+	if a.Enabled != b.Enabled {
+		return false
+	}
+	if !a.Enabled {
+		return true
+	}
+	normPrefix := func(prefix string) string {
+		if prefix = strings.Trim(strings.TrimSpace(prefix), "/"); prefix == "" {
+			return "geo/zones"
+		}
+		return prefix
+	}
+	return strings.TrimRight(a.Endpoint, "/") == strings.TrimRight(b.Endpoint, "/") &&
+		a.Bucket == b.Bucket && normPrefix(a.Prefix) == normPrefix(b.Prefix)
+}
+
+func GeoSnapshotReceipt(config GeoSnapshotConfig) *deploymentconfig.GeoSnapshotPolicy {
+	if !config.Enabled {
+		return nil
+	}
+	return &config
 }
 
 // InjectGeoSnapshotConfig overlays the operator's target-specific Geo
@@ -488,6 +546,7 @@ func InjectGeoSnapshotConfig(valuesPath string, config GeoSnapshotConfig) error 
 		snapshot = map[string]any{}
 	}
 	snapshot["enabled"] = true
+	snapshot["managed"] = config.Managed
 	snapshot["endpoint"] = strings.TrimRight(strings.TrimSpace(config.Endpoint), "/")
 	snapshot["bucket"] = strings.Trim(strings.TrimSpace(config.Bucket), "/")
 	snapshot["region"] = strings.TrimSpace(config.Region)

@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/bundle"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/cloudflared"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cluster"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
@@ -740,5 +742,39 @@ func healthyEmbeddedEtcdRunner(kubeconfig string) func(context.Context, string, 
 		default:
 			return "", fmt.Errorf("unexpected kubectl %s", joined)
 		}
+	}
+}
+
+func TestReplicatedIngressPeerTunnelReconciliation(t *testing.T) {
+	count := 3
+	config := &deploymentconfig.Config{Ingress: &deploymentconfig.Ingress{Replicas: &count}}
+	inventory := clustertopology.Inventory{BootstrapNode: "a", Nodes: []clustertopology.Node{{Name: "a"}, {Name: "b"}, {Name: "c"}}}
+	base := Options{Deployment: config, TLSTermination: "cloudflare", CloudflaredTunnelTokenPath: "/protected/token", NodeName: "b"}
+	resolved := Resolved{CloudflaredBinaryPath: "/signed/cloudflared", ApplicationAuthEnabled: true}
+	calls := 0
+	orchestrator := Orchestrator{InstallCloudflared: func(spec cloudflared.InstallSpec) (func() error, error) {
+		calls++
+		if spec.NodeName != "b" || spec.SourceBinaryPath != resolved.CloudflaredBinaryPath ||
+			spec.TokenSourcePath != base.CloudflaredTunnelTokenPath || !spec.DeferReadiness {
+			t.Fatalf("unexpected peer connector spec: %+v", spec)
+		}
+		return func() error { return nil }, nil
+	}}
+	if err := validateReplicatedTunnel(resolved, base, inventory); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orchestrator.reconcilePeerTunnel(resolved, base, inventory); err != nil {
+		t.Fatal(err)
+	}
+	base.NodeName = "a"
+	if _, err := orchestrator.reconcilePeerTunnel(resolved, base, inventory); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected one peer connector, got %d", calls)
+	}
+	base.CloudflaredTunnelTokenPath = ""
+	if err := validateReplicatedTunnel(resolved, base, inventory); err == nil {
+		t.Fatal("replicated ingress accepted missing protected token")
 	}
 }

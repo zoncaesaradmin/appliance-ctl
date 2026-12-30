@@ -31,6 +31,9 @@ func runPostgresRecoveryRestore(ctx context.Context, opts cliOptions, logger *sl
 	if opts.confirm != "restore-recovery-set" || !opts.acknowledgeDataLoss {
 		return finish(result, "failed", 2, "restore: --recovery-set requires --confirm restore-recovery-set and --acknowledge-data-loss", nil)
 	}
+	if portable, err := recoveryset.IsPortable(opts.recoverySetPath); err == nil && portable {
+		return finish(result, "failed", 1, "restore: portable recovery sets use fresh installation with --bootstrap-mode restore-recovery-set and --configuration-archive-key-file", nil)
+	}
 	set, err := recoveryset.Load(opts.recoverySetPath)
 	if err != nil {
 		return finish(result, "failed", 1, "restore: "+err.Error(), nil)
@@ -42,65 +45,20 @@ func runPostgresRecoveryRestore(ctx context.Context, opts cliOptions, logger *sl
 	if err != nil || installed == nil || installed.Components.DatabaseEngine != "postgres" {
 		return finish(result, "failed", 1, "restore: a PostgreSQL appliance installation is required", nil)
 	}
+	if hasLogicalProviders(set) {
+		return runProviderRecoveryRestore(ctx, opts, installed, set, logger, result, "")
+	}
 	if installed.Deployment.InfrastructurePolicy() != "" {
-		return finish(result, "failed", 1, "restore: clustered infrastructure requires a qualified logical restore", nil)
+		return finish(result, "failed", 1, "restore: clustered infrastructure requires a logical provider backup", nil)
 	}
-	if err := requireLegacySingleHostLifecycle(opts, installed, "restore"); err != nil {
-		return finish(result, "failed", 1, err.Error(), nil)
+	if installed.Cluster != nil && installed.Cluster.DeploymentTopology == state.DeploymentTopologyEmbeddedEtcdV1 && len(installed.Cluster.Nodes) != 1 {
+		return finish(result, "failed", 1, "restore: a legacy raw blob archive requires a single-server appliance; use a logical recovery set for coordinated restore", nil)
 	}
-	if set.PlatformVersion != "" && installed.InstalledVersion != "" && set.PlatformVersion != installed.InstalledVersion {
-		return finish(result, "failed", 1, "restore: recovery-set platform version is incompatible with this installed appliance", nil)
-	}
-	var blob string
-	for _, a := range set.Artifacts {
-		if a.Path == "blob-storage.tar" {
-			blob = filepath.Join(opts.recoverySetPath, a.Path)
-		}
-	}
-	if blob == "" {
+	if !set.DeclaresArtifact("blob-storage.tar") {
 		return finish(result, "failed", 1, "restore: recovery set has no blob-storage artifact", nil)
 	}
-	base := []string{"--kubeconfig", defaultKubeconfigPath, "--namespace", blobStorageNamespace}
-	for _, deployment := range []string{"controlplane", "automation-runtime", blobStorageDeployment} {
-		ns := blobStorageNamespace
-		if deployment != blobStorageDeployment {
-			ns = "ace-control"
-			if deployment == "automation-runtime" {
-				ns = "ace-apps"
-			}
-		}
-		if _, err := cli.Exec(ctx, "kubectl", "--kubeconfig", defaultKubeconfigPath, "--namespace", ns, "scale", "deployment", deployment, "--replicas=0"); err != nil {
-			return finish(result, "failed", 1, "restore: quiesce "+deployment+": "+err.Error(), nil)
-		}
-	}
-	restore := func() error {
-		if err := restoreTar(blob, hostdirs.BlobStorageDir); err != nil {
-			return err
-		}
-		dump := filepath.Join(opts.recoverySetPath, set.Database.Path)
-		copyArgs := append(base, "exec", "-i", "platform-postgres-0", "-c", "postgres", "--", "sh", "-ec", "cat > /tmp/recovery-set.dump")
-		if err := cli.ExecFileInput(ctx, dump, "kubectl", copyArgs...); err != nil {
-			return err
-		}
-		_, err := cli.Exec(ctx, "kubectl", append(base, "exec", "platform-postgres-0", "-c", "postgres", "--", "sh", "-ec", recoveryset.DatabaseRestoreCommand())...)
-		return err
-	}
-	err = restore()
-	for _, deployment := range []string{blobStorageDeployment, "controlplane", "automation-runtime"} {
-		ns := blobStorageNamespace
-		if deployment != blobStorageDeployment {
-			ns = "ace-control"
-			if deployment == "automation-runtime" {
-				ns = "ace-apps"
-			}
-		}
-		_, _ = cli.Exec(context.Background(), "kubectl", "--kubeconfig", defaultKubeconfigPath, "--namespace", ns, "scale", "deployment", deployment, "--replicas=1")
-	}
-	if err != nil {
-		return finish(result, "failed", 1, "restore: "+err.Error(), nil)
-	}
-	logger.Info("PostgreSQL recovery set restored", "recoverySetId", set.ID)
-	return finish(result, "succeeded", 0, "recovery set restored", nil)
+	return runProviderRecoveryRestore(ctx, opts, installed, set, logger, result, filepath.Join(opts.recoverySetPath, "blob-storage.tar"))
+
 }
 
 func restoreTar(archive, destination string) error {
@@ -176,7 +134,6 @@ func restoreTar(archive, destination string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(previous)
 	if err := os.Remove(previous); err != nil {
 		return err
 	}
@@ -191,7 +148,9 @@ func restoreTar(archive, destination string) error {
 	}
 	if err := os.Rename(staged, destination); err != nil {
 		if hadDestination {
-			_ = os.Rename(previous, destination)
+			if rollbackErr := os.Rename(previous, destination); rollbackErr != nil {
+				return errors.Join(err, fmt.Errorf("original blob storage retained at %s: %w", previous, rollbackErr))
+			}
 		}
 		return err
 	}
@@ -212,18 +171,26 @@ func chownRecoveryTree(root string, uid, gid int) error {
 	})
 }
 
-// runPostgresRecoveryBackup creates a portable, declared recovery set. It
-// intentionally does not copy PGDATA or K3s state: those host-local files
-// are neither crash-consistent nor meaningful for a managed/cloud database.
-func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *state.InstalledState, logger *slog.Logger, result commandResult) commandResult {
-	if installed.Deployment.InfrastructurePolicy() != "" {
-		return finish(result, "failed", 1, "backup: clustered infrastructure requires a qualified logical recovery set", nil)
+// runPostgresRecoveryBackup exports a declared logical recovery set. When
+// explicitly selected with an operator-held key, it also captures runtime data and
+// the native embedded-etcd recovery point in an authenticated envelope.
+func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *state.InstalledState, logger *slog.Logger, result commandResult) (out commandResult) {
+	if !opts.dryRun {
+		if err := resumePendingLogicalBackup(ctx, opts); err != nil {
+			return finish(result, "failed", 1, "backup: "+err.Error(), nil)
+		}
 	}
 	if strings.TrimSpace(opts.recoverySetPath) == "" {
 		return finish(result, "failed", 1, "backup: PostgreSQL requires --recovery-set <empty destination directory>; legacy K3s-directory backups are not valid", nil)
 	}
 	if strings.TrimSpace(installed.Components.PostgresImageReference) == "" {
 		return finish(result, "failed", 1, "backup: installed state has no pinned PostgreSQL image reference", nil)
+	}
+	// Portable recovery includes application configuration in the logical
+	// database. Export an additional independent config archive only if the
+	// operator supplies its endpoint/token (or a prepared archive).
+	if opts.portableRecovery && opts.configurationEndpoint == "" && opts.configurationTokenFile == "" && opts.preparedConfigurationArchive == "" {
+		opts.recoveryDataOnly = true
 	}
 	if opts.recoveryDataOnly && opts.preparedConfigurationArchive != "" {
 		return finish(result, "failed", 1, "backup: --recovery-data-only cannot be combined with --prepared-configuration-archive", nil)
@@ -233,12 +200,40 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 			return finish(result, "failed", 1, "backup: configuration archive inputs: "+err.Error(), nil)
 		}
 	}
+	portable := opts.portableRecovery
+	var recoveryKey []byte
+	if portable {
+		var err error
+		recoveryKey, err = readPortableRecoveryKey(opts.configurationArchiveKeyFile)
+		if err != nil {
+			return finish(result, "failed", 1, "backup: recovery key: "+err.Error(), nil)
+		}
+		if installed.Cluster != nil && installed.Cluster.ControlPlaneNode != "" && installed.Cluster.ControlPlaneNode != opts.nodeName {
+			return finish(result, "failed", 1, "backup: portable host data must be captured on the enrolled bootstrap server", nil)
+		}
+		if installed.GeoSnapshot != nil && installed.GeoSnapshot.Enabled && !installed.GeoSnapshot.Managed {
+			return finish(result, "failed", 1, "backup: external Geo snapshot storage requires a verified external recovery adapter", nil)
+		}
+	}
 	if opts.dryRun {
 		return finish(result, "succeeded", 0, "PostgreSQL recovery-set inputs validated (dry run)", nil)
 	}
-	root, err := prepareRecoverySetRoot(opts.recoverySetPath)
+	logical, err := supportsLogicalProviderBackup(ctx, installed)
 	if err != nil {
 		return finish(result, "failed", 1, "backup: "+err.Error(), nil)
+	}
+
+	destination, err := prepareRecoverySetRoot(opts.recoverySetPath)
+	if err != nil {
+		return finish(result, "failed", 1, "backup: "+err.Error(), nil)
+	}
+	root := destination
+	if portable {
+		root, err = os.MkdirTemp(filepath.Dir(destination), ".zon-recovery-plaintext-")
+		if err != nil {
+			return finish(result, "failed", 1, "backup: prepare protected staging: "+err.Error(), nil)
+		}
+		defer os.RemoveAll(root)
 	}
 	id, err := newRecoverySetID()
 	if err != nil {
@@ -277,6 +272,26 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		}
 	}
 
+	{
+		scales, journal, err := beginLogicalBackup(ctx, opts, portable)
+		if err != nil {
+			return finish(result, "failed", 1, "backup: "+err.Error(), nil)
+		}
+		defer func() {
+			resumeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if err := recoveryset.ResumeApplications(resumeCtx, cli.Exec, defaultKubeconfigPath, scales); err != nil {
+				out = finish(result, "failed", 1, "backup: resume applications: "+err.Error(), nil)
+				return
+			}
+			if err := os.Remove(journal); err != nil {
+				out = finish(result, "failed", 1, "backup: remove writer fence: "+err.Error(), nil)
+			}
+		}()
+		if err := recoveryset.QuiesceApplications(ctx, cli.Exec, defaultKubeconfigPath, scales); err != nil {
+			return finish(result, "failed", 1, "backup: "+err.Error(), nil)
+		}
+	}
 	dumpPath := filepath.Join(root, "database.dump")
 	exporter := recoveryset.KubernetesPostgresExporter{Kubeconfig: defaultKubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: installed.Deployment.UsesCNPG(), Image: installed.Components.PostgresImageReference}
 	database, err := exporter.Export(ctx, dumpPath)
@@ -287,18 +302,32 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		return finish(result, "failed", 1, "backup: rejected un-restorable PostgreSQL dump: "+err.Error(), nil)
 	}
 
-	// Blob storage is the only v1 user-data domain. It is deliberately
-	// archived separately from PostgreSQL so its scope is visible in the
-	// manifest and can grow through component-owned exporters later.
-	blobPath := filepath.Join(root, "blob-storage.tar")
-	if err := archiveQuiescedBlobStorage(ctx, cli.Exec, hostdirs.BlobStorageDir, blobPath); err != nil {
-		return finish(result, "failed", 1, "backup: archive blob storage: "+err.Error(), nil)
-	}
-	blobSum, err := recoveryset.ChecksumFile(blobPath)
-	if err != nil {
-		return finish(result, "failed", 1, "backup: checksum blob storage archive: "+err.Error(), nil)
+	var providerArtifacts []recoveryset.Artifact
+	if logical {
+		provider := recoveryset.KubernetesInfrastructure{Kubeconfig: defaultKubeconfigPath}
+		providerArtifacts, err = provider.Export(ctx, root, true, true)
+		if err != nil {
+			return finish(result, "failed", 1, "backup: logical provider export: "+err.Error(), nil)
+		}
+	} else {
+		blobPath := filepath.Join(root, "blob-storage.tar")
+		if err := archiveQuiescedBlobStorage(ctx, cli.Exec, hostdirs.BlobStorageDir, blobPath); err != nil {
+			return finish(result, "failed", 1, "backup: archive blob storage: "+err.Error(), nil)
+		}
+		blobSum, err := recoveryset.ChecksumFile(blobPath)
+		if err != nil {
+			return finish(result, "failed", 1, "backup: checksum blob storage: "+err.Error(), nil)
+		}
+		providerArtifacts = []recoveryset.Artifact{{Path: "blob-storage.tar", SHA256: blobSum}}
 	}
 
+	if portable {
+		runtimeArtifacts, err := capturePortableRuntime(ctx, root, id, opts, installed)
+		if err != nil {
+			return finish(result, "failed", 1, "backup: portable runtime state: "+err.Error(), nil)
+		}
+		providerArtifacts = append(providerArtifacts, runtimeArtifacts...)
+	}
 	receiptPath := filepath.Join(root, "installed-state.json")
 	if err := copyProtectedFile(installedStatePath(opts.stateDir), receiptPath); err != nil {
 		return finish(result, "failed", 1, "backup: copy installation receipt: "+err.Error(), nil)
@@ -312,6 +341,12 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 	if configPath != "" {
 		policyText = "This system backup contains a verified PostgreSQL logical dump, encrypted desired configuration, blob-storage objects, and the installation receipt. The configuration key is deliberately operator-held and is not stored beside its ciphertext. Workspace source trees, build caches, models, logs, and registry caches are excluded.\n"
 	}
+	if logical {
+		policyText = "This verified logical recovery set contains PostgreSQL data, all S3 objects and metadata, JetStream snapshots and durable consumer state, and the installation receipt. In-place restore on the existing appliance preserves its runtime secrets. Fresh-host recovery of runtime secrets requires a separate qualified procedure.\n"
+	}
+	if portable {
+		policyText = "Encrypted portable recovery set containing verified provider data, appliance identity keys, claimed application volumes, host data and the installation receipt. Keep the operator-held recovery key independently. Restore onto a fresh signed installation."
+	}
 	policy := []byte(policyText)
 	policyPath := filepath.Join(root, "RECOVERY-SCOPE.txt")
 	if err := os.WriteFile(policyPath, policy, 0o600); err != nil {
@@ -324,20 +359,32 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		CreatedAt:       time.Now().UTC(),
 		PlatformVersion: installed.InstalledVersion,
 		Database:        recoveryset.DatabaseArtifact{Engine: database.Engine, Format: database.Format, Path: "database.dump", SHA256: database.SHA256},
-		Artifacts:       []recoveryset.Artifact{{Path: "blob-storage.tar", SHA256: blobSum}, {Path: "installed-state.json", SHA256: receiptSum}, {Path: "RECOVERY-SCOPE.txt", SHA256: policySum}},
+		Artifacts:       append(providerArtifacts, recoveryset.Artifact{Path: "installed-state.json", SHA256: receiptSum}, recoveryset.Artifact{Path: "RECOVERY-SCOPE.txt", SHA256: policySum}),
 	}
 	if configPath != "" {
 		manifest.ConfigurationArchive = "configuration.zonconfig"
 		manifest.ConfigurationSHA256 = configSum
 	}
-	if err := recoveryset.Save(root, manifest); err != nil {
-		return finish(result, "failed", 1, "backup: "+err.Error(), nil)
-	}
 	if err := recoveryset.VerifyFiles(root, manifest); err != nil {
 		return finish(result, "failed", 1, "backup: final recovery-set verification: "+err.Error(), nil)
 	}
-	data, _ := json.Marshal(map[string]string{"recoverySetId": id, "path": root, "databaseChecksum": database.SHA256, "configurationRevisionId": revisionID})
-	logger.Info("PostgreSQL recovery set complete", "recoverySetId", id, "path", root)
+	if logical {
+		if err := recoveryset.ValidateProviderBackup(root, manifest, true, true); err != nil {
+			return finish(result, "failed", 1, "backup: "+err.Error(), nil)
+		}
+	}
+	if portable {
+		if _, err := recoveryset.LoadRuntime(root, manifest, installed); err != nil {
+			return finish(result, "failed", 1, "backup: runtime validation: "+err.Error(), nil)
+		}
+		if err := recoveryset.SealPortable(destination, root, manifest, recoveryKey); err != nil {
+			return finish(result, "failed", 1, "backup: seal portable recovery set: "+err.Error(), nil)
+		}
+	} else if err := recoveryset.Save(root, manifest); err != nil {
+		return finish(result, "failed", 1, "backup: "+err.Error(), nil)
+	}
+	data, _ := json.Marshal(map[string]string{"recoverySetId": id, "path": destination, "databaseChecksum": database.SHA256, "configurationRevisionId": revisionID})
+	logger.Info("PostgreSQL recovery set complete", "recoverySetId", id, "path", destination)
 	return finish(result, "succeeded", 0, "verified PostgreSQL recovery set created", data)
 }
 
@@ -355,7 +402,13 @@ const (
 // The original replica count is read first and restored even when archiving
 // fails.  This makes the outage explicit, bounded, and reversible rather than
 // leaving a failed backup with blob storage disabled.
-func archiveQuiescedBlobStorage(ctx context.Context, run cli.Runner, source, destination string) (resultErr error) {
+func archiveQuiescedBlobStorage(ctx context.Context, run cli.Runner, source, destination string) error {
+	return withStoppedBlobStorage(ctx, run, false, func() error {
+		return archiveDirectory(source, destination)
+	})
+}
+
+func withStoppedBlobStorage(ctx context.Context, run cli.Runner, resumeInterruptedRestore bool, operation func() error) (resultErr error) {
 	if run == nil {
 		return errors.New("blob-storage quiesce runner is required")
 	}
@@ -365,8 +418,12 @@ func archiveQuiescedBlobStorage(ctx context.Context, run cli.Runner, source, des
 		return fmt.Errorf("read blob-storage replica count: %w", err)
 	}
 	replicas, err := strconv.Atoi(strings.TrimSpace(replicasText))
-	if err != nil || replicas < 1 {
+	if err != nil || replicas < 0 || (replicas == 0 && !resumeInterruptedRestore) {
 		return fmt.Errorf("invalid blob-storage replica count %q", strings.TrimSpace(replicasText))
+	}
+	if replicas == 0 {
+		// The journaled raw restore may have stopped the singleton before an interruption.
+		replicas = 1
 	}
 	if _, err := run(ctx, "kubectl", append(base, "scale", "deployment", blobStorageDeployment, "--replicas=0")...); err != nil {
 		return fmt.Errorf("stop blob-storage: %w", err)
@@ -391,10 +448,7 @@ func archiveQuiescedBlobStorage(ctx context.Context, run cli.Runner, source, des
 	if _, err := run(ctx, "kubectl", append(base, "wait", "--for=delete", "pod", "--selector="+blobStorageSelector, "--timeout=120s")...); err != nil {
 		return fmt.Errorf("wait for blob-storage to stop: %w", err)
 	}
-	if err := archiveDirectory(source, destination); err != nil {
-		return err
-	}
-	return nil
+	return operation()
 }
 
 // archiveDirectory writes a path-safe regular-file archive. Appliance paths

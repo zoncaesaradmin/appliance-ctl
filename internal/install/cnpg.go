@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -75,12 +76,10 @@ func (c *CNPGSelection) Values() *productconfig.CNPGValues {
 	}
 	// K3s config is inventory-bound and uses the fixed service CIDR.
 	apiCIDRs := []string{netip.MustParsePrefix(k3s.DefaultServiceCIDR).Addr().Next().String() + "/32"}
-	nodeNames := make([]string, 0, len(c.Inventory.Nodes))
 	for _, node := range c.Inventory.Nodes {
 		apiCIDRs = append(apiCIDRs, node.Address+"/32")
-		nodeNames = append(nodeNames, node.Name)
 	}
-	return &productconfig.CNPGValues{ImageReference: c.Image, Instances: len(c.Inventory.Nodes), StorageSize: c.StorageSize, APIServerCIDRs: apiCIDRs, NodeNames: nodeNames}
+	return &productconfig.CNPGValues{ImageReference: c.Image, Instances: len(c.Inventory.Nodes), StorageSize: c.StorageSize, APIServerCIDRs: apiCIDRs}
 }
 
 func (c *CNPGSelection) StorageSizeOrEmpty() string {
@@ -188,35 +187,48 @@ func CNPGOperatorRelease(c *CNPGSelection) (helm.ChartRelease, func(), error) {
 // VerifyApplicationReplicaPlacement proves the requested application count and
 // distinct ready hosts after the rollout. The ordinary readiness gate still
 // applies to singleton workloads and to infrastructure.
-func VerifyApplicationReplicaPlacement(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, c *CNPGSelection) ([]evidence.Check, error) {
-	if !config.UsesMultipleReplicas() && !config.UsesClusteredMessaging() && !config.UsesDistributedBlob() {
-		return nil, nil
+func VerifyApplicationReplicaPlacement(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory, resolved Resolved) ([]evidence.Check, error) {
+	hostChecks, err := verifyInventoryHostAgents(ctx, run, kubeconfig, inventory, resolved.HostEnabled)
+	if err != nil {
+		return hostChecks, err
 	}
-	if c == nil {
+	if !config.UsesMultipleReplicas() && !config.UsesClusteredMessaging() && !config.UsesDistributedBlob() {
+		return hostChecks, nil
+	}
+	if len(inventory.Nodes) == 0 {
 		return nil, fmt.Errorf("application replica verification requires the validated server inventory")
 	}
 	allowed := map[string]bool{}
-	for _, node := range c.Inventory.Nodes {
+	for _, node := range inventory.Nodes {
 		allowed[node.Name] = true
 	}
-	workloads := []struct{ name, deployment, namespace, kind string }{
-		{"controlplane", "controlplane", "ace-control", "deployment"},
-		{"ui-server", "ui-server", productconfig.ControlPlaneAppsNamespace, "deployment"},
-		{"auth-service", "auth-service", productconfig.ApplicationCoreNamespace, "deployment"},
-		{"application-identity", "identity", productconfig.ControlPlaneAppsNamespace, "deployment"},
-		{"provider-svc", "provider-svc", productconfig.ControlPlaneAppsNamespace, "deployment"},
-		{"offering-svc", "offering-svc", productconfig.ControlPlaneAppsNamespace, "deployment"},
-		{"message-broker", "message-broker", productconfig.InfrastructureNamespace, "statefulset"},
-		{"blob-storage", "blob-storage", productconfig.InfrastructureNamespace, "statefulset"},
+	type workloadPlacement struct {
+		name, deployment, namespace, kind string
 	}
-	var checks []evidence.Check
+	var workloads []workloadPlacement
+	values, err := productconfig.DeploymentValues(config, resolved.EffectiveProfile, resolved.ProfileCatalog, resolved.Modules)
+	if err != nil {
+		return nil, err
+	}
+	for _, workload := range productconfig.ApplicationWorkloads() {
+		if _, configured := values[workload.Name]; !configured {
+			continue
+		}
+		workloads = append(workloads, workloadPlacement{workload.Name, workload.Deployment, workload.Namespace, "deployment"})
+	}
+	workloads = append(workloads,
+		workloadPlacement{"message-broker", "message-broker", productconfig.InfrastructureNamespace, "statefulset"},
+		workloadPlacement{"blob-storage", "blob-storage", productconfig.InfrastructureNamespace, "statefulset"},
+	)
+
+	checks := hostChecks
 	for _, workload := range workloads {
 		count := config.Replicas(workload.name)
 		if workload.name == "message-broker" && config.UsesClusteredMessaging() {
-			count = 3
+			count = len(inventory.Nodes)
 		}
 		if workload.name == "blob-storage" && config.UsesDistributedBlob() {
-			count = 3
+			count = len(inventory.Nodes)
 		}
 		if count == 1 {
 			continue
@@ -288,27 +300,26 @@ func VerifyApplicationReplicaPlacement(ctx context.Context, run cli.Runner, kube
 	return checks, nil
 }
 
-// EnsureCNPGCoreDNS gives the synchronous database a DNS endpoint on every
+// EnsureInventoryCoreDNS gives the cluster a DNS endpoint on every
 // inventory server. The pinned K3s CoreDNS addon leaves replicas unspecified
 // and spreads its pods by hostname, so the scale subresource survives normal
 // addon reconciliation without replacing the bundled manifest or image.
-func EnsureCNPGCoreDNS(ctx context.Context, run cli.Runner, kubeconfig string, c *CNPGSelection) ([]evidence.Check, error) {
-	if c == nil || len(c.Inventory.Nodes) <= 1 {
+func EnsureInventoryCoreDNS(ctx context.Context, run cli.Runner, kubeconfig string, inventory clustertopology.Inventory) ([]evidence.Check, error) {
+	if len(inventory.Nodes) <= 1 {
 		return nil, nil
 	}
-	check := evidence.Check{ID: "cnpg-coredns-placement", Category: "k3s", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+	check := evidence.Check{ID: "cluster-coredns-placement", Category: "k3s", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
 	fail := func(err error) ([]evidence.Check, error) {
 		check.Status = evidence.StatusFail
 		check.Message = err.Error()
 		return []evidence.Check{check}, err
 	}
 	base := []string{"--kubeconfig", kubeconfig, "--namespace", "kube-system"}
-	if _, err := run(ctx, "kubectl", append(append([]string{}, base...), "scale", "deployment/coredns", fmt.Sprintf("--replicas=%d", len(c.Inventory.Nodes)))...); err != nil {
-		return fail(fmt.Errorf("scale CoreDNS for CNPG: %w", err))
+	if _, err := run(ctx, "kubectl", append(append([]string{}, base...), "scale", "deployment/coredns", fmt.Sprintf("--replicas=%d", len(inventory.Nodes)))...); err != nil {
+		return fail(fmt.Errorf("scale CoreDNS for inventory: %w", err))
 	}
-	ready, err := helm.WaitDeploymentAvailable(ctx, run, kubeconfig, "kube-system", "coredns", "cnpg-coredns-ready")
-	if err != nil {
-		return []evidence.Check{ready}, err
+	if _, err := run(ctx, "kubectl", append(append([]string{}, base...), "rollout", "status", "deployment/coredns", "--timeout=120s")...); err != nil {
+		return fail(fmt.Errorf("wait for all CoreDNS replicas: %w", err))
 	}
 	out, err := run(ctx, "kubectl", append(append([]string{}, base...), "get", "pods", "-l", "k8s-app=kube-dns", "-o", `jsonpath={range .items[*]}{.spec.nodeName}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}`)...)
 	if err != nil {
@@ -317,16 +328,16 @@ func EnsureCNPGCoreDNS(ctx context.Context, run cli.Runner, kubeconfig string, c
 	nodes := make(map[string]bool)
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[1] == "True" && c.Inventory.HasNode(fields[0]) {
+		if len(fields) == 2 && fields[1] == "True" && inventory.HasNode(fields[0]) {
 			nodes[fields[0]] = true
 		}
 	}
-	if len(nodes) != len(c.Inventory.Nodes) {
-		return fail(fmt.Errorf("CoreDNS has ready pods on %d of %d inventory nodes", len(nodes), len(c.Inventory.Nodes)))
+	if len(nodes) != len(inventory.Nodes) {
+		return fail(fmt.Errorf("CoreDNS has ready pods on %d of %d inventory nodes", len(nodes), len(inventory.Nodes)))
 	}
 	check.Status = evidence.StatusPass
 	check.Message = fmt.Sprintf("CoreDNS has ready pods on all %d inventory nodes", len(nodes))
-	return []evidence.Check{ready, check}, nil
+	return []evidence.Check{check}, nil
 }
 
 func WaitCNPGOperator(ctx context.Context, run cli.Runner, kubeconfig string) ([]evidence.Check, error) {
@@ -453,4 +464,81 @@ func (c *CNPGSelection) OperatorReference() string {
 		return ""
 	}
 	return c.OperatorImage
+}
+
+// verifyInventoryHostAgents checks every adapter against its enrolled host.
+// A healthy adapter on a different host cannot satisfy this gate.
+func verifyInventoryHostAgents(ctx context.Context, run cli.Runner, kubeconfig string, inventory clustertopology.Inventory, enabled bool) ([]evidence.Check, error) {
+	if !enabled || len(inventory.Nodes) < 2 {
+		return nil, nil
+	}
+	var checks []evidence.Check
+	for _, node := range inventory.Nodes {
+		name := "host-agent"
+		if node.Name != inventory.BootstrapNode {
+			sum := sha256.Sum256([]byte(node.Name))
+			name = fmt.Sprintf("host-agent-%x", sum[:6])
+		}
+		check := evidence.Check{ID: name + "-node-placement", Category: "chart", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+		verify := func() error {
+			base := []string{"--kubeconfig", kubeconfig, "--namespace", productconfig.ControlPlaneAppsNamespace}
+			if _, err := run(ctx, "kubectl", append(base, "rollout", "status", "deployment/"+name, "--timeout=120s")...); err != nil {
+				return err
+			}
+			actual, err := run(ctx, "kubectl", append(base, "get", "pods", "-l", "app.kubernetes.io/name="+name, "-o", "json")...)
+			if err != nil {
+				return err
+			}
+			var pods struct {
+				Items []struct {
+					Metadata struct{ DeletionTimestamp *string }
+					Spec     struct{ NodeName string }
+					Status   struct {
+						Conditions []struct{ Type, Status string }
+					}
+				}
+			}
+			if err := json.Unmarshal([]byte(actual), &pods); err != nil {
+				return err
+			}
+			count := 0
+			for _, pod := range pods.Items {
+				if pod.Metadata.DeletionTimestamp != nil {
+					continue
+				}
+				for _, condition := range pod.Status.Conditions {
+					if condition.Type == "Ready" && condition.Status == "True" {
+						if pod.Spec.NodeName != node.Name {
+							return fmt.Errorf("%s is ready on %s, expected %s", name, pod.Spec.NodeName, node.Name)
+						}
+						count++
+					}
+				}
+			}
+			if count != 1 {
+				return fmt.Errorf("%s requires one ready adapter on %s, got %d", name, node.Name, count)
+			}
+			actual, err = run(ctx, "kubectl", append(base, "get", "service", name, "-o", "json")...)
+			if err != nil {
+				return err
+			}
+			var service struct {
+				Spec struct{ Selector map[string]string }
+			}
+			if err := json.Unmarshal([]byte(actual), &service); err != nil {
+				return err
+			}
+			if service.Spec.Selector["app.kubernetes.io/name"] != name {
+				return fmt.Errorf("%s service does not select its node-specific adapter", name)
+			}
+			return nil
+		}
+		if err := verify(); err != nil {
+			check.Status, check.Message = evidence.StatusFail, err.Error()
+			return append(checks, check), err
+		}
+		check.Status, check.Message = evidence.StatusPass, "host adapter and service ready on "+node.Name
+		checks = append(checks, check)
+	}
+	return checks, nil
 }

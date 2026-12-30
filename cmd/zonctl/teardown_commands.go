@@ -10,6 +10,7 @@ import (
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/backup"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cloudflared"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostagent"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
@@ -29,6 +30,9 @@ func runUninstall(ctx context.Context, opts cliOptions, logger *slog.Logger, res
 	}
 	if err := requireLegacySingleHostLifecycle(opts, installed, "uninstall"); err != nil {
 		return finish(result, "failed", 1, err.Error(), nil)
+	}
+	if err := ensureNoRecoveryJournal(opts.stateDir, "ha-migration.json", "ha-backup.json", "ha-restore.json"); err != nil {
+		return finish(result, "failed", 1, "uninstall: "+err.Error(), nil)
 	}
 
 	ops := k3s.DefaultOps()
@@ -78,6 +82,37 @@ func runUninstall(ctx context.Context, opts cliOptions, logger *slog.Logger, res
 	return finish(result, "succeeded", 0, "uninstall complete; platform data preserved", data)
 }
 
+// Every enrolled server is protected by the same verified appliance backup.
+// Peers do not have an installed-state receipt, so use their observed
+// enrollment identity rather than accepting an arbitrary verified archive.
+func recoverySetProtectsHost(recovered, installed *state.InstalledState, staged *clustertopology.BootstrapState, portable ...bool) bool {
+	full := len(portable) > 0 && portable[0]
+	if recovered == nil || (!full && recovered.Deployment.InfrastructurePolicy() != "") {
+		return false
+	}
+	if installed != nil {
+		if full && (recovered.InstalledReleaseID != installed.InstalledReleaseID || recovered.Deployment.InfrastructurePolicy() != installed.Deployment.InfrastructurePolicy() || (installed.Cluster != nil && (recovered.Cluster == nil || recovered.Cluster.ID != installed.Cluster.ID))) {
+			return false
+		}
+		return recovered.ApplianceInstanceID == installed.ApplianceInstanceID &&
+			recovered.InstalledVersion == installed.InstalledVersion &&
+			recovered.ApplianceProfile == installed.ApplianceProfile &&
+			recovered.Components.PostgresImageReference == installed.Components.PostgresImageReference &&
+			recovered.Components.CNPGPostgresImageReference == installed.Components.CNPGPostgresImageReference
+	}
+	if staged == nil || recovered.Cluster == nil || recovered.Cluster.ID != staged.ClusterID ||
+		recovered.ApplianceName != staged.ApplianceName || recovered.DNSZone != staged.DNSZone ||
+		staged.NodeUID == "" {
+		return false
+	}
+	for _, node := range recovered.Cluster.Nodes {
+		if node.Name == staged.LocalNode && node.NodeUID == staged.NodeUID {
+			return true
+		}
+	}
+	return false
+}
+
 func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, result commandResult) commandResult {
 	if opts.confirm == "" {
 		return finish(result, "failed", 1, "factory-reset: --confirm <token> is required", nil)
@@ -92,20 +127,78 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 	if err := requireLegacySingleHostLifecycle(opts, installed, "factory-reset"); err != nil {
 		return finish(result, "failed", 1, err.Error(), nil)
 	}
+	if err := ensureNoRecoveryJournal(opts.stateDir, "ha-migration.json", "ha-backup.json", "ha-restore.json"); err != nil {
+		return finish(result, "failed", 1, "factory-reset: "+err.Error(), nil)
+	}
 
+	staged, err := clustertopology.LoadBootstrapState(filepath.Join(opts.stateDir, "cluster-bootstrap-state.json"))
+	if err != nil {
+		return finish(result, "failed", 1, "factory-reset: "+err.Error(), nil)
+	}
+	clustered := (staged != nil && staged.InfrastructurePolicy != "") || (installed != nil && installed.Deployment.InfrastructurePolicy() != "")
+	var portableDirs []string
+	var fullRecovery bool
+	var sourceReceipt *state.InstalledState
 	backupVerified := false
 	// PostgreSQL recovery sets live at an operator-chosen durable location;
 	// unlike legacy backup IDs, they are intentionally not retained in the
 	// state directory that factory-reset destroys.
 	if opts.recoverySetPath != "" {
-		set, err := recoveryset.Load(opts.recoverySetPath)
+		fullRecovery, err = recoveryset.IsPortable(opts.recoverySetPath)
 		if err != nil {
-			return finish(result, "failed", 1, "factory-reset: load recovery set: "+err.Error(), nil)
+			return finish(result, "failed", 1, "factory-reset: inspect recovery set: "+err.Error(), nil)
 		}
-		if err := recoveryset.VerifyFiles(opts.recoverySetPath, set); err != nil {
-			return finish(result, "failed", 1, "factory-reset: recovery set verification failed: "+err.Error(), nil)
+		if clustered && !fullRecovery {
+			return finish(result, "failed", 1, "factory-reset: clustered infrastructure requires a verified portable recovery set", nil)
+		}
+		var key []byte
+		if fullRecovery {
+			if opts.confirm != "portable-recovery-reset" {
+				return finish(result, "failed", 1, "factory-reset: portable recovery requires --confirm portable-recovery-reset", nil)
+			}
+			key, err = readPortableRecoveryKey(opts.configurationArchiveKeyFile)
+			if err != nil {
+				return finish(result, "failed", 1, "factory-reset: "+err.Error(), nil)
+			}
+		}
+		root, set, cleanup, err := recoveryset.OpenPortable(opts.recoverySetPath, key)
+		if err != nil {
+			return finish(result, "failed", 1, "factory-reset: verify recovery set: "+err.Error(), nil)
+		}
+		if cleanup != nil {
+			defer cleanup()
+		}
+		if hasLogicalProviders(set) {
+			if err := recoveryset.ValidateProviderBackup(root, set, true, true); err != nil {
+				return finish(result, "failed", 1, "factory-reset: "+err.Error(), nil)
+			}
+		} else if !set.DeclaresArtifact("blob-storage.tar") {
+			return finish(result, "failed", 1, "factory-reset: recovery set has no blob-storage artifact", nil)
+		}
+		if !set.DeclaresArtifact("installed-state.json") {
+			return finish(result, "failed", 1, "factory-reset: recovery set has no declared installation receipt", nil)
+		}
+		recovered, err := state.Load(filepath.Join(root, "installed-state.json"))
+		if err != nil || recovered == nil || set.PlatformVersion != recovered.InstalledVersion || !recoverySetProtectsHost(recovered, installed, staged, fullRecovery) {
+			return finish(result, "failed", 1, "factory-reset: recovery set does not protect this appliance or enrolled server", nil)
+		}
+		if fullRecovery {
+			if _, err := recoveryset.LoadRuntime(root, set, recovered); err != nil {
+				return finish(result, "failed", 1, "factory-reset: portable runtime verification: "+err.Error(), nil)
+			}
+			sourceReceipt = recovered
+			portableDirs = []string{hostdirs.BlobStorageDir, hostdirs.GeoSnapshotDir}
+			if recovered.Deployment.UsesClusteredMessaging() {
+				portableDirs = append(portableDirs, hostdirs.HAMessagingDataDir)
+			}
+			if recovered.Deployment.UsesDistributedBlob() {
+				portableDirs = append(portableDirs, hostdirs.HABlobStorageDataDir)
+			}
 		}
 		backupVerified = true
+	}
+	if clustered && !fullRecovery {
+		return finish(result, "failed", 1, "factory-reset: clustered infrastructure requires coordinated recovery and volume retirement using a verified portable recovery set", nil)
 	}
 	if opts.backupID != "" {
 		if usesPostgresControlPlane(installed, opts.nodeName) {
@@ -122,12 +215,19 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 		return finish(result, "failed", 1, "factory-reset: requires --backup-id <verified backup>, --recovery-set <verified directory>, or --force-data-loss", nil)
 	}
 
+	if opts.dryRun {
+		return finish(result, "succeeded", 0, "factory-reset: recovery inputs verified (dry run)", nil)
+	}
 	ops := k3s.DefaultOps()
+	miniAppsDataDir := hostdirs.MiniAppsDataDir
+	if fullRecovery && sourceReceipt.Cluster != nil && sourceReceipt.Cluster.ControlPlaneNode != opts.nodeName {
+		miniAppsDataDir = ""
+	}
 	databaseDir := hostdirs.ControlPlaneDatabaseDataDir
-	if installed != nil && installed.Deployment.UsesCNPG() {
+	if (installed != nil && installed.Deployment.UsesCNPG()) || (staged != nil && staged.CNPGStorageSize != "") {
 		databaseDir = hostdirs.CNPGDatabaseDataDir
 	}
-	checks, err := teardown.FactoryReset(ctx, ops, defaultK3sUnitName, opts.stateDir, defaultK3sBinaryDestPath, defaultK3sConfigPath, defaultK3sRegistriesPath, defaultK3sUnitPath, defaultKubectlSymlinkPath, defaultK3sCNINetworkDir, append([]string(nil), defaultK3sCNIInterfaces...), defaultK3sDataDir, databaseDir, hostdirs.MetadataBundlesDir, hostdirs.InferenceModelsDir, hostdirs.MiniAppsDataDir, defaultZonctlRealPath, defaultZonctlLauncherPath, backupVerified, opts.forceDataLoss)
+	checks, err := teardown.FactoryReset(ctx, ops, defaultK3sUnitName, opts.stateDir, defaultK3sBinaryDestPath, defaultK3sConfigPath, defaultK3sRegistriesPath, defaultK3sUnitPath, defaultKubectlSymlinkPath, defaultK3sCNINetworkDir, append([]string(nil), defaultK3sCNIInterfaces...), defaultK3sDataDir, databaseDir, hostdirs.MetadataBundlesDir, hostdirs.InferenceModelsDir, miniAppsDataDir, defaultZonctlRealPath, defaultZonctlLauncherPath, backupVerified, opts.forceDataLoss, portableDirs...)
 
 	reportID := "evidence-" + time.Now().UTC().Format("20060102T150405Z0700")
 	if report, buildErr := evidence.BuildReport("factory-reset", version, reportID, checks, time.Now()); buildErr == nil {

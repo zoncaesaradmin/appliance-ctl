@@ -4,6 +4,7 @@
 package cloudflared
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -19,10 +20,11 @@ import (
 )
 
 const (
-	serviceUser    = "cloudflared"
-	originUnitName = "zon-traefik-local-origin.service"
-	originUnitPath = "/etc/systemd/system/zon-traefik-local-origin.service"
-	unitTemplate   = `[Unit]
+	serviceUser      = "cloudflared"
+	originUnitName   = "zon-traefik-local-origin.service"
+	originUnitPath   = "/etc/systemd/system/zon-traefik-local-origin.service"
+	originScriptPath = "/usr/local/lib/zon/bin/zon-cloudflared-origin"
+	unitTemplate     = `[Unit]
 Description=Zon appliance Cloudflare Tunnel connector (release-owned; do not edit)
 Requires=zon-traefik-local-origin.service
 After=network-online.target zon-traefik-local-origin.service
@@ -30,7 +32,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s tunnel --no-autoupdate run --token-file %s
+ExecStartPre=/usr/bin/curl --silent --output /dev/null --connect-timeout 2 --max-time 4 http://127.0.0.1:80/
+ExecStart=%s tunnel --no-autoupdate --metrics 127.0.0.1:49312 run --token-file %s
 Restart=always
 RestartSec=5s
 User=cloudflared
@@ -46,17 +49,77 @@ WantedBy=multi-user.target
 `
 	originUnitTemplate = `[Unit]
 Description=Zon appliance localhost origin redirect for Cloudflare Tunnel (release-owned; do not edit)
-Requires=k3s.service
+Wants=network-online.target k3s.service
 After=network-online.target k3s.service
-Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/sh -c 'set -eu; chain=ZON-CLOUDFLARED-ORIGIN; post_chain=ZON-CLOUDFLARED-ORIGIN-POST; iptables=/usr/sbin/iptables; kubectl=/usr/local/bin/kubectl; "$iptables" -t nat -N "$chain" 2>/dev/null || true; "$iptables" -t nat -N "$post_chain" 2>/dev/null || true; while :; do pod_ip=$(KUBECONFIG=/etc/rancher/k3s/k3s.yaml "$kubectl" -n kube-system get pods -l svccontroller.k3s.cattle.io/svcname=traefik --field-selector=status.phase=Running,spec.nodeName=__ZON_LOCAL_NODE__ -o jsonpath="{.items[0].status.podIP}" 2>/dev/null || true); case "$pod_ip" in *.*.*.*) ;; *) pod_ip="" ;; esac; if [ -n "$pod_ip" ] && { [ "$pod_ip" != "${last_pod_ip:-}" ] || ! "$iptables" -t nat -C OUTPUT -j "$chain" 2>/dev/null || ! "$iptables" -t nat -C POSTROUTING -j "$post_chain" 2>/dev/null; }; then "$iptables" -t nat -F "$chain"; "$iptables" -t nat -F "$post_chain"; while "$iptables" -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done; while "$iptables" -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done; "$iptables" -t nat -A "$chain" -p tcp -d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT --to-destination "$pod_ip:80"; "$iptables" -t nat -A "$post_chain" -s 127.0.0.1 -d "$pod_ip" -p tcp --dport 80 -j MASQUERADE; "$iptables" -t nat -I OUTPUT 1 -j "$chain"; "$iptables" -t nat -I POSTROUTING 1 -j "$post_chain"; last_pod_ip="$pod_ip"; fi; sleep 5; done'
-ExecStop=/bin/sh -c 'set +e; chain=ZON-CLOUDFLARED-ORIGIN; post_chain=ZON-CLOUDFLARED-ORIGIN-POST; iptables=/usr/sbin/iptables; while "$iptables" -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done; while "$iptables" -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done; "$iptables" -t nat -F "$chain" 2>/dev/null; "$iptables" -t nat -F "$post_chain" 2>/dev/null; "$iptables" -t nat -X "$chain" 2>/dev/null; "$iptables" -t nat -X "$post_chain" 2>/dev/null; exit 0'
+ExecStart=/usr/local/lib/zon/bin/zon-cloudflared-origin serve %s %s
+ExecStop=/usr/local/lib/zon/bin/zon-cloudflared-origin cleanup
+Restart=always
+RestartSec=3s
 
 [Install]
 WantedBy=multi-user.target
+`
+	// Preserve the remotely managed tunnel's localhost origin. Only traffic
+	// from the connector UID is redirected. An unhealthy local path withdraws
+	// this connector until the ServiceLB/Traefik route is reachable again.
+	originScript = `#!/bin/sh
+set -eu
+
+chain=ZON-CLOUDFLARED-ORIGIN
+post_chain=ZON-CLOUDFLARED-ORIGIN-POST
+iptables=/usr/sbin/iptables
+kubectl=/usr/local/bin/kubectl
+
+cleanup() {
+    while "$iptables" -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done
+    while "$iptables" -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done
+    "$iptables" -t nat -F "$chain" 2>/dev/null || true
+    "$iptables" -t nat -F "$post_chain" 2>/dev/null || true
+    "$iptables" -t nat -X "$chain" 2>/dev/null || true
+    "$iptables" -t nat -X "$post_chain" 2>/dev/null || true
+}
+
+if [ "$1" = cleanup ]; then
+    cleanup
+    exit 0
+fi
+node=$2
+connector=$3
+"$iptables" -t nat -N "$chain" 2>/dev/null || true
+"$iptables" -t nat -N "$post_chain" 2>/dev/null || true
+
+while :; do
+    pod_ip=$(KUBECONFIG=/etc/rancher/k3s/k3s.yaml "$kubectl" --request-timeout=5s -n kube-system get pods -l svccontroller.k3s.cattle.io/svcname=traefik --field-selector="status.phase=Running,spec.nodeName=$node" -o jsonpath="{.items[0].status.podIP}" 2>/dev/null || true)
+    case "$pod_ip" in *.*.*.*) ;; *) pod_ip="";; esac
+    if [ -n "$pod_ip" ] && { [ "$pod_ip" != "${last_pod_ip:-}" ] || ! "$iptables" -t nat -C OUTPUT -j "$chain" 2>/dev/null || ! "$iptables" -t nat -C POSTROUTING -j "$post_chain" 2>/dev/null; }; then
+        "$iptables" -t nat -F "$chain"
+        "$iptables" -t nat -F "$post_chain"
+        while "$iptables" -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done
+        while "$iptables" -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done
+        "$iptables" -t nat -A "$chain" -p tcp -d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT --to-destination "$pod_ip:80"
+        "$iptables" -t nat -A "$post_chain" -s 127.0.0.1 -d "$pod_ip" -p tcp --dport 80 -j MASQUERADE
+        "$iptables" -t nat -I OUTPUT 1 -j "$chain"
+        "$iptables" -t nat -I POSTROUTING 1 -j "$post_chain"
+        last_pod_ip="$pod_ip"
+    fi
+
+    # An HTTP response (including Traefik's default 404) proves the transport
+    # path. The connector can stay alive through a transient local API error
+    # if its last observed ServiceLB remains healthy.
+    if [ -n "${last_pod_ip:-}" ] && /usr/sbin/runuser -u cloudflared -- /usr/bin/curl --silent --output /dev/null --connect-timeout 2 --max-time 4 http://127.0.0.1:80/; then
+        if systemctl is-enabled --quiet "$connector" && ! systemctl is-active --quiet "$connector"; then
+            systemctl --no-block start "$connector" || true
+        fi
+    else
+        if systemctl is-active --quiet "$connector"; then
+            systemctl --no-block stop "$connector" || true
+        fi
+    fi
+    sleep 5
+done
 `
 )
 
@@ -71,6 +134,7 @@ type InstallSpec struct {
 	UnitName         string
 	TokenSourcePath  string
 	TokenDestPath    string
+	DeferReadiness   bool
 }
 
 func RenderUnit(binaryPath, tokenPath string) string {
@@ -90,7 +154,7 @@ func RenderOriginUnit(nodeName string) (string, error) {
 	}
 	// ServiceLB runs on every embedded-etcd server. The connector must use
 	// its local ServiceLB pod, whose pod IP is reachable from this host.
-	return strings.ReplaceAll(originUnitTemplate, "__ZON_LOCAL_NODE__", nodeName), nil
+	return fmt.Sprintf(originUnitTemplate, nodeName, "zon-cloudflared.service"), nil
 }
 
 // InstallOrUpdate installs the verified connector and protected token, then
@@ -128,6 +192,32 @@ func InstallOrUpdate(spec InstallSpec) (func() error, error) {
 		return nil, err
 	}
 
+	scriptPrev, err := backupFile(originScriptPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// A normal application refresh should not recycle healthy connectors
+	// when the signed binary, protected token and unit files are identical.
+	if binaryPrev.exists && unitPrev.exists && originPrev.exists && scriptPrev.exists && tokenPrev.exists &&
+		bytes.Equal(unitPrev.data, []byte(RenderUnit(spec.BinaryDestPath, spec.TokenDestPath))) &&
+		bytes.Equal(originPrev.data, []byte(originUnit)) &&
+		bytes.Equal(scriptPrev.data, []byte(originScript)) &&
+		bytes.Equal(tokenPrev.data, []byte(token+"\n")) &&
+		tokenPrev.mode.Perm() == 0o640 {
+		source, err := os.ReadFile(spec.SourceBinaryPath)
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(binaryPrev.data, source) &&
+			runSystemctl("is-enabled", "--quiet", spec.UnitName) == nil &&
+			runSystemctl("is-enabled", "--quiet", originUnitName) == nil &&
+			runSystemctl("is-active", "--quiet", originUnitName) == nil &&
+			(spec.DeferReadiness || runSystemctl("is-active", "--quiet", spec.UnitName) == nil) {
+			return func() error { return nil }, nil
+		}
+	}
+
 	rollback := func() error {
 		var errs []error
 		if err := restoreFile(spec.BinaryDestPath, binaryPrev); err != nil {
@@ -137,6 +227,9 @@ func InstallOrUpdate(spec InstallSpec) (func() error, error) {
 			errs = append(errs, err)
 		}
 		if err := restoreFile(spec.TokenDestPath, tokenPrev); err != nil {
+			errs = append(errs, err)
+		}
+		if err := restoreFile(originScriptPath, scriptPrev); err != nil {
 			errs = append(errs, err)
 		}
 		if err := restoreFile(originUnitPath, originPrev); err != nil {
@@ -174,6 +267,10 @@ func InstallOrUpdate(spec InstallSpec) (func() error, error) {
 	// Replace the old port-forward unit with a narrow, release-owned NAT bridge.
 	// The bridge preserves the operator's fixed Cloudflare origin of
 	// http://127.0.0.1:80 while routing to the current K3s ServiceLB pod.
+	if err := lifecycle.WriteFileAtomic(originScriptPath, []byte(originScript), 0o755); err != nil {
+		_ = rollback()
+		return nil, fmt.Errorf("cloudflared: write local origin script: %w", err)
+	}
 	if err := lifecycle.WriteFileAtomic(originUnitPath, []byte(originUnit), 0o644); err != nil {
 		_ = rollback()
 		return nil, fmt.Errorf("cloudflared: write local origin unit: %w", err)
@@ -219,13 +316,15 @@ func InstallOrUpdate(spec InstallSpec) (func() error, error) {
 		_ = rollback()
 		return nil, err
 	}
-	if err := runSystemctl("restart", spec.UnitName); err != nil {
+	if err := runSystemctl("--no-block", "restart", spec.UnitName); err != nil {
 		_ = rollback()
 		return nil, err
 	}
-	if err := waitForActive(spec.UnitName); err != nil {
-		_ = rollback()
-		return nil, err
+	if !spec.DeferReadiness {
+		if err := waitForActive(spec.UnitName); err != nil {
+			_ = rollback()
+			return nil, err
+		}
 	}
 	return rollback, nil
 }
@@ -241,7 +340,7 @@ func Uninstall(spec InstallSpec) error {
 	if err := disableAndStop(originUnitName); err != nil {
 		errs = append(errs, err)
 	}
-	for _, path := range []string{spec.UnitPath, spec.BinaryDestPath, spec.TokenDestPath, originUnitPath} {
+	for _, path := range []string{spec.UnitPath, spec.BinaryDestPath, spec.TokenDestPath, originUnitPath, originScriptPath} {
 		if path == "" {
 			continue
 		}
@@ -320,7 +419,7 @@ func waitForActive(unit string) error {
 	// systemctl restart only waits for the start job to be accepted. A process
 	// can still exit immediately afterwards (for example, on a token or
 	// permission error), so installation must wait for the steady-state unit.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
 	var lastErr error
 	for {
 		if err := runSystemctl("is-active", "--quiet", unit); err == nil {

@@ -344,6 +344,18 @@ func LiteralIPv4s(candidates ...string) []string {
 	return out
 }
 
+// ManagementIngressIPv4s excludes the separately advertised application VIP
+// from the existing ServiceLB's externalIP list.
+func ManagementIngressIPv4s(vip string, candidates ...string) []string {
+	var addresses []string
+	for _, ip := range LiteralIPv4s(candidates...) {
+		if ip != vip {
+			addresses = append(addresses, ip)
+		}
+	}
+	return addresses
+}
+
 func PreferredLocalIPv4(candidates ...string) string {
 	for _, candidate := range candidates {
 		candidate = strings.TrimSpace(candidate)

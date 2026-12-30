@@ -148,14 +148,45 @@ func Uninstall(ctx context.Context, ops k3s.Ops, unitName, installedStatePath, b
 // stateDir, host-visible inference models, and removes zonctl itself.
 // It refuses outright unless recentBackupVerified or dataLossOverride
 // is true.
-func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir string, cniInterfaceNames []string, dataDir, controlPlaneDatabaseDir, metadataBundlesDir, inferenceModelsDir, miniAppsDataDir, zonctlRealPath, zonctlLauncherPath string, recentBackupVerified, dataLossOverride bool) ([]evidence.Check, error) {
+func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir string, cniInterfaceNames []string, dataDir, controlPlaneDatabaseDir, metadataBundlesDir, inferenceModelsDir, miniAppsDataDir, zonctlRealPath, zonctlLauncherPath string, recentBackupVerified, dataLossOverride bool, portableDataDirs ...string) ([]evidence.Check, error) {
 	if !recentBackupVerified && !dataLossOverride {
 		return nil, fmt.Errorf("teardown: factory-reset requires a recent verified backup or an explicit data-loss override")
 	}
 
+	// Only the caller's verified portable recovery contract authorizes
+	// wiping the contents of separate provider mounts. Keep their root and
+	// filesystem so the signed profile can bind the same storage again.
+	for _, dir := range portableDataDirs {
+		if !recentBackupVerified || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == string(filepath.Separator) {
+			return nil, fmt.Errorf("teardown: invalid portable recovery retirement path")
+		}
+		info, err := os.Lstat(dir)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		if err == nil && !info.IsDir() {
+			return nil, fmt.Errorf("teardown: portable retirement path is not a directory: %s", dir)
+		}
+	}
 	checks, err := removeK3s(ops, unitName, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir, cniInterfaceNames)
 	if err != nil {
 		return checks, err
+	}
+
+	for _, dir := range portableDataDirs {
+		entries, err := os.ReadDir(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return checks, err
+		}
+		for _, entry := range entries {
+			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+				return checks, fmt.Errorf("teardown: retire recovered volume %s: %w", dir, err)
+			}
+		}
+		checks = append(checks, evidence.Check{ID: "teardown-retire-recovered-" + filepath.Base(dir), Category: "backup-restore", Status: evidence.StatusPass, Message: "verified recovery storage retired: " + dir, Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 	}
 
 	if err := os.RemoveAll(dataDir); err != nil {
@@ -204,9 +235,10 @@ func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPa
 		})
 	}
 
-	// Appliance backup and recovery sets do not include app-local volumes.
+	// Legacy backup sets omit app-local volumes. Portable recovery verified
+	// them before authorizing fresh volume creation.
 	miniAppsDataDir = filepath.Clean(strings.TrimSpace(miniAppsDataDir))
-	if dataLossOverride && filepath.IsAbs(miniAppsDataDir) && miniAppsDataDir != string(filepath.Separator) {
+	if (dataLossOverride || len(portableDataDirs) > 0) && filepath.IsAbs(miniAppsDataDir) && miniAppsDataDir != string(filepath.Separator) {
 		if err := os.RemoveAll(miniAppsDataDir); err != nil {
 			return checks, fmt.Errorf("teardown: remove mini-app data directory: %w", err)
 		}

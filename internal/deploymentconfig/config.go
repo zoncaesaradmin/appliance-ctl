@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,12 +23,62 @@ const BlobStorageClass = "zon-blob-ha"
 // defaults; the operator supplies only the overrides it intends to apply.
 // A nil Config preserves the existing deployment contract.
 type Config struct {
-	Profile     string              `json:"profile,omitempty"`
-	Environment string              `json:"environment,omitempty"`
-	Database    *Database           `json:"database,omitempty"`
-	Messaging   *Infrastructure     `json:"messaging,omitempty"`
-	BlobStorage *Infrastructure     `json:"blob_storage,omitempty"`
-	Workloads   map[string]Workload `json:"workloads,omitempty"`
+	Profile      string              `json:"profile,omitempty"`
+	Availability string              `json:"availability,omitempty"`
+	Ingress      *Ingress            `json:"ingress,omitempty"`
+	Environment  string              `json:"environment,omitempty"`
+	Database     *Database           `json:"database,omitempty"`
+	Messaging    *Infrastructure     `json:"messaging,omitempty"`
+	BlobStorage  *Infrastructure     `json:"blob_storage,omitempty"`
+	Workloads    map[string]Workload `json:"workloads,omitempty"`
+}
+
+// Ingress is independent of the selected database and product profile.
+type Ingress struct {
+	Replicas     *int   `json:"replicas,omitempty"`
+	LANVIP       string `json:"lan_vip,omitempty"`
+	LANInterface string `json:"lan_interface,omitempty"`
+}
+
+func (c *Config) LANIngressVIP() string {
+	if c == nil || c.Ingress == nil {
+		return ""
+	}
+	return c.Ingress.LANVIP
+}
+func (c *Config) LANIngressInterface() string {
+	if c == nil || c.Ingress == nil {
+		return ""
+	}
+	return c.Ingress.LANInterface
+}
+
+func (c *Config) UsesHAAvailability() bool {
+	return c != nil && c.Availability == "ha"
+}
+
+// IngressReplicas derives the HA default from the verified server inventory.
+// The explicit override supports an incremental ingress-only rollout.
+func (c *Config) IngressReplicas(nodes int) int {
+	if c != nil && c.Ingress != nil && c.Ingress.Replicas != nil {
+		return *c.Ingress.Replicas
+	}
+	if c.UsesHAAvailability() {
+		return nodes
+	}
+	return 1
+}
+
+// GeoSnapshotPolicy records the selected snapshot target without credentials.
+// Existing receipts may omit it; upgrades inspect the live Geo Deployment.
+type GeoSnapshotPolicy struct {
+	Enabled           bool   `json:"enabled"`
+	Managed           bool   `json:"managed,omitempty"`
+	Endpoint          string `json:"endpoint"`
+	Bucket            string `json:"bucket"`
+	Region            string `json:"region"`
+	Prefix            string `json:"prefix"`
+	CredentialsSecret string `json:"credentialsSecret"`
 }
 
 type Database struct {
@@ -155,6 +206,27 @@ func (c *Config) Validate() error {
 	if c.Profile != "" && c.Profile != DefaultProfile && c.Profile != CNPGProfile {
 		return fmt.Errorf("deployment config: profile %q is not supported by this release; available profiles: %s, %s", c.Profile, DefaultProfile, CNPGProfile)
 	}
+	if c.Availability != "" && c.Availability != "standard" && c.Availability != "ha" {
+		return fmt.Errorf("deployment config: availability must be standard or ha")
+	}
+	if c.UsesHAAvailability() && !(c.UsesCNPG() && c.UsesClusteredMessaging() && c.UsesDistributedBlob()) {
+		return fmt.Errorf("deployment config: HA availability requires CNPG, clustered messaging, and distributed blob storage")
+	}
+	if c.Ingress != nil && c.Ingress.Replicas != nil && (*c.Ingress.Replicas < 1 || *c.Ingress.Replicas > 3) {
+		return fmt.Errorf("deployment config: ingress replicas must be from 1 to 3")
+	}
+	if c.LANIngressVIP() != "" {
+		addr, err := netip.ParseAddr(c.LANIngressVIP())
+		if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.String() != c.LANIngressVIP() {
+			return fmt.Errorf("deployment config: ingress lan_vip must be a reserved unicast IPv4 address")
+		}
+		if c.Environment != "" && c.Environment != "lan" {
+			return fmt.Errorf("deployment config: lan_vip is only supported on a LAN inventory")
+		}
+	}
+	if c.LANIngressInterface() != "" && (c.LANIngressVIP() == "" || !regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`).MatchString(c.LANIngressInterface())) {
+		return fmt.Errorf("deployment config: lan_interface requires a LAN VIP and a valid interface name")
+	}
 	if c.Environment != "" && c.Environment != "lan" && c.Environment != "aws" {
 		return fmt.Errorf("deployment config: environment must be lan or aws")
 	}
@@ -188,6 +260,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("deployment config: %s storage_size must be a positive Gi quantity", provider.name)
 		}
 	}
+	if c.Replicas("automation-runtime") > 1 && !c.UsesDistributedBlob() {
+		return fmt.Errorf("deployment config: multiple automation runtime replicas require distributed blob storage")
+	}
+	if c.Replicas("channel-integration") > 1 && !c.UsesClusteredMessaging() {
+		return fmt.Errorf("deployment config: multiple channel integration replicas require clustered messaging")
+	}
 	if c.Replicas("controlplane") > 1 && !(c.UsesClusteredMessaging() && c.UsesDistributedBlob()) {
 		return fmt.Errorf("deployment config: multiple controlplane replicas require clustered messaging and distributed blob storage")
 	}
@@ -217,7 +295,7 @@ func (c *Config) Validate() error {
 // sync with the signed chart and installed-state schemas.
 func scalableWorkload(name string) bool {
 	switch name {
-	case "controlplane", "ui-server", "auth-service", "application-identity", "provider-svc", "offering-svc":
+	case "controlplane", "ui-server", "auth-service", "application-identity", "provider-svc", "offering-svc", "geo-data-api", "channel-integration", "automation-runtime":
 		return true
 	default:
 		return false
@@ -228,12 +306,21 @@ func (c *Config) Replicas(name string) int {
 	if c != nil && c.Workloads[name].Replicas != nil {
 		return *c.Workloads[name].Replicas
 	}
+	if c.UsesHAAvailability() && scalableWorkload(name) {
+		return 2
+	}
 	return 1
 }
 
 func (c *Config) ValidateReplicaCapacity(nodes int) error {
 	if c == nil {
 		return nil
+	}
+	if c.UsesHAAvailability() && nodes != 3 {
+		return fmt.Errorf("deployment config: HA availability requires a qualified three-server inventory")
+	}
+	if c.IngressReplicas(nodes) > nodes {
+		return fmt.Errorf("deployment config: ingress requests %d replicas but the inventory has %d servers", c.IngressReplicas(nodes), nodes)
 	}
 	if (c.UsesClusteredMessaging() || c.UsesDistributedBlob()) && nodes != 3 {
 		return fmt.Errorf("deployment config: clustered infrastructure requires exactly three enrolled servers")
@@ -249,6 +336,9 @@ func (c *Config) ValidateReplicaCapacity(nodes int) error {
 func (c *Config) UsesMultipleReplicas() bool {
 	if c == nil {
 		return false
+	}
+	if c.UsesHAAvailability() {
+		return true
 	}
 	for name := range c.Workloads {
 		if c.Replicas(name) > 1 {
@@ -300,4 +390,62 @@ func quantity(raw Quantity, pattern *regexp.Regexp, units map[string]uint64) (ui
 		return 0, fmt.Errorf("resource quantity %q is out of range", raw)
 	}
 	return number * factor, nil
+}
+
+// ValidateInfrastructureTransition permits only additive provider migrations.
+// Layout reversal or changing an already-allocated volume requires a separate
+// data-placement operation.
+func ValidateInfrastructureTransition(previous, target *Config) error {
+	if previous.InfrastructurePolicy() == target.InfrastructurePolicy() {
+		return nil
+	}
+	if !previous.UsesCNPG() || !target.UsesCNPG() {
+		return fmt.Errorf("infrastructure migration requires an existing CNPG installation")
+	}
+	return ValidateNodeInfrastructureTransition(previous.InfrastructurePolicy(), target.InfrastructurePolicy())
+}
+
+func ValidateNodeInfrastructureTransition(previous, target string) error {
+	merged, err := MergePreparedInfrastructurePolicy(previous, target)
+	if err != nil {
+		return err
+	}
+	if merged != target {
+		return fmt.Errorf("infrastructure migration cannot remove a retained volume (%s)", previous)
+	}
+	return nil
+}
+
+// MergePreparedInfrastructurePolicy records volumes independently of the live
+// provider selection. A failed upgrade may have prepared extra empty volumes;
+// a later request can reuse them, but cannot silently resize them.
+func MergePreparedInfrastructurePolicy(prepared, requested string) (string, error) {
+	volumes := map[string]string{}
+	for _, policy := range []string{prepared, requested} {
+		seen := map[string]bool{}
+		for _, entry := range strings.Split(policy, ",") {
+			if entry == "" && policy == "" {
+				continue
+			}
+			name, size, ok := strings.Cut(entry, ":")
+			if !ok || (name != "nats" && name != "blob") || size == "" || seen[name] {
+				return "", fmt.Errorf("invalid prepared infrastructure policy %q", policy)
+			}
+			if _, err := quantity(Quantity(size), storageQuantity, map[string]uint64{"Gi": 1 << 30}); err != nil {
+				return "", fmt.Errorf("invalid prepared infrastructure volume size %q", size)
+			}
+			seen[name] = true
+			if previous, exists := volumes[name]; exists && previous != size {
+				return "", fmt.Errorf("infrastructure migration cannot resize prepared volume %s:%s", name, previous)
+			}
+			volumes[name] = size
+		}
+	}
+	var merged []string
+	for _, name := range []string{"nats", "blob"} {
+		if size, exists := volumes[name]; exists {
+			merged = append(merged, name+":"+size)
+		}
+	}
+	return strings.Join(merged, ","), nil
 }

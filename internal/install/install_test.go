@@ -1,6 +1,9 @@
 package install_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -143,6 +146,25 @@ func buildFixtureBundleWithOptions(t *testing.T, includeMessageBroker bool, incl
 			t.Fatal(err)
 		}
 		content := []byte(e.content)
+		if e.relPath == "charts/appliance-chart-2.4.0.tgz" {
+			var archive bytes.Buffer
+			zip := gzip.NewWriter(&archive)
+			writer := tar.NewWriter(zip)
+			schema := []byte(`{"properties":{"automationRuntime":{"properties":{"sharedState":{"type":"boolean"}}},"hostAgent":{"properties":{"perNode":{"type":"boolean"}}}}}`)
+			if err := writer.WriteHeader(&tar.Header{Name: "appliance-control-plane/values.schema.json", Mode: 0600, Size: int64(len(schema))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Write(schema); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := zip.Close(); err != nil {
+				t.Fatal(err)
+			}
+			content = archive.Bytes()
+		}
 		if e.relPath == "artifacts/appliance-metadata-bundle-2.4.0.0.tar.zst" {
 			if err := metadatabundle.WriteInstallTestArchive(full, "2.4.0.0"); err != nil {
 				t.Fatal(err)

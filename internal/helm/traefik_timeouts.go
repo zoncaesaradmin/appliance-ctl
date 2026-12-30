@@ -2,6 +2,7 @@ package helm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -29,44 +30,67 @@ spec:
     providers:
       kubernetesCRD:
         allowCrossNamespace: true
-    ports:
+    # Both bundled chart generations support additionalArguments. Their default
+    # web entrypoint has no redirect; TLS policy lives in the application chart.
+    additionalArguments:
+      - "--entrypoints.web.transport.respondingTimeouts.readTimeout=` + traefikTransferTimeout + `"
+      - "--entrypoints.web.transport.respondingTimeouts.writeTimeout=` + traefikTransferTimeout + `"
+      - "--entrypoints.web.transport.respondingTimeouts.idleTimeout=` + traefikTransferTimeout + `"
+      - "--entrypoints.websecure.transport.respondingTimeouts.readTimeout=` + traefikTransferTimeout + `"
+      - "--entrypoints.websecure.transport.respondingTimeouts.writeTimeout=` + traefikTransferTimeout + `"
+      - "--entrypoints.websecure.transport.respondingTimeouts.idleTimeout=` + traefikTransferTimeout + `"
 `
 
-const traefikWebPortTimeouts = `      web:
-        transport:
-          respondingTimeouts:
-            readTimeout: ` + traefikTransferTimeout + `
-            writeTimeout: ` + traefikTransferTimeout + `
-            idleTimeout: ` + traefikTransferTimeout + `
-`
+// TraefikPlacement is populated from the independently verified server inventory.
+// A singleton retains the bootstrap-node placement used by existing installs.
+type TraefikPlacement struct {
+	BootstrapNode   string
+	Nodes           []string
+	Replicas        int
+	VerifySingleton bool
+}
 
-const traefikWebPortPlaintextHTTP = `      web:
-        redirectTo: null
-        redirections: {}
-        transport:
-          respondingTimeouts:
-            readTimeout: ` + traefikTransferTimeout + `
-            writeTimeout: ` + traefikTransferTimeout + `
-            idleTimeout: ` + traefikTransferTimeout + `
-`
-
-const traefikWebsecurePortTimeouts = `      websecure:
-        transport:
-          respondingTimeouts:
-            readTimeout: ` + traefikTransferTimeout + `
-            writeTimeout: ` + traefikTransferTimeout + `
-            idleTimeout: ` + traefikTransferTimeout + `
-`
-
-func traefikHelmChartConfigManifest(plaintextHTTP bool, ingressNodeName string) string {
-	web := traefikWebPortTimeouts
-	if plaintextHTTP {
-		web = traefikWebPortPlaintextHTTP
+func traefikHelmChartConfigManifest(placement TraefikPlacement) string {
+	manifest := traefikHelmChartConfigPrefix
+	count := placement.Replicas
+	if count == 0 {
+		count = 1
 	}
-	manifest := traefikHelmChartConfigPrefix + web + traefikWebsecurePortTimeouts
-	if name := strings.TrimSpace(ingressNodeName); name != "" {
-		manifest += "    nodeSelector:\n      kubernetes.io/hostname: " + name + "\n"
+	manifest += fmt.Sprintf("    deployment:\n      replicas: %d\n", count)
+	if count == 1 {
+		if name := strings.TrimSpace(placement.BootstrapNode); name != "" {
+			manifest += "    nodeSelector:\n      kubernetes.io/hostname: " + name + "\n"
+		}
+		manifest += "    affinity: {}\n    podDisruptionBudget:\n      enabled: false\n    updateStrategy:\n      type: RollingUpdate\n      rollingUpdate:\n        maxSurge: 1\n        maxUnavailable: 0\n"
+		return manifest
 	}
+	nodes, _ := json.Marshal(placement.Nodes)
+	// Only eligible servers may host Traefik. A rolling update must release
+	// one placement slot before creating the replacement at full capacity.
+	manifest += fmt.Sprintf(`    nodeSelector: {}
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: In
+                  values: %s
+      podAntiAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          - topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: traefik
+    updateStrategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxSurge: 0
+        maxUnavailable: 1
+    podDisruptionBudget:
+      enabled: true
+      maxUnavailable: 1
+`, nodes)
 	return manifest
 }
 
@@ -76,7 +100,7 @@ func traefikHelmChartConfigManifest(plaintextHTTP bool, ingressNodeName string) 
 // IngressRoutes to Services outside the IngressRoute namespace (ui-server in
 // ace-apps while the route lives in ace-control). When plaintextHTTP is true,
 // Traefik must not redirect the web entrypoint away from application routes.
-func EnsureTraefikTransferTimeouts(ctx context.Context, run cli.Runner, kubeconfig string, plaintextHTTP bool, ingressNodeName string) (evidence.Check, error) {
+func EnsureTraefikTransferTimeouts(ctx context.Context, run cli.Runner, kubeconfig string, plaintextHTTP bool, placement TraefikPlacement) (evidence.Check, error) {
 	check := evidence.Check{
 		ID:              "traefik-transfer-timeouts",
 		Category:        "k3s",
@@ -98,7 +122,7 @@ func EnsureTraefikTransferTimeouts(ctx context.Context, run cli.Runner, kubeconf
 	}
 	path := tmp.Name()
 	defer func() { _ = os.Remove(path) }()
-	if _, err := tmp.WriteString(traefikHelmChartConfigManifest(plaintextHTTP, ingressNodeName)); err != nil {
+	if _, err := tmp.WriteString(traefikHelmChartConfigManifest(placement)); err != nil {
 		_ = tmp.Close()
 		check.Status = evidence.StatusFail
 		check.Message = err.Error()
@@ -115,10 +139,138 @@ func EnsureTraefikTransferTimeouts(ctx context.Context, run cli.Runner, kubeconf
 		check.Message = err.Error()
 		return check, fmt.Errorf("helm: apply traefik transfer timeouts: %w", err)
 	}
+	if placement.Replicas > 1 || placement.VerifySingleton {
+		if err := waitTraefikPlacement(ctx, run, kubeconfig, placement); err != nil {
+			check.Status, check.Message = evidence.StatusFail, err.Error()
+			return check, err
+		}
+	}
 	check.Status = evidence.StatusPass
 	check.Message = fmt.Sprintf("traefik entrypoint respondingTimeouts set to %s; allowCrossNamespace enabled", traefikTransferTimeout)
 	if plaintextHTTP {
 		check.Message += "; web entrypoint plaintext HTTP enabled"
 	}
+	if placement.Replicas > 1 {
+		check.Message += fmt.Sprintf("; %d ready Traefik replicas and ServiceLB on %d enrolled servers", placement.Replicas, len(placement.Nodes))
+	}
 	return check, nil
+}
+
+// VerifyTraefikPlacement observes the installed ingress policy without modifying it.
+func VerifyTraefikPlacement(ctx context.Context, run cli.Runner, kubeconfig string, placement TraefikPlacement) (evidence.Check, error) {
+	check := evidence.Check{ID: "traefik-replica-placement", Category: "k3s", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+	if err := waitTraefikPlacement(ctx, run, kubeconfig, placement); err != nil {
+		check.Status, check.Message = evidence.StatusFail, err.Error()
+		return check, err
+	}
+	check.Status, check.Message = evidence.StatusPass, fmt.Sprintf("%d ready Traefik replicas on distinct enrolled servers; ServiceLB ready on all %d servers", placement.Replicas, len(placement.Nodes))
+	return check, nil
+}
+
+func waitTraefikPlacement(ctx context.Context, run cli.Runner, kubeconfig string, placement TraefikPlacement) error {
+	if placement.Replicas < 1 || placement.Replicas > len(placement.Nodes) {
+		return fmt.Errorf("invalid replicated Traefik placement")
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	var lastErr error
+	for {
+		lastErr = checkTraefikPlacement(waitCtx, run, kubeconfig, placement)
+		if lastErr == nil {
+			return nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("Traefik placement did not converge: %w", lastErr)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func checkTraefikPlacement(ctx context.Context, run cli.Runner, kubeconfig string, placement TraefikPlacement) error {
+	base := []string{"--kubeconfig", kubeconfig, "-n", "kube-system"}
+	out, err := run(ctx, "kubectl", append(base, "get", "deployment", "traefik", "-o", "json")...)
+	if err != nil {
+		return err
+	}
+	var deployment struct {
+		Metadata struct{ Generation int64 }
+		Spec     struct {
+			Replicas int
+			Template struct {
+				Spec struct {
+					NodeSelector map[string]string
+					Affinity     struct {
+						NodeAffinity    map[string]any
+						PodAntiAffinity map[string]any
+					}
+				}
+			}
+		}
+		Status struct {
+			ObservedGeneration                                int64
+			UpdatedReplicas, ReadyReplicas, AvailableReplicas int
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &deployment); err != nil {
+		return err
+	}
+	spec := deployment.Spec.Template.Spec
+	if deployment.Spec.Replicas != placement.Replicas || deployment.Metadata.Generation != deployment.Status.ObservedGeneration ||
+		deployment.Status.UpdatedReplicas != placement.Replicas || deployment.Status.ReadyReplicas != placement.Replicas ||
+		deployment.Status.AvailableReplicas != placement.Replicas {
+		return fmt.Errorf("Traefik deployment has not reconciled the requested replica policy")
+	}
+	if placement.Replicas == 1 && spec.NodeSelector["kubernetes.io/hostname"] != placement.BootstrapNode {
+		return fmt.Errorf("Traefik singleton has not reconciled its bootstrap placement")
+	}
+	if placement.Replicas > 1 && (spec.NodeSelector["kubernetes.io/hostname"] != "" || spec.Affinity.NodeAffinity["requiredDuringSchedulingIgnoredDuringExecution"] == nil || spec.Affinity.PodAntiAffinity["requiredDuringSchedulingIgnoredDuringExecution"] == nil) {
+		return fmt.Errorf("Traefik replica affinity has not reconciled")
+	}
+	allowed := map[string]bool{}
+	for _, node := range placement.Nodes {
+		allowed[node] = true
+	}
+	for _, workload := range []struct {
+		selector string
+		replicas int
+	}{
+		{"app.kubernetes.io/name=traefik", placement.Replicas},
+		{"svccontroller.k3s.cattle.io/svcname=traefik", len(placement.Nodes)},
+	} {
+		output, err := run(ctx, "kubectl", append(base, "get", "pods", "-l", workload.selector, "-o", "json")...)
+		if err != nil {
+			return err
+		}
+		var pods struct {
+			Items []struct {
+				Metadata struct{ DeletionTimestamp *string }
+				Spec     struct{ NodeName string }
+				Status   struct {
+					Conditions []struct{ Type, Status string }
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(output), &pods); err != nil {
+			return err
+		}
+		ready := map[string]bool{}
+		for _, pod := range pods.Items {
+			if pod.Metadata.DeletionTimestamp != nil {
+				continue
+			}
+			for _, condition := range pod.Status.Conditions {
+				if condition.Type == "Ready" && condition.Status == "True" {
+					if !allowed[pod.Spec.NodeName] || ready[pod.Spec.NodeName] {
+						return fmt.Errorf("%s ready pods are not on distinct enrolled servers", workload.selector)
+					}
+					ready[pod.Spec.NodeName] = true
+				}
+			}
+		}
+		if len(ready) != workload.replicas {
+			return fmt.Errorf("%s has %d ready placements, expected %d", workload.selector, len(ready), workload.replicas)
+		}
+	}
+	return nil
 }

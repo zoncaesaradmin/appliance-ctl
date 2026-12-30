@@ -49,7 +49,18 @@ func runClusterServerStage(ctx context.Context, opts cliOptions, logger *slog.Lo
 			K3sBinaryDestPath:           defaultK3sBinaryDestPath,
 			KubectlSymlinkPath:          defaultKubectlSymlinkPath,
 			K3sDataDir:                  defaultK3sDataDir,
+			HostAgentBinaryDestPath:     defaultHostAgentBinaryPath,
+			HostAgentUnitPath:           defaultHostAgentUnitPath,
+			HostAgentUnitName:           defaultHostAgentUnitName,
+			HostAgentSocketPath:         defaultHostAgentSocketPath,
+			HostAgentLogPath:            defaultHostAgentLogPath,
 			KubeconfigPath:              defaultKubeconfigPath,
+			TLSTermination:              opts.tlsTermination,
+			CloudflaredTunnelTokenPath:  opts.cloudflareTunnelTokenFile,
+			CloudflaredBinaryDestPath:   defaultCloudflaredBinaryPath,
+			CloudflaredUnitPath:         defaultCloudflaredUnitPath,
+			CloudflaredUnitName:         defaultCloudflaredUnitName,
+			CloudflaredTokenDestPath:    defaultCloudflaredTokenPath,
 			K3sUnitName:                 defaultK3sUnitName,
 			ControlPlaneDatabaseDataDir: hostdirs.ControlPlaneDatabaseDataDir,
 			ClusterInit:                 opts.clusterInit,
@@ -115,6 +126,16 @@ func runClusterFinalize(ctx context.Context, opts cliOptions, txnID string, logg
 	if err != nil {
 		return finish(result, "failed", 2, "cluster-finalize: "+err.Error(), nil)
 	}
+	if recoveryInputs.cleanup != nil {
+		defer recoveryInputs.cleanup()
+	}
+	if recoveryInputs.channelRuntimePath != "" {
+		opts.channelIntegrationRuntimeFile = recoveryInputs.channelRuntimePath
+	}
+	if recoveryInputs.tlsCertPath != "" {
+		opts.tlsCertificateFile = recoveryInputs.tlsCertPath
+		opts.tlsKeyFile = recoveryInputs.tlsKeyPath
+	}
 	finalOpts := install.Options{
 		ApplianceVersion:                version,
 		ClusterInventoryPath:            opts.clusterInventoryPath,
@@ -167,7 +188,11 @@ func runClusterFinalize(ctx context.Context, opts cliOptions, txnID string, logg
 		BootstrapConfigurationArchiveID: recoveryInputs.archiveID,
 		BootstrapDatabaseRestorePath:    recoveryInputs.databasePath,
 		BootstrapBlobRestorePath:        recoveryInputs.blobPath,
+		BootstrapProviderRestoreRoot:    recoveryInputs.providerRoot,
 		BootstrapRecoverySetID:          recoveryInputs.setID,
+		BootstrapRuntimeState:           recoveryInputs.runtime,
+		BootstrapRuntimeRoot:            recoveryInputs.runtimeRoot,
+		BootstrapRuntimeDigest:          recoveryInputs.runtimeDigest,
 		ImagePullRegistry:               registry,
 		GeoSnapshot:                     geoSnapshotConfig(opts),
 		GeoSnapshotCredentialsPath:      opts.geoSnapshotCredentialsFile,

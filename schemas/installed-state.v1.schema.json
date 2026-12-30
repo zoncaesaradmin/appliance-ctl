@@ -38,6 +38,8 @@
       "additionalProperties": false,
       "properties": {
         "profile": {"enum": ["single-node-postgres-v1", "cnpg-postgres-v1"]},
+        "availability": {"enum": ["standard", "ha"]},
+        "ingress": {"type": "object", "additionalProperties": false, "properties": {"replicas": {"type": "integer", "minimum": 1, "maximum": 3}, "lan_vip": {"type":"string","format":"ipv4"}, "lan_interface": {"type":"string","pattern":"^[a-zA-Z0-9_.:-]{1,15}$"}}},
         "database": {
           "type": "object", "additionalProperties": false,
           "properties": {
@@ -57,7 +59,7 @@
         "workloads": {
           "type": "object",
           "patternProperties": {
-            "^(controlplane|ui-server|auth-service|application-identity|offering-svc|provider-svc)$": {
+            "^(controlplane|ui-server|auth-service|application-identity|offering-svc|provider-svc|geo-data-api|channel-integration|automation-runtime)$": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
@@ -91,6 +93,22 @@
             }
           }
         }
+      }
+    },
+    "automationSharedState": {"type": "boolean"},
+    "channelDeliveryJournal": {"type": "boolean"},
+    "geoSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "endpoint", "bucket", "region", "prefix", "credentialsSecret"],
+      "properties": {
+        "enabled": {"const": true},
+        "managed": {"type": "boolean"},
+        "endpoint": {"type": "string", "minLength": 1},
+        "bucket": {"type": "string", "minLength": 1},
+        "region": {"type": "string", "minLength": 1},
+        "prefix": {"type": "string", "minLength": 1},
+        "credentialsSecret": {"type": "string", "minLength": 1}
       }
     },
     "applianceProfile": {

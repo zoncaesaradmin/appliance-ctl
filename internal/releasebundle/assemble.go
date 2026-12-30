@@ -345,6 +345,21 @@ func Assemble(ctx context.Context, cfg Config) (Result, error) {
 		}
 	}
 
+	// The optional LAN ingress provider belongs to the mandatory foundation;
+	// the installed deployment policy decides whether it is started.
+	if includeProductAutoAdds {
+		for _, image := range input.Artifacts.ExtraOCIImages {
+			if !strings.HasPrefix(image.ImageReference, "registry.local/kube-vip@") {
+				continue
+			}
+			if !isCanonicalRegistryLocalReference(image.ImageReference, "kube-vip") {
+				return Result{}, fmt.Errorf("releasebundle: invalid kube-vip image reference")
+			}
+			target := "oci-images/" + filepath.Base(image.Path)
+			entryByTarget[target] = EntryConfig{SourcePath: image.Path, TargetPath: target, Component: "oci-images", ImageReference: image.ImageReference}
+		}
+	}
+
 	if includeProductAutoAdds {
 		if input.Artifacts.PostgresImage.Path != "" {
 			postgresImageTarget := "oci-images/" + filepath.Base(input.Artifacts.PostgresImage.Path)

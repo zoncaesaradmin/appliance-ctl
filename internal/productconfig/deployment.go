@@ -7,10 +7,32 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 )
+
+// ApplicationWorkload describes the chart identity of a configurable workload.
+type ApplicationWorkload struct {
+	Name, Deployment, Namespace string
+	Capabilities                []Capability
+}
+
+func ApplicationWorkloads() []ApplicationWorkload {
+	return []ApplicationWorkload{
+		{"controlplane", "controlplane", DefaultControlPlaneNamespace, nil},
+		{"ui-server", "ui-server", ControlPlaneAppsNamespace, nil},
+		{"auth-service", "auth-service", ApplicationCoreNamespace, []Capability{CapabilityApplicationAuth}},
+		{"application-identity", "identity", ControlPlaneAppsNamespace, []Capability{CapabilityApplicationIdentity}},
+		{"provider-svc", "provider-svc", ControlPlaneAppsNamespace, []Capability{CapabilityProviderManagement}},
+		{"offering-svc", "offering-svc", ControlPlaneAppsNamespace, []Capability{CapabilityCommerce, CapabilityProviderManagement}},
+		{"channel-integration", "channel-integration", ControlPlaneAppsNamespace, []Capability{CapabilityChannelIntegrations}},
+		{"automation-runtime", "automation-runtime", ControlPlaneAppsNamespace, []Capability{CapabilityAutomations}},
+		{"geo-data-api", "geo-data-api", GeoNamespace, []Capability{CapabilityGeoSpatialStore}},
+		{"host-agent", "host-agent", ControlPlaneAppsNamespace, nil},
+	}
+}
 
 // DeploymentValues resolves optional site overrides against the enabled product
 // workloads. Capability selection stays in the signed catalog. Unconfigured
@@ -19,7 +41,7 @@ func DeploymentValues(config *deploymentconfig.Config, profile string, catalog P
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-	if config == nil || len(config.Workloads) == 0 {
+	if config == nil || (len(config.Workloads) == 0 && !config.UsesHAAvailability()) {
 		return nil, nil
 	}
 	if len(modules) == 0 {
@@ -27,18 +49,15 @@ func DeploymentValues(config *deploymentconfig.Config, profile string, catalog P
 	}
 	resolved := ResolveModulesWithCatalog(profile, catalog, AlwaysEntitled{}, modules)
 	has := func(capability Capability) bool { return HasCapabilityInCatalog(profile, capability, catalog) }
-	enabled := map[string]bool{
-		"controlplane":         true,
-		"ui-server":            true,
-		"auth-service":         has(CapabilityApplicationAuth),
-		"application-identity": has(CapabilityApplicationIdentity),
-		"provider-svc":         has(CapabilityProviderManagement),
-		"offering-svc":         has(CapabilityCommerce) || has(CapabilityProviderManagement),
-		"channel-integration":  has(CapabilityChannelIntegrations),
-		"automation-runtime":   has(CapabilityAutomations),
-		"geo-data-api":         has(CapabilityGeoSpatialStore),
-		"host-agent":           HostAgentEnabled(resolved),
+	enabled := make(map[string]bool)
+	for _, workload := range ApplicationWorkloads() {
+		enabled[workload.Name] = len(workload.Capabilities) == 0
+		for _, capability := range workload.Capabilities {
+			enabled[workload.Name] = enabled[workload.Name] || has(capability)
+		}
 	}
+	enabled["host-agent"] = HostAgentEnabled(resolved)
+
 	values := make(map[string]any, len(config.Workloads))
 	for name, override := range config.Workloads {
 		if !enabled[name] {
@@ -57,14 +76,33 @@ func DeploymentValues(config *deploymentconfig.Config, profile string, catalog P
 		}
 		values[name] = value
 	}
+	if config.UsesHAAvailability() {
+		for name, available := range enabled {
+			if !available || config.Replicas(name) <= 1 {
+				continue
+			}
+			override, _ := values[name].(map[string]any)
+			if override == nil {
+				override = map[string]any{}
+				values[name] = override
+			}
+			override["replicas"] = config.Replicas(name)
+		}
+	}
 	return values, nil
 }
 
 // RequireDeploymentChartSupport checks the verified chart's schema before
 // an override can be accepted. An older chart can ignore unknown Helm values;
 // accepting those values would record an override that never took effect.
-func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Config) error {
-	if config == nil || (len(config.Workloads) == 0 && !config.UsesCNPG()) {
+type DeploymentChartFeatures struct{ AutomationSharedState, InventoryHostAgents bool }
+
+func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Config, features ...DeploymentChartFeatures) error {
+	var required DeploymentChartFeatures
+	if len(features) > 0 {
+		required = features[0]
+	}
+	if !required.AutomationSharedState && !required.InventoryHostAgents && (config == nil || (len(config.Workloads) == 0 && !config.UsesCNPG())) {
 		return nil
 	}
 	file, err := os.Open(chartPath)
@@ -98,6 +136,17 @@ func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Co
 		}
 		if err := json.NewDecoder(archive).Decode(&schema); err != nil {
 			return fmt.Errorf("deployment config: decode chart schema: %w", err)
+		}
+		for _, feature := range []struct {
+			required       bool
+			section, field string
+		}{{required.AutomationSharedState, "automationRuntime", "sharedState"}, {required.InventoryHostAgents, "hostAgent", "perNode"}} {
+			if feature.required {
+				var fields struct{ Properties map[string]json.RawMessage }
+				if err := json.Unmarshal(schema.Properties[feature.section], &fields); err != nil || len(fields.Properties[feature.field]) == 0 {
+					return fmt.Errorf("deployment config: verified chart lacks %s.%s support", feature.section, feature.field)
+				}
+			}
 		}
 		if config.UsesCNPG() {
 			var databaseSchema struct {
@@ -135,7 +184,37 @@ func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Co
 				}
 			}
 		}
-		if len(config.Workloads) == 0 || len(schema.Properties["workloads"]) != 0 {
+		// Older signed charts explicitly constrained these workloads to one
+		// replica. Check the actual workload schema rather than accepting a
+		// generic workloads field and discovering the mismatch after staging.
+		for _, name := range []string{"geo-data-api", "channel-integration", "automation-runtime"} {
+			if requested := config.Replicas(name); requested > 1 {
+				var workloads struct {
+					PatternProperties map[string]struct {
+						Properties struct {
+							Replicas struct{ Maximum int }
+						}
+					}
+				}
+				if err := json.Unmarshal(schema.Properties["workloads"], &workloads); err != nil {
+					return fmt.Errorf("deployment config: read verified workload schema: %w", err)
+				}
+				supported := false
+				for pattern, value := range workloads.PatternProperties {
+					matches, err := regexp.MatchString(pattern, name)
+					if err != nil {
+						return fmt.Errorf("deployment config: invalid verified workload pattern: %w", err)
+					}
+					if matches && value.Properties.Replicas.Maximum >= requested {
+						supported = true
+					}
+				}
+				if !supported {
+					return fmt.Errorf("deployment config: verified chart does not support %d %s replicas", requested, name)
+				}
+			}
+		}
+		if config == nil || (len(config.Workloads) == 0 && !config.UsesHAAvailability()) || len(schema.Properties["workloads"]) != 0 {
 			return nil
 		}
 		break
