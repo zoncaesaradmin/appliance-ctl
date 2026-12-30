@@ -57,11 +57,20 @@ func runClusterServerStage(ctx context.Context, opts cliOptions, logger *slog.Lo
 			ImagePullRegistry:           registry,
 			GeoSnapshot:                 geoSnapshotConfig(opts),
 			Deployment:                  opts.deploymentConfig,
+			AuthServiceOTPDeliveryMode:  opts.authServiceOTPDeliveryMode,
 			GeoSnapshotCredentialsPath:  opts.geoSnapshotCredentialsFile,
 		},
 		EnrollmentPath:      opts.enrollmentFile,
 		SignerFingerprint:   opts.clusterSignerFingerprint,
 		ServerTokenFilePath: "/etc/rancher/k3s/zon-server-token",
+	}
+	if opts.applicationOnly {
+		checks, err := install.NewOrchestrator().PreloadEmbeddedEtcdApplications(ctx, source, stageOpts.Options)
+		if err != nil {
+			logger.Error("embedded-etcd application preload failed", "error", err, "checks", len(checks))
+			return finish(result, "failed", 1, "cluster-server-stage: "+err.Error(), nil)
+		}
+		return finish(result, "succeeded", 0, "cluster-server-stage: application images and replica log directories prepared", nil)
 	}
 	staged, checks, err := install.NewOrchestrator().StageEmbeddedEtcd(ctx, source, stageOpts)
 	if err != nil {

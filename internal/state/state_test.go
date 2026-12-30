@@ -136,3 +136,23 @@ func TestDeploymentPolicyReceipt(t *testing.T) {
 		t.Fatalf("deployment policy lost: %#v", got.Deployment)
 	}
 }
+
+func TestDistributedReplicaPolicyReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "installed-state.json")
+	want := sampleState()
+	var err error
+	want.Deployment, err = deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","workloads":{"ui-server":{"replicas":3},"provider-svc":{"replicas":2}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Save(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := state.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Deployment.Replicas("ui-server") != 3 || got.Deployment.Replicas("provider-svc") != 2 {
+		t.Fatal("distributed replica counts were not retained")
+	}
+}

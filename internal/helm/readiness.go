@@ -259,6 +259,10 @@ func RestartDeployments(ctx context.Context, run cli.Runner, kubeconfig, namespa
 // WaitStatefulSetAvailable polls until the named StatefulSet has at least one
 // ready replica.
 func WaitStatefulSetAvailable(ctx context.Context, run cli.Runner, kubeconfig, namespace, statefulSet, checkID string) (evidence.Check, error) {
+	return WaitStatefulSetReplicas(ctx, run, kubeconfig, namespace, statefulSet, checkID, 1)
+}
+
+func WaitStatefulSetReplicas(ctx context.Context, run cli.Runner, kubeconfig, namespace, statefulSet, checkID string, minimum int) (evidence.Check, error) {
 	check := evidence.Check{
 		ID:              checkID,
 		Category:        "k3s",
@@ -275,7 +279,7 @@ func WaitStatefulSetAvailable(ctx context.Context, run cli.Runner, kubeconfig, n
 			value := strings.TrimSpace(out)
 			if value == "" {
 				lastState = fmt.Sprintf("%s/%s statefulset exists but has no ready replicas yet", namespace, statefulSet)
-			} else if replicas, convErr := strconv.Atoi(value); convErr == nil && replicas > 0 {
+			} else if replicas, convErr := strconv.Atoi(value); convErr == nil && replicas >= minimum {
 				check.Status = evidence.StatusPass
 				check.Message = fmt.Sprintf("%s/%s is ready with %d replica(s)", namespace, statefulSet, replicas)
 				return check, nil

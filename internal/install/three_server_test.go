@@ -296,6 +296,24 @@ func TestStageJoinedPeerKeepsRecordedReleaseOnSameVersionRebuild(t *testing.T) {
 	if resumed.ReleaseID != "release-1" || resumed.BundleVersion != "2.4.0" || resumed.Phase != clustertopology.PhaseJoined {
 		t.Fatalf("joined receipt was rewritten: %+v", resumed)
 	}
+	// Application-only peer preload accepts the successor signed release
+	// without touching K3s, the enrollment token or the substrate receipt.
+	receipt := filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json")
+	before, err := os.ReadFile(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orch.PreloadEmbeddedEtcdApplications(context.Background(), rebuild, opts.Options); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(receipt)
+	if err != nil || string(after) != string(before) {
+		t.Fatal("peer preload rewrote its enrollment receipt", err)
+	}
+	orch.HelmRun = func(context.Context, string, ...string) (string, error) { return "different-node-uid", nil }
+	if _, err := orch.PreloadEmbeddedEtcdApplications(context.Background(), rebuild, opts.Options); err == nil {
+		t.Fatal("peer preload accepted changed Kubernetes node identity")
+	}
 }
 
 func TestStageThreeServerJoinsOnlyWithSignedInventoryBoundEnrollment(t *testing.T) {

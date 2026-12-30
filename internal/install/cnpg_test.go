@@ -184,3 +184,41 @@ func TestEnsureCNPGCoreDNSUsesInventoryAndChecksPlacement(t *testing.T) {
 		})
 	}
 }
+
+func TestApplicationReplicaPlacementAfterReplacement(t *testing.T) {
+	configuration, err := deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","workloads":{"ui-server":{"replicas":2}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := &CNPGSelection{Inventory: clustertopology.Inventory{Nodes: []clustertopology.Node{{Name: "node-a"}, {Name: "node-b"}, {Name: "node-c"}}}}
+	for _, scenario := range []struct {
+		name, pods string
+		success    bool
+	}{
+		{"normal placement", `{"items":[{"spec":{"nodeName":"node-a"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"spec":{"nodeName":"node-b"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`, true},
+		{"replacement after node-a loss", `{"items":[{"metadata":{"deletionTimestamp":"2026-01-01"},"spec":{"nodeName":"node-a"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"spec":{"nodeName":"node-b"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"spec":{"nodeName":"node-c"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`, true},
+		{"colocated replicas", `{"items":[{"spec":{"nodeName":"node-b"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"spec":{"nodeName":"node-b"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`, false},
+		{"replacement still pending", `{"items":[{"spec":{"nodeName":"node-b"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"spec":{"nodeName":"node-c"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}]}`, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			run := func(_ context.Context, _ string, args ...string) (string, error) {
+				joined := strings.Join(args, " ")
+				if strings.Contains(joined, "rollout status deployment/ui-server") {
+					return "successfully rolled out", nil
+				}
+				if strings.Contains(joined, "get deployment ui-server") {
+					return "2", nil
+				}
+				if strings.Contains(joined, "get pods -l app.kubernetes.io/name=ui-server") {
+					return scenario.pods, nil
+				}
+				t.Fatalf("unexpected command: %s", joined)
+				return "", nil
+			}
+			checks, err := VerifyApplicationReplicaPlacement(context.Background(), run, "fixture", configuration, selection)
+			if (err == nil) != scenario.success || len(checks) != 1 {
+				t.Fatalf("checks=%+v error=%v", checks, err)
+			}
+		})
+	}
+}

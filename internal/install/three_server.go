@@ -14,6 +14,7 @@ import (
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cluster"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
@@ -55,6 +56,9 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	}
 	if resolved.Compatibility.DeploymentTopology != clustertopology.EmbeddedEtcdV1 {
 		return nil, checks, errors.New("cluster server stage: signed bundle does not require embedded etcd")
+	}
+	if base.Deployment.Replicas("auth-service") > 1 && strings.EqualFold(strings.TrimSpace(base.AuthServiceOTPDeliveryMode), "local") {
+		return nil, checks, errors.New("cluster server stage: multiple auth-service replicas require event OTP delivery")
 	}
 	if _, err := productconfig.DeploymentValues(base.Deployment, resolved.EffectiveProfile, resolved.ProfileCatalog, resolved.Modules); err != nil {
 		return nil, checks, err
@@ -98,6 +102,9 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	staged, err := clustertopology.LoadBootstrapState(stagePath)
 	if err != nil {
 		return nil, checks, err
+	}
+	if staged != nil && staged.InfrastructurePolicy != base.Deployment.InfrastructurePolicy() {
+		return nil, checks, errors.New("cluster server stage: infrastructure policy differs from staged storage policy")
 	}
 	if staged != nil && staged.CNPGStorageSize != cnpg.StorageSizeOrEmpty() {
 		return nil, checks, errors.New("cluster server stage: CNPG deployment differs from staged storage policy")
@@ -317,6 +324,35 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if facts.CPUCount < minEmbeddedEtcdCPUCount || facts.MemTotalBytes < minEmbeddedEtcdMemoryBytes {
 		return nil, checks, errors.New("cluster server stage: each active etcd/server node needs at least 2 CPUs and a nominal 4 GiB RAM class before profile capacity is evaluated")
 	}
+	if err := o.prepareInfrastructureHostDirectories(ctx, base.Deployment); err != nil {
+		return nil, checks, err
+	}
+	for _, volume := range []struct {
+		enabled    bool
+		path, size string
+	}{
+		{base.Deployment.UsesClusteredMessaging(), hostdirs.HAMessagingDataDir, base.Deployment.MessagingStorageSize()},
+		{base.Deployment.UsesDistributedBlob(), hostdirs.HABlobStorageDataDir, base.Deployment.BlobStorageSize()},
+	} {
+		if !volume.enabled {
+			continue
+		}
+		if staged == nil {
+			entries, err := os.ReadDir(volume.path)
+			if err != nil {
+				return nil, checks, err
+			}
+			if len(entries) > 0 {
+				return nil, checks, fmt.Errorf("cluster server stage: retained HA data at %s requires explicit recovery before fresh enrollment", volume.path)
+			}
+			facts, err := detectHost(host.Options{DataDir: volume.path})
+			sizeGi, sizeErr := strconv.ParseUint(strings.TrimSuffix(volume.size, "Gi"), 10, 64)
+			if err != nil || sizeErr != nil || facts.DataDirFreeBytes < sizeGi*(1<<30) {
+				return nil, checks, fmt.Errorf("cluster server stage: %s requires at least %s free capacity", volume.path, volume.size)
+			}
+		}
+		checks = append(checks, evidence.Check{ID: "ha-volume-" + filepath.Base(volume.path), Category: "storage", Status: evidence.StatusPass, Message: "prepared retained local volume " + volume.path, Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+	}
 	if cnpg != nil {
 		if err := o.prepareCNPGHostDirectory(); err != nil {
 			return nil, checks, fmt.Errorf("cluster server stage: prepare CNPG local volume: %w", err)
@@ -337,7 +373,7 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 			clusterID = enrollment.ClusterID
 		}
 		now := time.Now().UTC()
-		staged = &clustertopology.BootstrapState{SchemaVersion: clustertopology.BootstrapStateVersion, Topology: clustertopology.EmbeddedEtcdV1, InventoryFingerprint: fingerprint, ClusterID: clusterID, ApplianceName: identity.Name, ApplianceProfile: resolved.EffectiveProfile, DNSZone: identity.Zone, ReleaseID: resolved.ReleaseID, BundleVersion: resolved.BundleVersion, K3sVersion: resolved.Compatibility.K3sVersion, LocalNode: base.NodeName, CNPGStorageSize: cnpg.StorageSizeOrEmpty(), Phase: clustertopology.PhasePrepared, CreatedAt: now, UpdatedAt: now}
+		staged = &clustertopology.BootstrapState{SchemaVersion: clustertopology.BootstrapStateVersion, Topology: clustertopology.EmbeddedEtcdV1, InventoryFingerprint: fingerprint, ClusterID: clusterID, ApplianceName: identity.Name, ApplianceProfile: resolved.EffectiveProfile, DNSZone: identity.Zone, ReleaseID: resolved.ReleaseID, BundleVersion: resolved.BundleVersion, K3sVersion: resolved.Compatibility.K3sVersion, LocalNode: base.NodeName, CNPGStorageSize: cnpg.StorageSizeOrEmpty(), InfrastructurePolicy: base.Deployment.InfrastructurePolicy(), Phase: clustertopology.PhasePrepared, CreatedAt: now, UpdatedAt: now}
 		if !bootstrap {
 			staged.EnrollmentSignerFingerprint = opts.SignerFingerprint
 		}
@@ -385,6 +421,14 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 			return nil, checks, err
 		}
 	}
+	if err := o.prepareReplicaMetadata(base, resolved); err != nil {
+		return nil, checks, err
+	}
+	logChecks, err := o.prepareReplicaLogDirs(base.Deployment)
+	checks = append(checks, logChecks...)
+	if err != nil {
+		return nil, checks, err
+	}
 	importer := &images.Importer{Run: o.ImagesRun, Namespace: "k8s.io"}
 	if err := importer.WaitReady(ctx, containerdReadyTimeout, containerdReadyPollInterval); err != nil {
 		return nil, checks, err
@@ -430,6 +474,143 @@ func releaseOwnedK3sUnit(path string) (bool, error) {
 		return false, err
 	}
 	return strings.Contains(string(body), "Description="+k3s.ReleaseOwnedUnitDescription), nil
+}
+
+// PreloadEmbeddedEtcdApplications prepares an enrolled server for a verified
+// application rollout. It does not change K3s, enrollment, Helm or the installed
+// release receipt. Every eligible server must complete this before bootstrap
+// applies a multi-replica rollout.
+func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, source Source, base Options) ([]evidence.Check, error) {
+	resolved, checks, err := source.Resolve(ctx, base.ApplianceProfile)
+	if err != nil {
+		return checks, err
+	}
+	if resolved.Compatibility.DeploymentTopology != clustertopology.EmbeddedEtcdV1 {
+		return checks, errors.New("application preload: signed bundle must use embedded etcd")
+	}
+	if base.Deployment.Replicas("auth-service") > 1 && strings.EqualFold(strings.TrimSpace(base.AuthServiceOTPDeliveryMode), "local") {
+		return checks, errors.New("application preload: multiple auth-service replicas require event OTP delivery")
+	}
+	if _, err := productconfig.DeploymentValues(base.Deployment, resolved.EffectiveProfile, resolved.ProfileCatalog, resolved.Modules); err != nil {
+		return checks, err
+	}
+	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, base.Deployment); err != nil {
+		return checks, err
+	}
+	inventory, err := clustertopology.Load(base.ClusterInventoryPath)
+	if err != nil {
+		return checks, err
+	}
+	localAddresses := o.LocalAddresses
+	if localAddresses == nil {
+		localAddresses = clustertopology.LocalAddresses
+	}
+	addresses, err := localAddresses()
+	if err != nil {
+		return checks, err
+	}
+	if err := inventory.ValidateLocalAddress(base.NodeName, addresses); err != nil {
+		return checks, err
+	}
+	identity, err := productconfig.ResolveApplianceIdentity(base.ApplianceName, base.DNSZone)
+	if err != nil {
+		return checks, err
+	}
+	staged, err := clustertopology.LoadBootstrapState(filepath.Join(filepath.Dir(base.InstalledStatePath), "cluster-bootstrap-state.json"))
+	if err != nil {
+		return checks, err
+	}
+	if staged == nil || (staged.Phase != clustertopology.PhaseJoined && staged.Phase != clustertopology.PhaseFinalized) || staged.NodeUID == "" {
+		return checks, errors.New("application preload: server has no completed enrollment receipt")
+	}
+	// The bootstrap upgrade owns any allowed capability-profile transition.
+	// Peer enrollment identity stays bound to the original substrate profile.
+	if err := staged.MatchesSubstrate(inventory, resolved.Compatibility.K3sVersion, base.NodeName, identity.Name, staged.ApplianceProfile, identity.Zone); err != nil {
+		return checks, err
+	}
+	if staged.InfrastructurePolicy != base.Deployment.InfrastructurePolicy() {
+		return checks, errors.New("application preload: stateful infrastructure policy differs from staged server")
+	}
+	if _, err := SelectCNPG(&resolved, base.Deployment, base.ClusterInventoryPath); err != nil {
+		return checks, err
+	}
+	service, err := o.K3s.DetectService(base.K3sUnitName)
+	if err != nil {
+		return checks, err
+	}
+	if !service.Active {
+		return checks, errors.New("application preload: local K3s service is not active")
+	}
+	if version, err := o.K3s.Version(base.K3sBinaryDestPath); err != nil || version != resolved.Compatibility.K3sVersion {
+		return checks, errors.New("application preload: local K3s binary differs from signed release")
+	}
+	nodeUID, err := waitForEmbeddedEtcdNodeUID(ctx, o.HelmRun, base.KubeconfigPath, base.NodeName)
+	if err != nil {
+		return checks, err
+	}
+	if nodeUID != staged.NodeUID {
+		return checks, errors.New("application preload: Kubernetes node identity changed")
+	}
+	if err := o.prepareReplicaMetadata(base, resolved); err != nil {
+		return checks, err
+	}
+	logChecks, err := o.prepareReplicaLogDirs(base.Deployment)
+	checks = append(checks, logChecks...)
+	if err != nil {
+		return checks, err
+	}
+	importer := &images.Importer{Run: o.ImagesRun, Namespace: "k8s.io"}
+	if err := importer.WaitReady(ctx, containerdReadyTimeout, containerdReadyPollInterval); err != nil {
+		return checks, err
+	}
+	selected := resolved.FilterOCIImages(resolved.OCIImages)
+	applicationImages := resolved.FilterApplicationOCIImages(selected)
+	for _, image := range selected {
+		if (base.Deployment.UsesClusteredMessaging() && image.Name == resolved.MessageBrokerImageReference) ||
+			(base.Deployment.UsesDistributedBlob() && image.Name == resolved.BlobStorageImageReference) {
+			applicationImages = append(applicationImages, image)
+		}
+	}
+	preloaded, err := importer.PreloadAll(ctx, applicationImages)
+	return append(checks, preloaded.Checks...), err
+}
+
+func (o *Orchestrator) prepareReplicaMetadata(opts Options, resolved Resolved) error {
+	if !opts.Deployment.UsesDistributedBlob() {
+		return nil
+	}
+	metadataDir := strings.TrimSpace(opts.MetadataBundlesDir)
+	if metadataDir == "" {
+		metadataDir = hostdirs.MetadataBundlesDir
+	}
+	if err := o.EnsureOwnedDir(metadataDir, hostdirs.AutomationRuntimeDirOwnerUID, hostdirs.ApplianceSharedFSGID, hostdirs.SharedWritableDirMode); err != nil {
+		return err
+	}
+	_, _, err := StageMetadataBundle(resolved.MetadataBundleArchivePath, filepath.Join(filepath.Dir(opts.InstalledStatePath), "metadata-bundles"), metadataDir, resolved.EffectiveProfile)
+	return err
+}
+
+func (o *Orchestrator) prepareReplicaLogDirs(config *deploymentconfig.Config) ([]evidence.Check, error) {
+	var dirs []hostdirs.OwnedDir
+	if config.Replicas("ui-server") > 1 || config.UsesDistributedBlob() {
+		for _, dir := range hostdirs.ServiceLogDirs(false, false, false, false, false, false) {
+			if (dir.Path == hostdirs.UILogDir && config.Replicas("ui-server") > 1) || (dir.Path == hostdirs.APIServerLogDir && config.UsesDistributedBlob()) {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	dirs = append(dirs, hostdirs.ApplicationLogDirs(config.Replicas("offering-svc") > 1, config.Replicas("provider-svc") > 1)...)
+	var checks []evidence.Check
+	for _, dir := range dirs {
+		check := evidence.Check{ID: dir.CheckID, Category: "storage", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
+			check.Status, check.Message = evidence.StatusFail, err.Error()
+			return append(checks, check), fmt.Errorf("prepare application replica log directory %s: %w", dir.Path, err)
+		}
+		check.Status, check.Message = evidence.StatusPass, fmt.Sprintf("prepared service log directory %s", dir.Path)
+		checks = append(checks, check)
+	}
+	return checks, nil
 }
 
 func waitForEmbeddedEtcdNodeUID(ctx context.Context, run func(context.Context, string, ...string) (string, error), kubeconfig, nodeName string) (string, error) {

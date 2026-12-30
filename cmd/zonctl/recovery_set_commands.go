@@ -42,6 +42,9 @@ func runPostgresRecoveryRestore(ctx context.Context, opts cliOptions, logger *sl
 	if err != nil || installed == nil || installed.Components.DatabaseEngine != "postgres" {
 		return finish(result, "failed", 1, "restore: a PostgreSQL appliance installation is required", nil)
 	}
+	if installed.Deployment.InfrastructurePolicy() != "" {
+		return finish(result, "failed", 1, "restore: clustered infrastructure requires a qualified logical restore", nil)
+	}
 	if err := requireLegacySingleHostLifecycle(opts, installed, "restore"); err != nil {
 		return finish(result, "failed", 1, err.Error(), nil)
 	}
@@ -213,6 +216,9 @@ func chownRecoveryTree(root string, uid, gid int) error {
 // intentionally does not copy PGDATA or K3s state: those host-local files
 // are neither crash-consistent nor meaningful for a managed/cloud database.
 func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *state.InstalledState, logger *slog.Logger, result commandResult) commandResult {
+	if installed.Deployment.InfrastructurePolicy() != "" {
+		return finish(result, "failed", 1, "backup: clustered infrastructure requires a qualified logical recovery set", nil)
+	}
 	if strings.TrimSpace(opts.recoverySetPath) == "" {
 		return finish(result, "failed", 1, "backup: PostgreSQL requires --recovery-set <empty destination directory>; legacy K3s-directory backups are not valid", nil)
 	}

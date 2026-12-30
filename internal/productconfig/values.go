@@ -33,6 +33,7 @@ type CNPGValues struct {
 	Instances      int
 	StorageSize    string
 	APIServerCIDRs []string
+	NodeNames      []string
 }
 
 type ValuesConfig struct {
@@ -57,6 +58,7 @@ type resolvedValuesConfig struct {
 	cnpg                       *CNPGValues
 	images                     ImageReferences
 	workloadValues             map[string]any
+	deployment                 *deploymentconfig.Config
 	effectiveProfile           string
 	profileCatalog             ProfileCatalog
 	identity                   ApplianceIdentity
@@ -186,12 +188,24 @@ func resolveValuesConfig(input ValuesConfig) (resolvedValuesConfig, error) {
 	if input.Deployment.UsesCNPG() != (input.CNPG != nil) {
 		return resolvedValuesConfig{}, fmt.Errorf("product config: CNPG values must be resolved from the verified deployment and inventory")
 	}
+	if input.Deployment.UsesMultipleReplicas() || input.Deployment.UsesClusteredMessaging() || input.Deployment.UsesDistributedBlob() {
+		if input.CNPG == nil || len(input.CNPG.NodeNames) < 2 {
+			return resolvedValuesConfig{}, fmt.Errorf("product config: multiple application replicas require a validated CNPG server inventory")
+		}
+		if err := input.Deployment.ValidateReplicaCapacity(len(input.CNPG.NodeNames)); err != nil {
+			return resolvedValuesConfig{}, err
+		}
+		if input.Deployment.Replicas("auth-service") > 1 && authServiceOTPDeliveryMode == "local" {
+			return resolvedValuesConfig{}, fmt.Errorf("product config: multiple auth-service replicas require event OTP delivery")
+		}
+	}
 	workloadValues, err := DeploymentValues(input.Deployment, effectiveProfile, profileCatalog, modules)
 	if err != nil {
 		return resolvedValuesConfig{}, err
 	}
 	return resolvedValuesConfig{
 		workloadValues:             workloadValues,
+		deployment:                 input.Deployment,
 		cnpg:                       input.CNPG,
 		images:                     images,
 		effectiveProfile:           effectiveProfile,
@@ -669,6 +683,30 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 
 	if len(c.workloadValues) != 0 {
 		values["workloads"] = c.workloadValues
+	}
+	if c.deployment.UsesClusteredMessaging() {
+		values["messaging"] = map[string]any{"replicas": 3}
+	}
+	if c.deployment.UsesDistributedBlob() {
+		blob := values["blobStorage"].(map[string]any)
+		blob["distributed"] = true
+		blob["storageClassName"] = deploymentconfig.BlobStorageClass
+		persistence, _ := blob["persistence"].(map[string]any)
+		if persistence == nil {
+			persistence = map[string]any{}
+		}
+		persistence["size"] = c.deployment.BlobStorageSize()
+		blob["persistence"] = persistence
+	}
+	if len(c.workloadValues) != 0 || c.deployment.UsesDistributedBlob() {
+		if c.cnpg != nil && len(c.cnpg.NodeNames) > 1 {
+			placement, _ := values["placement"].(map[string]any)
+			if placement == nil {
+				placement = map[string]any{}
+			}
+			placement["replicaNodes"] = c.cnpg.NodeNames
+			values["placement"] = placement
+		}
 	}
 	rendered, err := yaml.Marshal(values)
 	if err != nil {

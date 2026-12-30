@@ -91,6 +91,12 @@ const (
 	// appliance workload.
 	PrivateServiceDirMode = os.FileMode(0o700)
 
+	// Retained node-local provider volumes are separate from singleton data.
+	HAMessagingDataDir   = "/data/zon/message-broker-ha"
+	HABlobStorageDataDir = "/data/zon/blob-storage-ha"
+	// The dedicated clustered broker volumes use their own service identity.
+	MessageBrokerDirOwnerUID = 10032
+
 	// APIServerLogDir is the host-visible api-server (control-plane) log
 	// directory under the shared appliance log tree.
 	APIServerLogDir = "/data/zon/logs/api-server"

@@ -111,10 +111,76 @@ func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Co
 				return fmt.Errorf("deployment config: verified chart does not support CNPG")
 			}
 		}
+		if config.UsesMultipleReplicas() || config.UsesDistributedBlob() {
+			var placement struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			}
+			if err := json.Unmarshal(schema.Properties["placement"], &placement); err != nil || len(placement.Properties["replicaNodes"]) == 0 {
+				return fmt.Errorf("deployment config: verified chart does not support distributed application replicas")
+			}
+		}
+		for _, feature := range []struct {
+			enabled        bool
+			section, field string
+		}{
+			{config.UsesClusteredMessaging(), "messaging", "replicas"},
+			{config.UsesDistributedBlob(), "blobStorage", "distributed"},
+		} {
+			if feature.enabled {
+				var section struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+				}
+				if err := json.Unmarshal(schema.Properties[feature.section], &section); err != nil || len(section.Properties[feature.field]) == 0 {
+					return fmt.Errorf("deployment config: verified chart does not support %s HA", feature.section)
+				}
+			}
+		}
 		if len(config.Workloads) == 0 || len(schema.Properties["workloads"]) != 0 {
 			return nil
 		}
 		break
 	}
 	return fmt.Errorf("deployment config: verified chart does not support workload overrides")
+}
+
+// RequireBrokerHA checks the signed broker chart before setting clustered values.
+func RequireBrokerHA(chartPath string) error {
+	file, err := os.Open(chartPath)
+	if err != nil {
+		return fmt.Errorf("deployment config: open signed broker chart: %w", err)
+	}
+	defer file.Close()
+	compressed, err := gzip.NewReader(file)
+	if err != nil {
+		return err
+	}
+	defer compressed.Close()
+	archive := tar.NewReader(compressed)
+	for {
+		header, err := archive.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		parts := strings.Split(header.Name, "/")
+		if len(parts) != 2 || parts[1] != "values.schema.json" || header.Typeflag != tar.TypeReg {
+			continue
+		}
+		if header.Size > 1024*1024 {
+			return fmt.Errorf("deployment config: broker chart schema exceeds 1 MiB")
+		}
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if err := json.NewDecoder(archive).Decode(&schema); err != nil {
+			return err
+		}
+		if len(schema.Properties["clustered"]) != 0 {
+			return nil
+		}
+		break
+	}
+	return fmt.Errorf("deployment config: verified broker chart does not support clustered NATS")
 }

@@ -550,6 +550,9 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if bootstrapMode == BootstrapRestoreConfig && len(opts.BootstrapConfigurationPayload) == 0 {
 		return nil, checks, fmt.Errorf("install: bootstrap mode %q requires a verified configuration archive payload", bootstrapMode)
 	}
+	if bootstrapMode == BootstrapRestoreRecoverySet && (opts.Deployment.UsesDistributedBlob() || opts.Deployment.UsesClusteredMessaging()) {
+		return nil, checks, fmt.Errorf("install: clustered infrastructure recovery migration requires a qualified logical restore")
+	}
 	if bootstrapMode == BootstrapRestoreRecoverySet && strings.TrimSpace(opts.BootstrapDatabaseRestorePath) == "" {
 		return nil, checks, fmt.Errorf("install: bootstrap mode %q requires a verified PostgreSQL logical artifact", bootstrapMode)
 	}
@@ -563,6 +566,12 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	if opts.Deployment == nil && existing != nil {
 		opts.Deployment = existing.Deployment
 	}
+	if existing != nil && existing.Deployment.InfrastructurePolicy() != opts.Deployment.InfrastructurePolicy() {
+		return nil, checks, fmt.Errorf("install: changing stateful infrastructure requires a qualified logical migration")
+	}
+	if bootstrapMode == BootstrapRestoreRecoverySet && opts.Deployment.InfrastructurePolicy() != "" {
+		return nil, checks, fmt.Errorf("install: clustered infrastructure recovery migration requires a qualified logical restore")
+	}
 	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
 		return nil, checks, err
 	}
@@ -575,7 +584,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	}
 	if cnpg != nil {
 		staged, err := clustertopology.LoadBootstrapState(filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json"))
-		if err != nil || staged == nil || staged.CNPGStorageSize != cnpg.StorageSize {
+		if err != nil || staged == nil || staged.CNPGStorageSize != cnpg.StorageSize || staged.InfrastructurePolicy != opts.Deployment.InfrastructurePolicy() {
 			return nil, checks, fmt.Errorf("install: CNPG requires inventory-bound local volume preparation during server staging")
 		}
 	}
@@ -1414,13 +1423,17 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, failInstall(err, cleanupOnFailure())
 		}
 	}
+	if err := PrepareInfrastructureStorage(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, cnpg); err != nil {
+		return nil, checks, failInstall(err, cleanupOnFailure())
+	}
 	set1Releases := []helm.ChartRelease{aceInfraRelease}
 	if resolved.MessageBrokerChartPath != "" {
-		set1Releases = append(set1Releases, helm.ChartRelease{
-			Name:      messageBrokerReleaseName,
-			ChartPath: resolved.MessageBrokerChartPath,
-			Namespace: messageBrokerNamespace,
-		})
+		broker, cleanup, err := BrokerRelease(resolved, opts.Deployment, cnpg)
+		if err != nil {
+			return nil, checks, failInstall(err, cleanupOnFailure())
+		}
+		defer cleanup()
+		set1Releases = append(set1Releases, broker)
 	}
 	for _, rel := range set1Releases {
 		result := applyFreshRelease(ctx, o.HelmRun, opts.KubeconfigPath, applier, rel)
@@ -1428,7 +1441,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		// Preserve the CNPG Cluster and its PVC bindings across interrupted
 		// installs. Reapplying the same release is the supported retry path.
 		rollback := result.rollback
-		if cnpg != nil && rel.Name == aceInfraRelease.Name {
+		if (cnpg != nil && rel.Name == aceInfraRelease.Name) || (opts.Deployment.UsesClusteredMessaging() && rel.Name == messageBrokerReleaseName) {
 			rollback = nil
 		}
 		if result.err != nil {
@@ -1439,7 +1452,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 	}
 
-	ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready")
+	ready, waitErr := WaitBlobProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment)
 	checks = append(checks, ready)
 	if waitErr != nil {
 		blobDiag := aceInfraRelease
@@ -1471,7 +1484,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 	}
 	if resolved.MessageBrokerChartPath != "" {
-		ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, messageBrokerNamespace, "message-broker", "message-broker-ready")
+		ready, waitErr = WaitBrokerProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment)
 		checks = append(checks, ready)
 		if waitErr != nil {
 			brokerDiag := helm.ChartRelease{
@@ -1786,6 +1799,11 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, appsDiag)...)
 			return nil, checks, failInstall(fmt.Errorf("install: wait for %s: %w", wait.deploy, waitErr), cleanupOnFailure())
 		}
+	}
+	replicaChecks, replicaErr := VerifyApplicationReplicaPlacement(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, cnpg)
+	checks = append(checks, replicaChecks...)
+	if replicaErr != nil {
+		return nil, checks, failInstall(replicaErr, cleanupOnFailure())
 	}
 	if resolved.HostEnabled {
 		ready, waitErr = helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.ControlPlaneAppsNamespace, "host-agent", "appliance-host-agent-ready")

@@ -45,9 +45,35 @@
             "storage_size": {"type": "string", "pattern": "^[1-9][0-9]*Gi$"}
           }
         },
+        "messaging": {
+          "type": "object", "additionalProperties": false, "required": ["mode"],
+          "properties": {"mode": {"const": "clustered"}, "storage_size": {"type": "string", "pattern": "^[1-9][0-9]*Gi$"}}
+        },
+        "blob_storage": {
+          "type": "object", "additionalProperties": false, "required": ["mode"],
+          "properties": {"mode": {"const": "distributed"}, "storage_size": {"type": "string", "pattern": "^[1-9][0-9]*Gi$"}}
+        },
         "environment": {"enum": ["lan", "aws"]},
         "workloads": {
           "type": "object",
+          "patternProperties": {
+            "^(controlplane|ui-server|auth-service|application-identity|offering-svc|provider-svc)$": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "replicas": {"type": "integer", "minimum": 1, "maximum": 3},
+                "resources": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["requests", "limits"],
+                  "properties": {
+                    "requests": {"$ref": "#/$defs/deploymentResources"},
+                    "limits": {"$ref": "#/$defs/deploymentResources"}
+                  }
+                }
+              }
+            }
+          },
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,

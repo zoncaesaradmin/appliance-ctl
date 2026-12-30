@@ -102,3 +102,40 @@ func TestWorkloadOverridesRequireVerifiedChartSupport(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDistributedReplicaValuesPreserveInventoryAndPrime(t *testing.T) {
+	cfg := completeValuesConfig()
+	cfg.Deployment, _ = deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","workloads":{"ui-server":{"replicas":2}}}`)
+	cfg.CNPG = &productconfig.CNPGValues{Instances: 3, NodeNames: []string{"server-a", "server-b", "server-c"}, StorageSize: "24Gi"}
+	rendered, err := productconfig.RenderValues([]byte("{}"), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(path, rendered, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := productconfig.InjectPlacementNodeName(path, "server-a"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Placement struct {
+			NodeName     string   `yaml:"nodeName"`
+			ReplicaNodes []string `yaml:"replicaNodes"`
+		} `yaml:"placement"`
+	}
+	if err := yaml.Unmarshal(data, &values); err != nil {
+		t.Fatal(err)
+	}
+	if values.Placement.NodeName != "server-a" || len(values.Placement.ReplicaNodes) != 3 {
+		t.Fatalf("placement lost: %+v", values.Placement)
+	}
+	cfg.CNPG.NodeNames = []string{"server-a"}
+	if _, err := productconfig.RenderValues([]byte("{}"), cfg); err == nil {
+		t.Fatal("accepted undersized inventory")
+	}
+}

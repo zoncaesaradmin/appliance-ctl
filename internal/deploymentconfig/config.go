@@ -15,6 +15,8 @@ const DefaultProfile = "single-node-postgres-v1"
 const CNPGProfile = "cnpg-postgres-v1"
 const CNPGK3sVersion = "v1.36.8+k3s1"
 const CNPGStorageClass = "zon-local-ha"
+const MessagingStorageClass = "zon-nats-ha"
+const BlobStorageClass = "zon-blob-ha"
 
 // Config is independent of product capabilities. A release supplies the chart
 // defaults; the operator supplies only the overrides it intends to apply.
@@ -23,12 +25,52 @@ type Config struct {
 	Profile     string              `json:"profile,omitempty"`
 	Environment string              `json:"environment,omitempty"`
 	Database    *Database           `json:"database,omitempty"`
+	Messaging   *Infrastructure     `json:"messaging,omitempty"`
+	BlobStorage *Infrastructure     `json:"blob_storage,omitempty"`
 	Workloads   map[string]Workload `json:"workloads,omitempty"`
 }
 
 type Database struct {
 	StorageClass string `json:"storage_class,omitempty"`
 	StorageSize  string `json:"storage_size,omitempty"`
+}
+
+// Infrastructure selects a stateful provider layout and capacity per member.
+// The three-server inventory determines membership and replication.
+type Infrastructure struct {
+	Mode        string `json:"mode"`
+	StorageSize string `json:"storage_size,omitempty"`
+}
+
+func (c *Config) UsesClusteredMessaging() bool {
+	return c != nil && c.Messaging != nil && c.Messaging.Mode == "clustered"
+}
+func (c *Config) UsesDistributedBlob() bool {
+	return c != nil && c.BlobStorage != nil && c.BlobStorage.Mode == "distributed"
+}
+func (c *Config) MessagingStorageSize() string {
+	if c.UsesClusteredMessaging() && c.Messaging.StorageSize != "" {
+		return c.Messaging.StorageSize
+	}
+	return "2Gi"
+}
+func (c *Config) BlobStorageSize() string {
+	if c.UsesDistributedBlob() && c.BlobStorage.StorageSize != "" {
+		return c.BlobStorage.StorageSize
+	}
+	return "100Gi"
+}
+
+// InfrastructurePolicy binds the retained storage layout to a staged node.
+func (c *Config) InfrastructurePolicy() string {
+	var parts []string
+	if c.UsesClusteredMessaging() {
+		parts = append(parts, "nats:"+c.MessagingStorageSize())
+	}
+	if c.UsesDistributedBlob() {
+		parts = append(parts, "blob:"+c.BlobStorageSize())
+	}
+	return strings.Join(parts, ",")
 }
 
 func (c *Config) UsesCNPG() bool {
@@ -129,15 +171,38 @@ func (c *Config) Validate() error {
 	} else if c.Database != nil {
 		return fmt.Errorf("deployment config: database options require %s", CNPGProfile)
 	}
+	for _, provider := range []struct {
+		name, mode, size string
+		config           *Infrastructure
+	}{
+		{"messaging", "clustered", c.MessagingStorageSize(), c.Messaging},
+		{"blob_storage", "distributed", c.BlobStorageSize(), c.BlobStorage},
+	} {
+		if provider.config == nil {
+			continue
+		}
+		if !c.UsesCNPG() || provider.config.Mode != provider.mode {
+			return fmt.Errorf("deployment config: %s requires mode %s with %s", provider.name, provider.mode, CNPGProfile)
+		}
+		if _, err := quantity(Quantity(provider.size), storageQuantity, map[string]uint64{"Gi": 1 << 30}); err != nil {
+			return fmt.Errorf("deployment config: %s storage_size must be a positive Gi quantity", provider.name)
+		}
+	}
+	if c.Replicas("controlplane") > 1 && !(c.UsesClusteredMessaging() && c.UsesDistributedBlob()) {
+		return fmt.Errorf("deployment config: multiple controlplane replicas require clustered messaging and distributed blob storage")
+	}
 	for name, workload := range c.Workloads {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("deployment config: workload ID is required")
 		}
-		// The existing product is still qualified for singleton application
-		// workloads. Chart values carry the same guard until each workload's
-		// shared-state and placement contract is qualified.
-		if workload.Replicas != nil && *workload.Replicas != 1 {
-			return fmt.Errorf("deployment config: workload %q currently supports one replica", name)
+		if workload.Replicas != nil {
+			limit := 1
+			if c.UsesCNPG() && scalableWorkload(name) {
+				limit = 3
+			}
+			if *workload.Replicas < 1 || *workload.Replicas > limit {
+				return fmt.Errorf("deployment config: workload %q supports 1 to %d replicas for the selected deployment profile", name, limit)
+			}
 		}
 		if workload.Resources != nil {
 			if err := workload.Resources.validate(); err != nil {
@@ -146,6 +211,51 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// scalableWorkload is the currently qualified application HA set. Keep it in
+// sync with the signed chart and installed-state schemas.
+func scalableWorkload(name string) bool {
+	switch name {
+	case "controlplane", "ui-server", "auth-service", "application-identity", "provider-svc", "offering-svc":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Config) Replicas(name string) int {
+	if c != nil && c.Workloads[name].Replicas != nil {
+		return *c.Workloads[name].Replicas
+	}
+	return 1
+}
+
+func (c *Config) ValidateReplicaCapacity(nodes int) error {
+	if c == nil {
+		return nil
+	}
+	if (c.UsesClusteredMessaging() || c.UsesDistributedBlob()) && nodes != 3 {
+		return fmt.Errorf("deployment config: clustered infrastructure requires exactly three enrolled servers")
+	}
+	for name := range c.Workloads {
+		if c.Replicas(name) > nodes {
+			return fmt.Errorf("deployment config: workload %q requests %d replicas but the inventory has %d servers", name, c.Replicas(name), nodes)
+		}
+	}
+	return nil
+}
+
+func (c *Config) UsesMultipleReplicas() bool {
+	if c == nil {
+		return false
+	}
+	for name := range c.Workloads {
+		if c.Replicas(name) > 1 {
+			return true
+		}
+	}
+	return false
 }
 
 var storageQuantity = regexp.MustCompile(`^([1-9][0-9]*)(Gi)$`)

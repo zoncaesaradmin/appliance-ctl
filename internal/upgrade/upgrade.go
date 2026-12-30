@@ -214,6 +214,12 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment); err != nil {
 		return nil, checks, err
 	}
+	if installed.Deployment.UsesClusteredMessaging() != opts.Deployment.UsesClusteredMessaging() ||
+		installed.Deployment.UsesDistributedBlob() != opts.Deployment.UsesDistributedBlob() ||
+		installed.Deployment.MessagingStorageSize() != opts.Deployment.MessagingStorageSize() ||
+		installed.Deployment.BlobStorageSize() != opts.Deployment.BlobStorageSize() {
+		return nil, checks, fmt.Errorf("upgrade: changing stateful infrastructure layouts or capacities requires a qualified logical migration")
+	}
 	if installed.Deployment.UsesCNPG() != opts.Deployment.UsesCNPG() {
 		return nil, checks, fmt.Errorf("upgrade: changing PostgreSQL providers requires an explicit verified recovery migration")
 	}
@@ -1181,6 +1187,10 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				return nil, checks, failErr
 			}
 		}
+		if err := install.PrepareInfrastructureStorage(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, cnpg); err != nil {
+			rollbackChecks, failErr := failUpgrade(err, rollback)
+			return nil, append(checks, rollbackChecks...), failErr
+		}
 		if err := applyRelease(aceInfraRelease, "ace-infra release"); err != nil {
 			rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
 				_ = cleanupPrepared()
@@ -1190,11 +1200,13 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, failErr
 		}
 		if resolved.MessageBrokerChartPath != "" {
-			if err := applyRelease(helm.ChartRelease{
-				Name:      messageBrokerReleaseName,
-				ChartPath: resolved.MessageBrokerChartPath,
-				Namespace: messageBrokerNamespace,
-			}, "message broker"); err != nil {
+			broker, cleanup, err := install.BrokerRelease(resolved, opts.Deployment, cnpg)
+			if err != nil {
+				rollbackChecks, failErr := failUpgrade(err, rollback)
+				return nil, append(checks, rollbackChecks...), failErr
+			}
+			defer cleanup()
+			if err := applyRelease(broker, "message broker"); err != nil {
 				rollbackChecks, failErr := failUpgrade(err, func() []evidence.Check {
 					_ = cleanupPrepared()
 					return rollback()
@@ -1203,7 +1215,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				return nil, checks, failErr
 			}
 		}
-		ready, waitErr := helm.WaitDeploymentAvailable(ctx, o.HelmRun, opts.KubeconfigPath, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready")
+		ready, waitErr := install.WaitBlobProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment)
 		checks = append(checks, ready)
 		if waitErr != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for blob storage: %w", waitErr), func() []evidence.Check {
@@ -1238,7 +1250,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			}
 		}
 		if resolved.MessageBrokerChartPath != "" {
-			ready, waitErr = helm.WaitStatefulSetAvailable(ctx, o.HelmRun, opts.KubeconfigPath, messageBrokerNamespace, "message-broker", "message-broker-ready")
+			ready, waitErr = install.WaitBrokerProvider(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment)
 			checks = append(checks, ready)
 			if waitErr != nil {
 				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for message broker: %w", waitErr), func() []evidence.Check {
@@ -1784,6 +1796,13 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			checks = append(checks, rollbackChecks...)
 			return nil, checks, failErr
 		}
+	}
+
+	replicaChecks, replicaErr := install.VerifyApplicationReplicaPlacement(ctx, o.HelmRun, opts.KubeconfigPath, opts.Deployment, cnpg)
+	checks = append(checks, replicaChecks...)
+	if replicaErr != nil {
+		rollbackChecks, failErr := failUpgrade(replicaErr, rollback)
+		return nil, append(checks, rollbackChecks...), failErr
 	}
 
 	// Optional releases follow the same application readiness gate as fresh

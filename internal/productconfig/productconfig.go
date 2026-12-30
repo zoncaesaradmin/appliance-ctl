@@ -366,7 +366,12 @@ func InjectPlacementNodeName(valuesPath, nodeName string) error {
 	if values == nil {
 		values = map[string]any{}
 	}
-	values["placement"] = map[string]any{"nodeName": nodeName}
+	placement, _ := values["placement"].(map[string]any)
+	if placement == nil {
+		placement = map[string]any{}
+	}
+	placement["nodeName"] = nodeName
+	values["placement"] = placement
 	rendered, err := yaml.Marshal(values)
 	if err != nil {
 		return fmt.Errorf("product config: render placement values: %w", err)

@@ -52,6 +52,17 @@ func SelectCNPG(resolved *Resolved, config *deploymentconfig.Config, inventoryPa
 	if err != nil {
 		return nil, err
 	}
+	if err := config.ValidateReplicaCapacity(len(inventory.Nodes)); err != nil {
+		return nil, err
+	}
+	if config.UsesClusteredMessaging() {
+		if !isMessageBrokerImageReference(resolved.MessageBrokerImageReference) {
+			return nil, fmt.Errorf("clustered NATS requires a signed broker image")
+		}
+		if err := productconfig.RequireBrokerHA(resolved.MessageBrokerChartPath); err != nil {
+			return nil, err
+		}
+	}
 	resolved.CNPGEnabled = true
 	return &CNPGSelection{Inventory: inventory, StorageSize: config.DatabaseStorageSize(),
 		Image: resolved.CNPGPostgresImageReference, OperatorImage: resolved.CNPGOperatorImageReference,
@@ -64,10 +75,12 @@ func (c *CNPGSelection) Values() *productconfig.CNPGValues {
 	}
 	// K3s config is inventory-bound and uses the fixed service CIDR.
 	apiCIDRs := []string{netip.MustParsePrefix(k3s.DefaultServiceCIDR).Addr().Next().String() + "/32"}
+	nodeNames := make([]string, 0, len(c.Inventory.Nodes))
 	for _, node := range c.Inventory.Nodes {
 		apiCIDRs = append(apiCIDRs, node.Address+"/32")
+		nodeNames = append(nodeNames, node.Name)
 	}
-	return &productconfig.CNPGValues{ImageReference: c.Image, Instances: len(c.Inventory.Nodes), StorageSize: c.StorageSize, APIServerCIDRs: apiCIDRs}
+	return &productconfig.CNPGValues{ImageReference: c.Image, Instances: len(c.Inventory.Nodes), StorageSize: c.StorageSize, APIServerCIDRs: apiCIDRs, NodeNames: nodeNames}
 }
 
 func (c *CNPGSelection) StorageSizeOrEmpty() string {
@@ -90,18 +103,22 @@ func (o *Orchestrator) prepareCNPGHostDirectory() error {
 // corresponding owned directory on each server. Kubernetes binds each instance
 // to the volume on its scheduled node; no shared hostPath or dynamic deletion.
 func PrepareCNPGStorage(ctx context.Context, run cli.Runner, kubeconfig string, c *CNPGSelection) error {
+	return prepareRetainedLocalStorage(ctx, run, kubeconfig, c.Inventory, deploymentconfig.CNPGStorageClass, "zon-cnpg-", CNPGClusterName, hostdirs.CNPGDatabaseDataDir, c.StorageSize)
+}
+
+func prepareRetainedLocalStorage(ctx context.Context, run cli.Runner, kubeconfig string, inventory clustertopology.Inventory, storageClass, prefix, label, path, size string) error {
 	items := []any{map[string]any{
 		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
-		"metadata":    map[string]any{"name": deploymentconfig.CNPGStorageClass},
+		"metadata":    map[string]any{"name": storageClass},
 		"provisioner": "kubernetes.io/no-provisioner", "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Retain",
 	}}
-	for _, node := range c.Inventory.Nodes {
+	for _, node := range inventory.Nodes {
 		items = append(items, map[string]any{
 			"apiVersion": "v1", "kind": "PersistentVolume",
-			"metadata": map[string]any{"name": "zon-cnpg-" + node.Name, "labels": map[string]string{"app.kubernetes.io/name": CNPGClusterName}},
-			"spec": map[string]any{"capacity": map[string]string{"storage": c.StorageSize},
-				"accessModes": []string{"ReadWriteOnce"}, "persistentVolumeReclaimPolicy": "Retain", "storageClassName": deploymentconfig.CNPGStorageClass,
-				"local": map[string]string{"path": hostdirs.CNPGDatabaseDataDir},
+			"metadata": map[string]any{"name": prefix + node.Name, "labels": map[string]string{"app.kubernetes.io/name": label}},
+			"spec": map[string]any{"capacity": map[string]string{"storage": size},
+				"accessModes": []string{"ReadWriteOnce"}, "persistentVolumeReclaimPolicy": "Retain", "storageClassName": storageClass,
+				"local": map[string]string{"path": path},
 				"nodeAffinity": map[string]any{"required": map[string]any{"nodeSelectorTerms": []any{
 					map[string]any{"matchExpressions": []any{map[string]any{"key": "kubernetes.io/hostname", "operator": "In", "values": []string{node.Name}}}},
 				}}},
@@ -112,7 +129,7 @@ func PrepareCNPGStorage(ctx context.Context, run cli.Runner, kubeconfig string, 
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp("", "zon-cnpg-storage-*.json")
+	file, err := os.CreateTemp("", "zon-local-storage-*.json")
 	if err != nil {
 		return err
 	}
@@ -166,6 +183,109 @@ func CNPGOperatorRelease(c *CNPGSelection) (helm.ChartRelease, func(), error) {
 		return helm.ChartRelease{}, nil, err
 	}
 	return helm.ChartRelease{Name: CNPGReleaseName, ChartPath: c.OperatorChart, Namespace: CNPGNamespace, ValuesPath: file.Name(), NamespaceLabels: helm.RestrictedNamespaceLabels()}, cleanup, nil
+}
+
+// VerifyApplicationReplicaPlacement proves the requested application count and
+// distinct ready hosts after the rollout. The ordinary readiness gate still
+// applies to singleton workloads and to infrastructure.
+func VerifyApplicationReplicaPlacement(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, c *CNPGSelection) ([]evidence.Check, error) {
+	if !config.UsesMultipleReplicas() && !config.UsesClusteredMessaging() && !config.UsesDistributedBlob() {
+		return nil, nil
+	}
+	if c == nil {
+		return nil, fmt.Errorf("application replica verification requires the validated server inventory")
+	}
+	allowed := map[string]bool{}
+	for _, node := range c.Inventory.Nodes {
+		allowed[node.Name] = true
+	}
+	workloads := []struct{ name, deployment, namespace, kind string }{
+		{"controlplane", "controlplane", "ace-control", "deployment"},
+		{"ui-server", "ui-server", productconfig.ControlPlaneAppsNamespace, "deployment"},
+		{"auth-service", "auth-service", productconfig.ApplicationCoreNamespace, "deployment"},
+		{"application-identity", "identity", productconfig.ControlPlaneAppsNamespace, "deployment"},
+		{"provider-svc", "provider-svc", productconfig.ControlPlaneAppsNamespace, "deployment"},
+		{"offering-svc", "offering-svc", productconfig.ControlPlaneAppsNamespace, "deployment"},
+		{"message-broker", "message-broker", productconfig.InfrastructureNamespace, "statefulset"},
+		{"blob-storage", "blob-storage", productconfig.InfrastructureNamespace, "statefulset"},
+	}
+	var checks []evidence.Check
+	for _, workload := range workloads {
+		count := config.Replicas(workload.name)
+		if workload.name == "message-broker" && config.UsesClusteredMessaging() {
+			count = 3
+		}
+		if workload.name == "blob-storage" && config.UsesDistributedBlob() {
+			count = 3
+		}
+		if count == 1 {
+			continue
+		}
+		check := evidence.Check{ID: workload.name + "-replica-placement", Category: "chart", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+		verify := func() error {
+			base := []string{"--kubeconfig", kubeconfig, "--namespace", workload.namespace}
+			if _, err := run(ctx, "kubectl", append(append([]string{}, base...), "rollout", "status", workload.kind+"/"+workload.deployment, "--timeout=120s")...); err != nil {
+				return err
+			}
+			actual, err := run(ctx, "kubectl", append(append([]string{}, base...), "get", workload.kind, workload.deployment, "-o", "jsonpath={.spec.replicas}")...)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(actual) != fmt.Sprint(count) {
+				return fmt.Errorf("deployment requests %q replicas (expected %d)", actual, count)
+			}
+			out, err := run(ctx, "kubectl", append(append([]string{}, base...), "get", "pods", "-l", "app.kubernetes.io/name="+workload.deployment, "-o", "json")...)
+			if err != nil {
+				return err
+			}
+			var pods struct {
+				Items []struct {
+					Metadata struct {
+						DeletionTimestamp *string `json:"deletionTimestamp"`
+					} `json:"metadata"`
+					Spec struct {
+						NodeName string `json:"nodeName"`
+					} `json:"spec"`
+					Status struct {
+						Conditions []struct{ Type, Status string } `json:"conditions"`
+					} `json:"status"`
+				} `json:"items"`
+			}
+			if err := json.Unmarshal([]byte(out), &pods); err != nil {
+				return err
+			}
+			seen := map[string]bool{}
+			for _, pod := range pods.Items {
+				if pod.Metadata.DeletionTimestamp != nil {
+					continue
+				}
+				ready := false
+				for _, condition := range pod.Status.Conditions {
+					if condition.Type == "Ready" && condition.Status == "True" {
+						ready = true
+					}
+				}
+				if !ready {
+					continue
+				}
+				if !allowed[pod.Spec.NodeName] || seen[pod.Spec.NodeName] {
+					return fmt.Errorf("ready replicas are not on distinct verified servers")
+				}
+				seen[pod.Spec.NodeName] = true
+			}
+			if len(seen) != count {
+				return fmt.Errorf("%d ready replicas on distinct servers (expected %d)", len(seen), count)
+			}
+			return nil
+		}
+		if err := verify(); err != nil {
+			check.Status, check.Message = evidence.StatusFail, err.Error()
+			return append(checks, check), fmt.Errorf("verify %s replica placement: %w", workload.name, err)
+		}
+		check.Status, check.Message = evidence.StatusPass, fmt.Sprintf("%d ready replicas on distinct verified servers", count)
+		checks = append(checks, check)
+	}
+	return checks, nil
 }
 
 // EnsureCNPGCoreDNS gives the synchronous database a DNS endpoint on every
