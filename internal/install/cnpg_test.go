@@ -109,10 +109,23 @@ func TestWaitCNPGRequiresDistinctReadyNodes(t *testing.T) {
 	}}
 	thirdNode := "node-c"
 	leaseApplied := true
+	walRetryApplied := true
+	checkedPods := make(map[string]bool)
 	run := func(_ context.Context, _ string, args ...string) (string, error) {
 		joined := strings.Join(args, " ")
 		if strings.Contains(joined, " wait --for=jsonpath={.spec.leaseDurationSeconds}=10 lease/platform-postgres-ha") && !leaseApplied {
 			return "", fmt.Errorf("primary still holds its old lease")
+		}
+		if strings.Contains(joined, "SHOW wal_retrieve_retry_interval") {
+			for _, name := range []string{"platform-postgres-ha-1", "platform-postgres-ha-2", "platform-postgres-ha-3"} {
+				if strings.Contains(joined, " exec "+name+" ") {
+					checkedPods[name] = true
+				}
+			}
+			if !walRetryApplied {
+				return "5s", nil
+			}
+			return "2s", nil
 		}
 		if strings.Contains(joined, " get cluster.") {
 			return `{"spec":{"instances":3},"status":{"readyInstances":3,"currentPrimary":"platform-postgres-ha-1"}}`, nil
@@ -129,6 +142,16 @@ func TestWaitCNPGRequiresDistinctReadyNodes(t *testing.T) {
 	if _, err := WaitPostgresProvider(context.Background(), run, "kubeconfig", Resolved{}, selected); err != nil {
 		t.Fatal(err)
 	}
+	if len(checkedPods) != 3 {
+		t.Fatalf("WAL retry policy was not checked on all three instances: %v", checkedPods)
+	}
+	walRetryApplied = false
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := WaitPostgresProvider(ctx, run, "kubeconfig", Resolved{}, selected); err == nil || !strings.Contains(err.Error(), "WAL retry") {
+		t.Fatalf("CNPG readiness accepted an unapplied WAL retry policy: %v", err)
+	}
+	walRetryApplied = true
 	leaseApplied = false
 	if _, err := WaitPostgresProvider(context.Background(), run, "kubeconfig", Resolved{}, selected); err == nil {
 		t.Fatal("CNPG readiness accepted an unapplied recovery lease")

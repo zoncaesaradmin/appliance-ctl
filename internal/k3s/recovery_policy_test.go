@@ -24,7 +24,7 @@ func TestRecoveryPolicyDropIns(t *testing.T) {
 		paths := k3s.RecoveryPolicyPaths(config, unit, dataDir)
 		if enabled {
 			configBytes, err := os.ReadFile(paths[0])
-			if err != nil || !strings.Contains(string(configBytes), "node-monitor-grace-period=20s") || !strings.Contains(string(configBytes), "node-monitor-period=2s") || !strings.Contains(string(configBytes), "leader-elect-lease-duration=10s") || !strings.Contains(string(configBytes), "leader-elect-renew-deadline=7s") || !strings.Contains(string(configBytes), "leader-elect-retry-period=2s") {
+			if err != nil || !strings.Contains(string(configBytes), "node-monitor-grace-period=18s") || !strings.Contains(string(configBytes), "node-monitor-period=2s") || !strings.Contains(string(configBytes), "leader-elect-lease-duration=8s") || !strings.Contains(string(configBytes), "leader-elect-renew-deadline=5s") || !strings.Contains(string(configBytes), "leader-elect-retry-period=1s") {
 				t.Fatalf("unexpected controller config: %s %v", configBytes, err)
 			}
 			unitBytes, err := os.ReadFile(paths[1])
@@ -32,7 +32,7 @@ func TestRecoveryPolicyDropIns(t *testing.T) {
 				t.Fatalf("unexpected unit config: %s %v", unitBytes, err)
 			}
 			kubeletBytes, err := os.ReadFile(paths[2])
-			if err != nil || !strings.Contains(string(kubeletBytes), "nodeLeaseDurationSeconds: 20") || !strings.Contains(string(kubeletBytes), "nodeStatusUpdateFrequency: 5s") || !strings.Contains(string(kubeletBytes), "nodeStatusReportFrequency: 5m") {
+			if err != nil || !strings.Contains(string(kubeletBytes), "nodeLeaseDurationSeconds: 16") || !strings.Contains(string(kubeletBytes), "nodeStatusUpdateFrequency: 4s") || !strings.Contains(string(kubeletBytes), "nodeStatusReportFrequency: 5m") {
 				t.Fatalf("unexpected kubelet config: %s %v", kubeletBytes, err)
 			}
 		} else {

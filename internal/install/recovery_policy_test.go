@@ -31,6 +31,33 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 	dataDir := filepath.Join(root, "data")
 	checkedProviders, restarts, reloads := 0, 0, 0
 	leaseTime := time.Now().UTC()
+	leaseDuration := 20
+	if err := k3s.WriteRecoveryPolicy(configPath, unitPath, dataDir, true); err != nil {
+		t.Fatal(err)
+	}
+	paths := k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)
+	for _, file := range []struct {
+		path string
+		old  *strings.Replacer
+	}{
+		{paths[0], strings.NewReplacer("leader-elect-lease-duration=8s", "leader-elect-lease-duration=10s", "leader-elect-renew-deadline=5s", "leader-elect-renew-deadline=7s", "leader-elect-retry-period=1s", "leader-elect-retry-period=2s", "node-monitor-grace-period=18s", "node-monitor-grace-period=20s")},
+		{paths[2], strings.NewReplacer("nodeLeaseDurationSeconds: 16", "nodeLeaseDurationSeconds: 20", "nodeStatusUpdateFrequency: 4s", "nodeStatusUpdateFrequency: 5s")},
+	} {
+		data, err := os.ReadFile(file.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file.path, []byte(file.old.Replace(string(data))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renewLease := func() {
+		leaseTime = leaseTime.Add(time.Second)
+		leaseDuration = 40
+		if data, err := os.ReadFile(paths[2]); err == nil && strings.Contains(string(data), "nodeLeaseDurationSeconds: 16") {
+			leaseDuration = k3s.RecoveryNodeLeaseSeconds
+		}
+	}
 	run := func(_ context.Context, _ string, args ...string) (string, error) {
 		command := strings.Join(args, " ")
 		switch {
@@ -39,11 +66,7 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 		case strings.Contains(command, "get nodes -o json"):
 			return string(nodeData), nil
 		case strings.Contains(command, "get lease server-b"):
-			duration := 40
-			if _, err := os.Stat(k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)[2]); err == nil {
-				duration = k3s.RecoveryNodeLeaseSeconds
-			}
-			return fmt.Sprintf(`{"spec":{"renewTime":%q,"leaseDurationSeconds":%d}}`, leaseTime.Format(time.RFC3339Nano), duration), nil
+			return fmt.Sprintf(`{"spec":{"renewTime":%q,"leaseDurationSeconds":%d}}`, leaseTime.Format(time.RFC3339Nano), leaseDuration), nil
 		case strings.Contains(command, "get clusters.postgresql.cnpg.io"):
 			return `{"items":[{"spec":{"instances":3},"status":{"readyInstances":3,"currentPrimary":"platform-postgres-ha-1"}}]}`, nil
 		case strings.Contains(command, "wget -qO- http://127.0.0.1:8222/healthz"):
@@ -66,7 +89,7 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 			t.Fatal(err)
 		}
 		restarts++
-		leaseTime = leaseTime.Add(time.Second)
+		renewLease()
 		return nil
 	}}
 	for _, enabled := range []bool{true, true, false, false} {
@@ -88,7 +111,7 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 		if attempts == 1 {
 			return fmt.Errorf("simulated restart failure")
 		}
-		leaseTime = leaseTime.Add(time.Second)
+		renewLease()
 		return nil
 	}
 	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", false); err == nil {

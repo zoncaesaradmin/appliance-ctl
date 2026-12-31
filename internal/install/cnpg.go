@@ -25,6 +25,7 @@ const CNPGNamespace = "cnpg-system"
 const CNPGReleaseName = "appliance-cnpg"
 const CNPGClusterName = "platform-postgres-ha"
 const cnpgHAPrimaryLeaseSeconds = 10
+const cnpgHAWALRetrieveRetryInterval = "2s"
 
 type CNPGSelection struct {
 	Inventory     clustertopology.Inventory
@@ -491,13 +492,16 @@ func WaitPostgresProvider(ctx context.Context, run cli.Runner, kubeconfig string
 		err = json.Unmarshal([]byte(out), &pods)
 	}
 	nodes := make(map[string]bool)
+	var readyPods []string
 	primaryReady := false
 	if err == nil {
 		for _, pod := range pods.Items {
 			for _, condition := range pod.Status.Conditions {
 				if condition.Type == "Ready" && condition.Status == "True" && c.Inventory.HasNode(pod.Spec.NodeName) {
 					nodes[pod.Spec.NodeName] = true
+					readyPods = append(readyPods, pod.Metadata.Name)
 					primaryReady = primaryReady || pod.Metadata.Name == cluster.Status.CurrentPrimary
+					break
 				}
 			}
 		}
@@ -506,6 +510,28 @@ func WaitPostgresProvider(ctx context.Context, run cli.Runner, kubeconfig string
 		check.Status = evidence.StatusFail
 		check.Message = "CNPG ready instances are not distributed across the validated inventory"
 		return check, fmt.Errorf("%s", check.Message)
+	}
+	if c.FastRecovery {
+		// A Ready condition can precede the configuration reload. Check the
+		// running PostgreSQL setting on every ready inventory instance.
+		if err := waitRecoveryPolicyReady(waitCtx, func(ctx context.Context) error {
+			for _, pod := range readyPods {
+				args := append(append([]string{}, base...), "exec", pod, "-c", "postgres", "--",
+					"env", "PGHOST=/controller/run", "psql", "-U", "postgres", "-d", "postgres", "-qAt", "-c", "SHOW wal_retrieve_retry_interval")
+				out, err := run(ctx, "kubectl", args...)
+				if err != nil {
+					return fmt.Errorf("read WAL retry interval on %s: %w", pod, err)
+				}
+				if got := strings.TrimSpace(out); got != cnpgHAWALRetrieveRetryInterval {
+					return fmt.Errorf("CNPG instance %s WAL retry interval is %q, expected %s", pod, got, cnpgHAWALRetrieveRetryInterval)
+				}
+			}
+			return nil
+		}); err != nil {
+			check.Status = evidence.StatusFail
+			check.Message = fmt.Sprintf("CNPG WAL retry policy: %v", err)
+			return check, fmt.Errorf("%s", check.Message)
+		}
 	}
 	check.Status = evidence.StatusPass
 	check.Message = fmt.Sprintf("CNPG has %d ready instances on distinct inventory nodes and a ready primary", cluster.Status.ReadyInstances)

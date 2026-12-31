@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
@@ -148,6 +149,14 @@ func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Co
 				}
 			}
 		}
+		if config.UsesHAAvailability() {
+			var availability struct {
+				Enum []string `json:"enum"`
+			}
+			if err := json.Unmarshal(schema.Properties["availability"], &availability); err != nil || !slices.Contains(availability.Enum, "ha") {
+				return fmt.Errorf("deployment config: verified chart does not support HA availability recovery policy")
+			}
+		}
 		if config.UsesCNPG() {
 			var databaseSchema struct {
 				Properties struct {
@@ -158,12 +167,6 @@ func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Co
 			}
 			if err := json.Unmarshal(schema.Properties["database"], &databaseSchema); err != nil || len(databaseSchema.Properties.Postgres.Properties["cnpg"]) == 0 {
 				return fmt.Errorf("deployment config: verified chart does not support CNPG")
-			}
-			if config.UsesHAAvailability() {
-				var cnpg struct{ Properties map[string]json.RawMessage }
-				if err := json.Unmarshal(databaseSchema.Properties.Postgres.Properties["cnpg"], &cnpg); err != nil || len(cnpg.Properties["fastRecovery"]) == 0 {
-					return fmt.Errorf("deployment config: verified chart does not support CNPG HA recovery timing")
-				}
 			}
 		}
 		if config.UsesMultipleReplicas() || config.UsesDistributedBlob() {

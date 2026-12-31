@@ -4,8 +4,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
@@ -65,12 +67,20 @@ func TestDeploymentPolicyOverlaysOnlyEnabledWorkloads(t *testing.T) {
 
 func TestWorkloadOverridesRequireVerifiedChartSupport(t *testing.T) {
 	config := &deploymentconfig.Config{Workloads: map[string]deploymentconfig.Workload{"ui-server": {}}}
+	ha, err := deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","availability":"ha","messaging":{"mode":"clustered"},"blob_storage":{"mode":"distributed"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		schema    string
+		config    *deploymentconfig.Config
 		supported bool
+		errorText string
 	}{
-		{`{"properties":{"replicaCount":{}}}`, false},
-		{`{"properties":{"workloads":{"type":"object"}}}`, true},
+		{`{"properties":{"replicaCount":{}}}`, config, false, "workload overrides"},
+		{`{"properties":{"workloads":{"type":"object"}}}`, config, true, ""},
+		{`{"properties":{"database":{"properties":{"postgres":{"properties":{"cnpg":{"properties":{"fastRecovery":{"type":"boolean"}}}}}}}}}`, ha, false, "HA availability recovery policy"},
+		{`{"properties":{"availability":{"enum":["standard"]}}}`, ha, false, "HA availability recovery policy"},
 	} {
 		path := filepath.Join(t.TempDir(), "chart.tgz")
 		file, err := os.Create(path)
@@ -94,7 +104,7 @@ func TestWorkloadOverridesRequireVerifiedChartSupport(t *testing.T) {
 		if err := file.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if err := productconfig.RequireDeploymentChartSupport(path, config); (err == nil) != tc.supported {
+		if err := productconfig.RequireDeploymentChartSupport(path, tc.config); (err == nil) != tc.supported || (err != nil && !strings.Contains(err.Error(), tc.errorText)) {
 			t.Fatalf("support check: %v, supported=%v", err, tc.supported)
 		}
 	}
@@ -141,35 +151,41 @@ func TestDistributedReplicaValuesPreserveInventoryAndPrime(t *testing.T) {
 	}
 }
 
-func TestCNPGRecoveryPolicyUsesAvailability(t *testing.T) {
-	for _, availability := range []string{"standard", "ha"} {
-		t.Run(availability, func(t *testing.T) {
+func TestChartRecoveryPolicyUsesAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		availability string
+		nodes        []string
+	}{{"standard", []string{"server-a"}}, {"standard", []string{"server-a", "server-b", "server-c"}}, {"ha", []string{"server-a", "server-b", "server-c"}}} {
+		t.Run(fmt.Sprintf("%s/%d", tc.availability, len(tc.nodes)), func(t *testing.T) {
 			cfg := completeValuesConfig()
+			selection := `{"profile":"cnpg-postgres-v1","availability":"standard"}`
+			if tc.availability == "ha" {
+				selection = `{"profile":"cnpg-postgres-v1","availability":"ha","messaging":{"mode":"clustered"},"blob_storage":{"mode":"distributed"}}`
+			}
 			var err error
-			cfg.Deployment, err = deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","availability":"` + availability + `","messaging":{"mode":"clustered"},"blob_storage":{"mode":"distributed"}}`)
+			cfg.Deployment, err = deploymentconfig.Parse(selection)
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg.CNPG = &productconfig.CNPGValues{Instances: 3, StorageSize: "24Gi"}
-			cfg.InventoryNodes = []string{"server-a", "server-b", "server-c"}
-			data, err := productconfig.RenderValues([]byte("{}"), cfg)
+			cfg.CNPG = &productconfig.CNPGValues{Instances: len(tc.nodes), StorageSize: "24Gi"}
+			cfg.InventoryNodes = tc.nodes
+			// A base file cannot override the verified deployment's availability.
+			data, err := productconfig.RenderValues([]byte("availability: ha"), cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var values struct {
-				Database struct {
-					Postgres struct {
-						CNPG struct {
-							FastRecovery bool `yaml:"fastRecovery"`
-						} `yaml:"cnpg"`
-					} `yaml:"postgres"`
-				} `yaml:"database"`
+				Availability string `yaml:"availability"`
 			}
 			if err := yaml.Unmarshal(data, &values); err != nil {
 				t.Fatal(err)
 			}
-			if values.Database.Postgres.CNPG.FastRecovery != (availability == "ha") {
-				t.Fatalf("unexpected recovery policy for %s", availability)
+			want := ""
+			if tc.availability == "ha" {
+				want = "ha"
+			}
+			if values.Availability != want {
+				t.Fatalf("unexpected chart availability %q for %s", values.Availability, tc.availability)
 			}
 		})
 	}

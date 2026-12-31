@@ -243,6 +243,11 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 	if values == nil {
 		values = map[string]any{}
 	}
+	// The verified deployment selects the recovery policy once for the chart.
+	delete(values, "availability") // The signed chart supplies the standard default.
+	if c.deployment.UsesHAAvailability() {
+		values["availability"] = "ha"
+	}
 
 	config, _ := values["config"].(map[string]any)
 	if config == nil {
@@ -585,16 +590,12 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		local["offeringDatabase"] = offeringDatabase
 		if c.cnpg != nil {
 			local["enabled"] = false
-			cnpg := map[string]any{
+			postgres["cnpg"] = map[string]any{
 				"enabled": true, "imageReference": c.cnpg.ImageReference,
 				"instances": c.cnpg.Instances, "synchronousStandbys": c.cnpg.Instances / 2,
 				"storageClass": deploymentconfig.CNPGStorageClass, "storageSize": c.cnpg.StorageSize,
 				"apiServerCIDRs": c.cnpg.APIServerCIDRs,
 			}
-			if c.deployment.UsesHAAvailability() {
-				cnpg["fastRecovery"] = true
-			}
-			postgres["cnpg"] = cnpg
 		}
 		postgres["local"] = local
 		database["postgres"] = postgres
