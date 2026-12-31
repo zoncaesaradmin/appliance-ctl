@@ -35,6 +35,7 @@ func TestEnsureTraefikTransferTimeoutsAppliesManifest(t *testing.T) {
 					"entrypoints.websecure.transport",
 					"allowCrossNamespace: true",
 					"kubernetesCRD:",
+					"dialTimeout=3s",
 					"kubernetes.io/hostname: 192-168-1-151",
 				} {
 					if !strings.Contains(text, want) {
@@ -119,7 +120,7 @@ func TestEnsureTraefikTransferTimeoutsEnablesPlaintextHTTP(t *testing.T) {
 func TestReplicatedTraefikPlacement(t *testing.T) {
 	placement := TraefikPlacement{BootstrapNode: "a", Nodes: []string{"a", "b", "c"}, Replicas: 3}
 	manifest := traefikHelmChartConfigManifest(placement)
-	for _, expected := range []string{"replicas: 3", "nodeSelector: {}", `values: ["a","b","c"]`, "requiredDuringSchedulingIgnoredDuringExecution:", "maxSurge: 0", "podDisruptionBudget:", "allowCrossNamespace: true", "externalTrafficPolicy: Local", "internalTrafficPolicy: Local", "dialTimeout=3s"} {
+	for _, expected := range []string{"replicas: 3", "nodeSelector: {}", `values: ["a","b","c"]`, "requiredDuringSchedulingIgnoredDuringExecution:", "maxSurge: 0", "podDisruptionBudget:", "allowCrossNamespace: true", "externalTrafficPolicy: Local", "internalTrafficPolicy: Local", "dialTimeout=750ms"} {
 		if !strings.Contains(manifest, expected) {
 			t.Fatalf("missing %q: %s", expected, manifest)
 		}
@@ -128,7 +129,7 @@ func TestReplicatedTraefikPlacement(t *testing.T) {
 		t.Fatal("replicated ingress still pinned to bootstrap")
 	}
 	singleton := traefikHelmChartConfigManifest(TraefikPlacement{BootstrapNode: "a", Nodes: []string{"a"}, Replicas: 1})
-	if !strings.Contains(singleton, "replicas: 1") || !strings.Contains(singleton, "kubernetes.io/hostname: a") {
+	if !strings.Contains(singleton, "replicas: 1") || !strings.Contains(singleton, "kubernetes.io/hostname: a") || !strings.Contains(singleton, "dialTimeout=3s") {
 		t.Fatalf("incorrect singleton configuration: %s", singleton)
 	}
 
@@ -211,7 +212,11 @@ func TestPinnedTraefikChartRendering(t *testing.T) {
 		if count == len(placement.Nodes) {
 			policy = "Local"
 		}
-		for _, want := range []string{"externalTrafficPolicy: " + policy, "internalTrafficPolicy: " + policy, "--serversTransport.forwardingTimeouts.dialTimeout=3s"} {
+		dialTimeout := "3s"
+		if len(placement.Nodes) > 1 {
+			dialTimeout = "750ms"
+		}
+		for _, want := range []string{"externalTrafficPolicy: " + policy, "internalTrafficPolicy: " + policy, "--serversTransport.forwardingTimeouts.dialTimeout=" + dialTimeout} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("missing %q from rendered chart for %d/%d replicas", want, count, len(placement.Nodes))
 			}

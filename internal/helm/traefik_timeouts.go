@@ -35,7 +35,7 @@ spec:
     additionalArguments:
       # Bound connection establishment to a failed backend without changing
       # response/transfer timeouts or retrying potentially committed writes.
-      - "--serversTransport.forwardingTimeouts.dialTimeout=3s"
+      - "--serversTransport.forwardingTimeouts.dialTimeout=%s"
       - "--entrypoints.web.transport.respondingTimeouts.readTimeout=` + traefikTransferTimeout + `"
       - "--entrypoints.web.transport.respondingTimeouts.writeTimeout=` + traefikTransferTimeout + `"
       - "--entrypoints.web.transport.respondingTimeouts.idleTimeout=` + traefikTransferTimeout + `"
@@ -54,7 +54,13 @@ type TraefikPlacement struct {
 }
 
 func traefikHelmChartConfigManifest(placement TraefikPlacement) string {
-	manifest := traefikHelmChartConfigPrefix
+	dialTimeout := "3s"
+	if len(placement.Nodes) > 1 {
+		// Leave time for a replicated read to retry a reachable backend even
+		// when a failed node remains in the endpoint inventory.
+		dialTimeout = "750ms"
+	}
+	manifest := fmt.Sprintf(traefikHelmChartConfigPrefix, dialTimeout)
 	count := placement.Replicas
 	if count == 0 {
 		count = 1
