@@ -319,7 +319,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		if strings.TrimSpace(opts.ImagePullRegistry.Registry) != "" {
 			return nil, checks, fmt.Errorf("upgrade: coordinated embedded-etcd upgrades do not change the K3s image-pull registry; keep the existing registry configuration unchanged")
 		}
-		if err := install.ReconcileNodeRecoveryPolicy(ctx, o.K3s, o.HelmRun, inventory, resolved.Compatibility.K3sVersion, opts.NodeName, opts.KubeconfigPath, opts.K3sConfigPath, opts.K3sUnitPath, opts.K3sUnitName, opts.Deployment.UsesHAAvailability()); err != nil {
+		if err := install.ReconcileNodeRecoveryPolicy(ctx, o.K3s, o.HelmRun, inventory, resolved.Compatibility.K3sVersion, opts.NodeName, opts.KubeconfigPath, opts.K3sConfigPath, opts.K3sUnitPath, opts.K3sDataDir, opts.K3sUnitName, opts.Deployment.UsesHAAvailability()); err != nil {
 			return nil, checks, err
 		}
 	}

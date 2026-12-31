@@ -24,9 +24,11 @@ import (
 const CNPGNamespace = "cnpg-system"
 const CNPGReleaseName = "appliance-cnpg"
 const CNPGClusterName = "platform-postgres-ha"
+const cnpgHAPrimaryLeaseSeconds = 10
 
 type CNPGSelection struct {
 	Inventory     clustertopology.Inventory
+	FastRecovery  bool
 	StorageSize   string
 	Image         string
 	OperatorImage string
@@ -101,7 +103,7 @@ func SelectCNPG(resolved *Resolved, config *deploymentconfig.Config, inventoryPa
 		}
 	}
 	resolved.CNPGEnabled = true
-	return &CNPGSelection{Inventory: inventory, StorageSize: config.DatabaseStorageSize(),
+	return &CNPGSelection{Inventory: inventory, StorageSize: config.DatabaseStorageSize(), FastRecovery: config.UsesHAAvailability(),
 		Image: resolved.CNPGPostgresImageReference, OperatorImage: resolved.CNPGOperatorImageReference,
 		OperatorChart: resolved.CNPGOperatorChartPath}, nil
 }
@@ -413,6 +415,17 @@ func WaitPostgresProvider(ctx context.Context, run cli.Runner, kubeconfig string
 		check.Status = evidence.StatusFail
 		check.Message = err.Error()
 		return check, err
+	}
+	if c.FastRecovery {
+		// The primary lease is named after the CNPG Cluster. Wait for the
+		// active instance to acquire the revised lease before accepting
+		// Ready status that may still refer to the previous pod revision.
+		args := append(append([]string{}, base...), "wait", fmt.Sprintf("--for=jsonpath={.spec.leaseDurationSeconds}=%d", cnpgHAPrimaryLeaseSeconds), "lease/"+CNPGClusterName, "--timeout=10m")
+		if _, err := run(waitCtx, "kubectl", args...); err != nil {
+			check.Status = evidence.StatusFail
+			check.Message = "CNPG primary lease has not applied the HA recovery timing: " + err.Error()
+			return check, fmt.Errorf("%s", check.Message)
+		}
 	}
 	args = append(append([]string{}, base...), "wait", fmt.Sprintf("--for=jsonpath={.status.readyInstances}=%d", len(c.Inventory.Nodes)), "cluster.postgresql.cnpg.io/"+CNPGClusterName, "--timeout=10m")
 	if _, err := run(waitCtx, "kubectl", args...); err != nil {

@@ -28,6 +28,7 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 	nodeData, _ := json.Marshal(map[string]any{"items": nodes})
 	root := t.TempDir()
 	configPath, unitPath := filepath.Join(root, "config.yaml"), filepath.Join(root, "k3s.service")
+	dataDir := filepath.Join(root, "data")
 	checkedProviders, restarts, reloads := 0, 0, 0
 	leaseTime := time.Now().UTC()
 	run := func(_ context.Context, _ string, args ...string) (string, error) {
@@ -38,7 +39,11 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 		case strings.Contains(command, "get nodes -o json"):
 			return string(nodeData), nil
 		case strings.Contains(command, "get lease server-b"):
-			return fmt.Sprintf(`{"spec":{"renewTime":%q}}`, leaseTime.Format(time.RFC3339Nano)), nil
+			duration := 40
+			if _, err := os.Stat(k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)[2]); err == nil {
+				duration = k3s.RecoveryNodeLeaseSeconds
+			}
+			return fmt.Sprintf(`{"spec":{"renewTime":%q,"leaseDurationSeconds":%d}}`, leaseTime.Format(time.RFC3339Nano), duration), nil
 		case strings.Contains(command, "get clusters.postgresql.cnpg.io"):
 			return `{"items":[{"spec":{"instances":3},"status":{"readyInstances":3,"currentPrimary":"platform-postgres-ha-1"}}]}`, nil
 		case strings.Contains(command, "wget -qO- http://127.0.0.1:8222/healthz"):
@@ -57,7 +62,7 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 		if checkedProviders != (restarts+1)*2-1 {
 			t.Fatalf("restart before provider gate: %d", checkedProviders)
 		}
-		if _, err := os.Stat(k3s.RecoveryPolicyPaths(configPath, unitPath)[0] + ".pending"); err != nil {
+		if _, err := os.Stat(k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)[0] + ".pending"); err != nil {
 			t.Fatal(err)
 		}
 		restarts++
@@ -65,7 +70,7 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 		return nil
 	}}
 	for _, enabled := range []bool{true, true, false, false} {
-		if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, "k3s.service", enabled); err != nil {
+		if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", enabled); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -74,7 +79,7 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 	}
 	// A failed policy removal restores the previous healthy HA setting and
 	// retains a pending receipt for an ordinary release retry.
-	if err := k3s.WriteRecoveryPolicy(configPath, unitPath, true); err != nil {
+	if err := k3s.WriteRecoveryPolicy(configPath, unitPath, dataDir, true); err != nil {
 		t.Fatal(err)
 	}
 	attempts := 0
@@ -86,17 +91,17 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 		leaseTime = leaseTime.Add(time.Second)
 		return nil
 	}
-	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, "k3s.service", false); err == nil {
+	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", false); err == nil {
 		t.Fatal("failed restart was accepted")
 	}
-	changed, err := k3s.RecoveryPolicyChanged(configPath, unitPath, true)
+	changed, err := k3s.RecoveryPolicyChanged(configPath, unitPath, dataDir, true)
 	if err != nil || changed || attempts != 2 {
 		t.Fatalf("previous HA policy not restored: changed=%v attempts=%d err=%v", changed, attempts, err)
 	}
-	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, "k3s.service", false); err != nil {
+	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(k3s.RecoveryPolicyPaths(configPath, unitPath)[0] + ".pending"); !os.IsNotExist(err) {
+	if _, err := os.Stat(k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)[0] + ".pending"); !os.IsNotExist(err) {
 		t.Fatal("successful retry retained pending receipt")
 	}
 }

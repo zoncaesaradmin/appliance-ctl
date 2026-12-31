@@ -21,23 +21,33 @@ import (
 // by the release coordinator. A completed local restart must leave the whole
 // inventory and its current stateful providers ready before another can begin.
 // Policy selection is independent of the inventory size.
-func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runner, inventory clustertopology.Inventory, version, nodeName, kubeconfig, configPath, unitPath, unitName string, enabled bool) error {
-	changed, err := k3s.RecoveryPolicyChanged(configPath, unitPath, enabled)
+func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runner, inventory clustertopology.Inventory, version, nodeName, kubeconfig, configPath, unitPath, dataDir, unitName string, enabled bool) error {
+	changed, err := k3s.RecoveryPolicyChanged(configPath, unitPath, dataDir, enabled)
 	if err != nil {
 		return err
 	}
-	pending := k3s.RecoveryPolicyPaths(configPath, unitPath)[0] + ".pending"
+	pending := k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)[0] + ".pending"
 	_, pendingErr := os.Stat(pending)
 	if pendingErr != nil && !os.IsNotExist(pendingErr) {
 		return pendingErr
 	}
 	if !changed && os.IsNotExist(pendingErr) {
-		return nil
+		if !enabled {
+			return nil
+		}
+		lease, err := readNodeLease(ctx, run, kubeconfig, nodeName)
+		if err != nil {
+			return err
+		}
+		if lease.DurationSeconds == k3s.RecoveryNodeLeaseSeconds {
+			return nil
+		}
+		// The drop-in exists, but the running kubelet has not applied it.
 	}
 	// Capture the previous release-owned drop-ins before a policy revision.
 	// A prior interrupted write has no reliable rollback target, so fall back
 	// to upstream defaults in that case.
-	paths := k3s.RecoveryPolicyPaths(configPath, unitPath)
+	paths := k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)
 	previousContents := make([][]byte, len(paths))
 	if os.IsNotExist(pendingErr) {
 		for i, path := range paths {
@@ -77,7 +87,7 @@ func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runne
 	if err := waitRecoveryPolicyReady(ctx, ready); err != nil {
 		return fmt.Errorf("node recovery policy preflight: %w", err)
 	}
-	leaseBefore, err := nodeLeaseRenewal(ctx, run, kubeconfig, nodeName)
+	leaseBefore, err := readNodeLease(ctx, run, kubeconfig, nodeName)
 	if err != nil {
 		return fmt.Errorf("node recovery policy lease preflight: %w", err)
 	}
@@ -87,7 +97,7 @@ func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runne
 	if err := lifecycle.WriteFileAtomic(pending, []byte("restart pending\n"), 0o600); err != nil {
 		return err
 	}
-	if err := k3s.WriteRecoveryPolicy(configPath, unitPath, enabled); err != nil {
+	if err := k3s.WriteRecoveryPolicy(configPath, unitPath, dataDir, enabled); err != nil {
 		return err
 	}
 	if err := ops.DaemonReload(); err != nil {
@@ -107,12 +117,15 @@ func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runne
 		return errors.Join(fmt.Errorf("restart K3s with node recovery policy: %w", err), restoreErr)
 	}
 	if err := waitRecoveryPolicyReady(ctx, func(ctx context.Context) error {
-		leaseAfter, err := nodeLeaseRenewal(ctx, run, kubeconfig, nodeName)
+		leaseAfter, err := readNodeLease(ctx, run, kubeconfig, nodeName)
 		if err != nil {
 			return err
 		}
-		if !leaseAfter.After(leaseBefore) {
+		if !leaseAfter.RenewTime.After(leaseBefore.RenewTime) {
 			return errors.New("restarted node has not renewed its Kubernetes lease")
+		}
+		if enabled && leaseAfter.DurationSeconds != k3s.RecoveryNodeLeaseSeconds {
+			return fmt.Errorf("node lease duration is %d seconds, expected %d", leaseAfter.DurationSeconds, k3s.RecoveryNodeLeaseSeconds)
 		}
 		return ready(ctx)
 	}); err != nil {
@@ -139,23 +152,26 @@ func waitRecoveryPolicyReady(ctx context.Context, ready func(context.Context) er
 	}
 }
 
-func nodeLeaseRenewal(ctx context.Context, run cli.Runner, kubeconfig, nodeName string) (time.Time, error) {
+type nodeLease struct {
+	RenewTime       time.Time `json:"renewTime"`
+	DurationSeconds int       `json:"leaseDurationSeconds"`
+}
+
+func readNodeLease(ctx context.Context, run cli.Runner, kubeconfig, nodeName string) (nodeLease, error) {
 	out, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "-n", "kube-node-lease", "get", "lease", nodeName, "-o", "json")
 	if err != nil {
-		return time.Time{}, err
+		return nodeLease{}, err
 	}
 	var lease struct {
-		Spec struct {
-			RenewTime time.Time `json:"renewTime"`
-		} `json:"spec"`
+		Spec nodeLease `json:"spec"`
 	}
 	if err := json.Unmarshal([]byte(out), &lease); err != nil {
-		return time.Time{}, err
+		return nodeLease{}, err
 	}
 	if lease.Spec.RenewTime.IsZero() {
-		return time.Time{}, errors.New("node lease has no renewal timestamp")
+		return nodeLease{}, errors.New("node lease has no renewal timestamp")
 	}
-	return lease.Spec.RenewTime, nil
+	return lease.Spec, nil
 }
 
 func currentProvidersReady(ctx context.Context, run cli.Runner, kubeconfig string) error {

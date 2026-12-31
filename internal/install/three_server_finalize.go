@@ -16,6 +16,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cluster"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 )
@@ -108,6 +109,17 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 	apis := cluster.ValidateEmbeddedEtcdAPIEndpoints(ctx, o.HelmRun, opts.KubeconfigPath, inventory)
 	if !nodes.Healthy || !apis.Healthy {
 		return nil, checks, fmt.Errorf("cluster finalize: substrate not ready: Kubernetes=%s; direct APIs=%s", nodes.Message, apis.Message)
+	}
+	if opts.Deployment.UsesHAAvailability() {
+		for _, node := range inventory.Nodes {
+			lease, err := readNodeLease(ctx, o.HelmRun, opts.KubeconfigPath, node.Name)
+			if err != nil {
+				return nil, checks, fmt.Errorf("cluster finalize: read node %s lease: %w", node.Name, err)
+			}
+			if lease.DurationSeconds != k3s.RecoveryNodeLeaseSeconds {
+				return nil, checks, fmt.Errorf("cluster finalize: node %s lease duration is %d seconds, expected %d", node.Name, lease.DurationSeconds, k3s.RecoveryNodeLeaseSeconds)
+			}
+		}
 	}
 	// Install writes installed-state before this bootstrap receipt is advanced
 	// to finalized. If that final receipt write was the only step that failed,

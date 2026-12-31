@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -103,12 +104,16 @@ func TestCNPGSelectionAndStorage(t *testing.T) {
 }
 
 func TestWaitCNPGRequiresDistinctReadyNodes(t *testing.T) {
-	selected := &CNPGSelection{Inventory: clustertopology.Inventory{
+	selected := &CNPGSelection{FastRecovery: true, Inventory: clustertopology.Inventory{
 		Nodes: []clustertopology.Node{{Name: "node-a"}, {Name: "node-b"}, {Name: "node-c"}},
 	}}
 	thirdNode := "node-c"
+	leaseApplied := true
 	run := func(_ context.Context, _ string, args ...string) (string, error) {
 		joined := strings.Join(args, " ")
+		if strings.Contains(joined, " wait --for=jsonpath={.spec.leaseDurationSeconds}=10 lease/platform-postgres-ha") && !leaseApplied {
+			return "", fmt.Errorf("primary still holds its old lease")
+		}
 		if strings.Contains(joined, " get cluster.") {
 			return `{"spec":{"instances":3},"status":{"readyInstances":3,"currentPrimary":"platform-postgres-ha-1"}}`, nil
 		}
@@ -124,6 +129,11 @@ func TestWaitCNPGRequiresDistinctReadyNodes(t *testing.T) {
 	if _, err := WaitPostgresProvider(context.Background(), run, "kubeconfig", Resolved{}, selected); err != nil {
 		t.Fatal(err)
 	}
+	leaseApplied = false
+	if _, err := WaitPostgresProvider(context.Background(), run, "kubeconfig", Resolved{}, selected); err == nil {
+		t.Fatal("CNPG readiness accepted an unapplied recovery lease")
+	}
+	leaseApplied = true
 	thirdNode = "node-a"
 	if _, err := WaitPostgresProvider(context.Background(), run, "kubeconfig", Resolved{}, selected); err == nil {
 		t.Fatal("CNPG readiness accepted colocated database instances")

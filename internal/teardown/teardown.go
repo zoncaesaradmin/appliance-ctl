@@ -23,10 +23,10 @@ import (
 var RestoreHostDNS = hostdns.Restore
 
 // removeK3s stops the K3s service and removes the unit, binary, and
-// config files this appliance installed. It never touches the data
-// directory: that decision belongs to the caller (Uninstall preserves
+// config files this appliance installed. It removes only its owned configuration drop-ins from the data
+// directory: the decision to wipe the data belongs to the caller (Uninstall preserves
 // it; FactoryReset wipes it).
-func removeK3s(ops k3s.Ops, unitName, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir string, cniInterfaceNames []string) ([]evidence.Check, error) {
+func removeK3s(ops k3s.Ops, unitName, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir, dataDir string, cniInterfaceNames []string) ([]evidence.Check, error) {
 	var checks []evidence.Check
 
 	stopStart := time.Now()
@@ -86,7 +86,7 @@ func removeK3s(ops k3s.Ops, unitName, binaryPath, configPath, registriesPath, un
 	}
 	paths := []string{unitPath, binaryPath, configPath, registriesPath, tokenPath}
 	if configPath != "" && unitPath != "" {
-		policyPaths := k3s.RecoveryPolicyPaths(configPath, unitPath)
+		policyPaths := k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)
 		paths = append(paths, policyPaths...)
 		paths = append(paths, policyPaths[0]+".pending")
 	}
@@ -128,8 +128,8 @@ func removeK3s(ops k3s.Ops, unitName, binaryPath, configPath, registriesPath, un
 // Uninstall removes K3s (service, binary, config) and the
 // installed-state record, but leaves dataDir untouched: "uninstall
 // preserves appliance data by default."
-func Uninstall(ctx context.Context, ops k3s.Ops, unitName, installedStatePath, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir string, cniInterfaceNames []string) ([]evidence.Check, error) {
-	checks, err := removeK3s(ops, unitName, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir, cniInterfaceNames)
+func Uninstall(ctx context.Context, ops k3s.Ops, unitName, installedStatePath, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir, dataDir string, cniInterfaceNames []string) ([]evidence.Check, error) {
+	checks, err := removeK3s(ops, unitName, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir, dataDir, cniInterfaceNames)
 	if err != nil {
 		return checks, err
 	}
@@ -174,7 +174,7 @@ func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPa
 			return nil, fmt.Errorf("teardown: portable retirement path is not a directory: %s", dir)
 		}
 	}
-	checks, err := removeK3s(ops, unitName, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir, cniInterfaceNames)
+	checks, err := removeK3s(ops, unitName, binaryPath, configPath, registriesPath, unitPath, kubectlSymlinkPath, cniNetworkDir, dataDir, cniInterfaceNames)
 	if err != nil {
 		return checks, err
 	}

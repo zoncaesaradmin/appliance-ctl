@@ -141,6 +141,40 @@ func TestDistributedReplicaValuesPreserveInventoryAndPrime(t *testing.T) {
 	}
 }
 
+func TestCNPGRecoveryPolicyUsesAvailability(t *testing.T) {
+	for _, availability := range []string{"standard", "ha"} {
+		t.Run(availability, func(t *testing.T) {
+			cfg := completeValuesConfig()
+			var err error
+			cfg.Deployment, err = deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","availability":"` + availability + `","messaging":{"mode":"clustered"},"blob_storage":{"mode":"distributed"}}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.CNPG = &productconfig.CNPGValues{Instances: 3, StorageSize: "24Gi"}
+			cfg.InventoryNodes = []string{"server-a", "server-b", "server-c"}
+			data, err := productconfig.RenderValues([]byte("{}"), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var values struct {
+				Database struct {
+					Postgres struct {
+						CNPG struct {
+							FastRecovery bool `yaml:"fastRecovery"`
+						} `yaml:"cnpg"`
+					} `yaml:"postgres"`
+				} `yaml:"database"`
+			}
+			if err := yaml.Unmarshal(data, &values); err != nil {
+				t.Fatal(err)
+			}
+			if values.Database.Postgres.CNPG.FastRecovery != (availability == "ha") {
+				t.Fatalf("unexpected recovery policy for %s", availability)
+			}
+		})
+	}
+}
+
 func TestHAAvailabilityUsesEnabledWorkloadDefaults(t *testing.T) {
 	config, err := deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","availability":"ha","messaging":{"mode":"clustered"},"blob_storage":{"mode":"distributed"},"workloads":{"ui-server":{"replicas":3}}}`)
 	if err != nil {

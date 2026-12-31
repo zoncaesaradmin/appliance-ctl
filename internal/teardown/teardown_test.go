@@ -159,7 +159,7 @@ func TestUninstall_RestoresHostDNS(t *testing.T) {
 	}
 	t.Cleanup(func() { teardown.RestoreHostDNS = func() error { return nil } })
 
-	checks, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"})
+	checks, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), f.dataDir, []string{"cni0", "flannel.1"})
 	if err != nil {
 		t.Fatalf("uninstall: %v", err)
 	}
@@ -182,9 +182,12 @@ func TestUninstall_RestoresHostDNS(t *testing.T) {
 // but must never touch the data directory.
 func TestUninstall_PreservesDataDirectory(t *testing.T) {
 	f := setupInstalledFiles(t)
+	if err := k3s.WriteRecoveryPolicy(f.configPath, f.unitPath, f.dataDir, true); err != nil {
+		t.Fatal(err)
+	}
 	fake := &fakeK3s{}
 
-	checks, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"})
+	checks, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), f.dataDir, []string{"cni0", "flannel.1"})
 	if err != nil {
 		t.Fatalf("expected uninstall to succeed, got: %v", err)
 	}
@@ -207,6 +210,11 @@ func TestUninstall_PreservesDataDirectory(t *testing.T) {
 		}
 	}
 
+	for _, path := range k3s.RecoveryPolicyPaths(f.configPath, f.unitPath, f.dataDir) {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected owned policy file removed, got %v", err)
+		}
+	}
 	data, err := os.ReadFile(filepath.Join(f.dataDir, "state.db"))
 	if err != nil {
 		t.Fatalf("expected the data directory to survive uninstall: %v", err)
@@ -222,7 +230,7 @@ func TestUninstall_KeepsZonctlBinaries(t *testing.T) {
 	f := setupInstalledFiles(t)
 	fake := &fakeK3s{}
 
-	if _, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"}); err != nil {
+	if _, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), f.dataDir, []string{"cni0", "flannel.1"}); err != nil {
 		t.Fatalf("expected uninstall to succeed, got: %v", err)
 	}
 	for _, p := range []string{f.zonctlRealPath, f.zonctlLauncherPath} {
@@ -240,7 +248,7 @@ func TestUninstall_RemovesKubectlSymlink(t *testing.T) {
 	f := setupInstalledFiles(t)
 	fake := &fakeK3s{}
 
-	if _, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"}); err != nil {
+	if _, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), f.dataDir, []string{"cni0", "flannel.1"}); err != nil {
 		t.Fatalf("expected uninstall to succeed, got: %v", err)
 	}
 	if _, err := os.Lstat(f.kubectlSymlinkPath); !os.IsNotExist(err) {
@@ -252,7 +260,7 @@ func TestUninstall_StopFailurePropagatesAndPreservesFiles(t *testing.T) {
 	f := setupInstalledFiles(t)
 	fake := &fakeK3s{stopErr: os.ErrPermission}
 
-	if _, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"}); err == nil {
+	if _, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), f.dataDir, []string{"cni0", "flannel.1"}); err == nil {
 		t.Fatal("expected a stop failure to fail the uninstall")
 	}
 	if _, err := os.Stat(f.binaryPath); err != nil {
@@ -264,7 +272,7 @@ func TestUninstall_RemovesStateWhenK3sServiceAlreadyMissing(t *testing.T) {
 	f := setupInstalledFiles(t)
 	fake := &fakeK3s{serviceMissing: true}
 
-	if _, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"}); err != nil {
+	if _, err := teardown.Uninstall(context.Background(), fake.ops(), "k3s.service", f.installedStatePath, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), f.dataDir, []string{"cni0", "flannel.1"}); err != nil {
 		t.Fatalf("expected uninstall to clean stale state when k3s is already missing, got: %v", err)
 	}
 	if fake.stopCalls != 0 {
