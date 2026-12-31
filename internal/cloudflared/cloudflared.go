@@ -32,7 +32,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStartPre=/usr/bin/curl --silent --output /dev/null --connect-timeout 2 --max-time 4 http://127.0.0.1:80/
+ExecStartPre=/usr/bin/test -s /run/zon-cloudflared-origin/ready
+ExecStartPre=/usr/bin/timeout 3 /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/80'
 ExecStart=%s tunnel --no-autoupdate --metrics 127.0.0.1:49312 run --token-file %s
 Restart=always
 RestartSec=5s
@@ -56,30 +57,36 @@ After=network-online.target k3s.service
 Type=simple
 ExecStart=/usr/local/lib/zon/bin/zon-cloudflared-origin serve %s %s
 ExecStop=/usr/local/lib/zon/bin/zon-cloudflared-origin cleanup
+RuntimeDirectory=zon-cloudflared-origin
+RuntimeDirectoryMode=0755
 Restart=always
 RestartSec=3s
 
 [Install]
 WantedBy=multi-user.target
 `
-	// Preserve the remotely managed tunnel's localhost origin. Only traffic
-	// from the connector UID is redirected. An unhealthy local path withdraws
-	// this connector until the ServiceLB/Traefik route is reachable again.
+	// The fixed loopback origin is scoped to the connector UID. Discover the
+	// local Ready Traefik endpoint directly, bypassing the ServiceLB's
+	// cluster-wide destination selection. A brief API or probe failure must
+	// not withdraw an otherwise reachable ingress.
 	originScript = `#!/bin/sh
 set -eu
 
 chain=ZON-CLOUDFLARED-ORIGIN
 post_chain=ZON-CLOUDFLARED-ORIGIN-POST
 iptables=/usr/sbin/iptables
+iptables_restore=/usr/sbin/iptables-restore
 kubectl=/usr/local/bin/kubectl
+ready_file=/run/zon-cloudflared-origin/ready
 
 cleanup() {
-    while "$iptables" -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done
-    while "$iptables" -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done
-    "$iptables" -t nat -F "$chain" 2>/dev/null || true
-    "$iptables" -t nat -F "$post_chain" 2>/dev/null || true
-    "$iptables" -t nat -X "$chain" 2>/dev/null || true
-    "$iptables" -t nat -X "$post_chain" 2>/dev/null || true
+    rm -f "$ready_file" "$ready_file.tmp"
+    while "$iptables" -w 5 -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done
+    while "$iptables" -w 5 -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done
+    "$iptables" -w 5 -t nat -F "$chain" 2>/dev/null || true
+    "$iptables" -w 5 -t nat -F "$post_chain" 2>/dev/null || true
+    "$iptables" -w 5 -t nat -X "$chain" 2>/dev/null || true
+    "$iptables" -w 5 -t nat -X "$post_chain" 2>/dev/null || true
 }
 
 if [ "$1" = cleanup ]; then
@@ -88,37 +95,104 @@ if [ "$1" = cleanup ]; then
 fi
 node=$2
 connector=$3
-"$iptables" -t nat -N "$chain" 2>/dev/null || true
-"$iptables" -t nat -N "$post_chain" 2>/dev/null || true
+"$iptables" -w 5 -t nat -N "$chain" 2>/dev/null || true
+"$iptables" -w 5 -t nat -N "$post_chain" 2>/dev/null || true
 
+# EndpointSlice ports are resolved target ports. Only a ready, non-terminating
+# IPv4 endpoint on this node may become the connector's origin.
+local_endpoints() {
+    entries=$(KUBECONFIG=/etc/rancher/k3s/k3s.yaml "$kubectl" --request-timeout=3s -n kube-system get endpointslices -l kubernetes.io/service-name=traefik -o 'jsonpath={range .items[?(@.addressType=="IPv4")]}{"P|"}{.ports[?(@.name=="web")].port}{"\n"}{range .endpoints[*]}{"E|"}{.nodeName}{"|"}{.conditions.ready}{"|"}{.conditions.terminating}{"|"}{.addresses[0]}{"\n"}{end}{end}') || return 1
+    printf '%s\n' "$entries" | awk -F '|' -v node="$node" '
+        $1 == "P" { port = $2; next }
+        $1 == "E" && $2 == node && $3 == "true" && $4 != "true" && port ~ /^[0-9]+$/ && port > 0 && port <= 65535 {
+            if (split($5, octet, /[.]/) != 4) next
+            for (i = 1; i <= 4; i++) if (octet[i] !~ /^[0-9]+$/ || octet[i] > 255) next
+            print $5 ":" port
+        }'
+}
+
+# Replace only our two chains in one NAT table transaction. Preserve existing
+# kube-proxy/CNI rules, and the connector UID and loopback source restrictions.
+route_to() {
+    ip=${1%:*}
+    port=${1##*:}
+    # Keep the UID-scoped jump ahead of CNI host-port rules even after
+    # kube-proxy or ServiceLB reconciles them. Move existing jumps in the
+    # same transaction as the endpoint update.
+    output_delete=""
+    post_delete=""
+    if "$iptables" -w 5 -t nat -C OUTPUT -j "$chain" 2>/dev/null; then
+        output_delete="-D OUTPUT -j $chain"
+    fi
+    if "$iptables" -w 5 -t nat -C POSTROUTING -j "$post_chain" 2>/dev/null; then
+        post_delete="-D POSTROUTING -j $post_chain"
+    fi
+    "$iptables_restore" -w 5 --noflush <<EOF
+*nat
+-F $chain
+-F $post_chain
+-A $chain -p tcp -d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT --to-destination $ip:$port
+-A $post_chain -s 127.0.0.1 -d $ip -p tcp --dport $port -j MASQUERADE
+$output_delete
+$post_delete
+-I OUTPUT 1 -j $chain
+-I POSTROUTING 1 -j $post_chain
+COMMIT
+EOF
+}
+
+route_is_current() {
+    ip=${1%:*}
+    port=${1##*:}
+    [ "$("$iptables" -w 5 -t nat -S OUTPUT | awk '$1 == "-A" { print; exit }')" = "-A OUTPUT -j $chain" ] &&
+        [ "$("$iptables" -w 5 -t nat -S POSTROUTING | awk '$1 == "-A" { print; exit }')" = "-A POSTROUTING -j $post_chain" ] &&
+        "$iptables" -w 5 -t nat -C "$chain" -p tcp -d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT --to-destination "$ip:$port" 2>/dev/null &&
+        "$iptables" -w 5 -t nat -C "$post_chain" -s 127.0.0.1 -d "$ip" -p tcp --dport "$port" -j MASQUERADE 2>/dev/null
+}
+
+last_target=""
+failures=0
 while :; do
-    pod_ip=$(KUBECONFIG=/etc/rancher/k3s/k3s.yaml "$kubectl" --request-timeout=5s -n kube-system get pods -l svccontroller.k3s.cattle.io/svcname=traefik --field-selector="status.phase=Running,spec.nodeName=$node" -o jsonpath="{.items[0].status.podIP}" 2>/dev/null || true)
-    case "$pod_ip" in *.*.*.*) ;; *) pod_ip="";; esac
-    if [ -n "$pod_ip" ] && { [ "$pod_ip" != "${last_pod_ip:-}" ] || ! "$iptables" -t nat -C OUTPUT -j "$chain" 2>/dev/null || ! "$iptables" -t nat -C POSTROUTING -j "$post_chain" 2>/dev/null; }; then
-        "$iptables" -t nat -F "$chain"
-        "$iptables" -t nat -F "$post_chain"
-        while "$iptables" -t nat -D OUTPUT -j "$chain" 2>/dev/null; do :; done
-        while "$iptables" -t nat -D POSTROUTING -j "$post_chain" 2>/dev/null; do :; done
-        "$iptables" -t nat -A "$chain" -p tcp -d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT --to-destination "$pod_ip:80"
-        "$iptables" -t nat -A "$post_chain" -s 127.0.0.1 -d "$pod_ip" -p tcp --dport 80 -j MASQUERADE
-        "$iptables" -t nat -I OUTPUT 1 -j "$chain"
-        "$iptables" -t nat -I POSTROUTING 1 -j "$post_chain"
-        last_pod_ip="$pod_ip"
+    target=""
+    if candidates=$(local_endpoints); then
+        # Keep the current endpoint through rollout when it is still ready.
+        if [ -n "$last_target" ] && printf '%s\n' "$candidates" | grep -Fxq "$last_target"; then
+            target=$last_target
+        else
+            target=$(printf '%s\n' "$candidates" | head -n 1)
+        fi
+        if [ -z "$target" ]; then last_target=""; fi
+    else
+        # A local API timeout does not invalidate the last known route.
+        target=$last_target
+    fi
+    if [ -n "$target" ]; then
+        if [ "$target" != "$last_target" ] || ! route_is_current "$target"; then
+            if route_to "$target"; then
+                last_target=$target
+            else
+                target=""
+            fi
+        fi
     fi
 
-    # An HTTP response (including Traefik's default 404) proves the transport
-    # path. The connector can stay alive through a transient local API error
-    # if its last observed ServiceLB remains healthy.
-    if [ -n "${last_pod_ip:-}" ] && /usr/sbin/runuser -u cloudflared -- /usr/bin/curl --silent --output /dev/null --connect-timeout 2 --max-time 4 http://127.0.0.1:80/; then
+    # Probe TCP transport through the scoped loopback bridge as cloudflared.
+    # A request to / could instead block on an application/DB on another node.
+    if [ -n "$target" ] && /usr/sbin/runuser -u cloudflared -- /usr/bin/timeout 3 /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/80'; then
+        printf '%s\n' "$target" > "$ready_file.tmp"
+        mv -f "$ready_file.tmp" "$ready_file"
+        failures=0
         if systemctl is-enabled --quiet "$connector" && ! systemctl is-active --quiet "$connector"; then
             systemctl --no-block start "$connector" || true
         fi
     else
-        if systemctl is-active --quiet "$connector"; then
+        rm -f "$ready_file"
+        failures=$((failures + 1))
+        if [ "$failures" -ge 3 ] && [ "$(systemctl is-active "$connector" || true)" != inactive ]; then
             systemctl --no-block stop "$connector" || true
         fi
     fi
-    sleep 5
+    sleep 3
 done
 `
 )
@@ -145,15 +219,15 @@ func RenderUnit(binaryPath, tokenPath string) string {
 // Cloudflare Tunnel. K3s ServiceLB owns the node's LAN address, but its
 // host-port rules intercept 127.0.0.1:80 before a normal socket listener can
 // receive it. This narrowly redirects only cloudflared's loopback request to
-// the current Traefik ServiceLB pod, refreshing the pod IP across restarts and
+// a ready local Traefik endpoint, refreshing its IP and port across restarts and
 // masquerading the loopback source in POSTROUTING for the pod network; the
 // public tunnel configuration remains unchanged.
 func RenderOriginUnit(nodeName string) (string, error) {
 	if !nodeNamePattern.MatchString(nodeName) {
 		return "", fmt.Errorf("cloudflared: a valid local Kubernetes node name is required")
 	}
-	// ServiceLB runs on every embedded-etcd server. The connector must use
-	// its local ServiceLB pod, whose pod IP is reachable from this host.
+	// The connector uses the local ready Traefik endpoint. It waits when
+	// the profile does not place ingress on this server.
 	return fmt.Sprintf(originUnitTemplate, nodeName, "zon-cloudflared.service"), nil
 }
 
@@ -266,7 +340,7 @@ func InstallOrUpdate(spec InstallSpec) (func() error, error) {
 	}
 	// Replace the old port-forward unit with a narrow, release-owned NAT bridge.
 	// The bridge preserves the operator's fixed Cloudflare origin of
-	// http://127.0.0.1:80 while routing to the current K3s ServiceLB pod.
+	// http://127.0.0.1:80 while routing directly to a ready local Traefik endpoint.
 	if err := lifecycle.WriteFileAtomic(originScriptPath, []byte(originScript), 0o755); err != nil {
 		_ = rollback()
 		return nil, fmt.Errorf("cloudflared: write local origin script: %w", err)

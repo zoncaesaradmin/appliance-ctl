@@ -27,7 +27,7 @@ func TestLANIngressVIPReconciliation(t *testing.T) {
 		case strings.Contains(command, "get daemonset zon-ingress-vip"):
 			return `{"status":{"numberReady":3,"desiredNumberScheduled":3,"updatedNumberScheduled":3}}`, nil
 		case strings.Contains(command, "get service zon-ingress-vip"):
-			return `{"metadata":{"annotations":{"kube-vip.io/loadbalancerIPs":"192.0.2.100"}},"spec":{"loadBalancerClass":"zonited.com/lan-ingress","externalIPs":["192.0.2.100"]}}`, nil
+			return `{"metadata":{"annotations":{"kube-vip.io/loadbalancerIPs":"192.0.2.100"}},"spec":{"loadBalancerClass":"zonited.com/lan-ingress","externalIPs":["192.0.2.100"],"externalTrafficPolicy":"Local"}}`, nil
 		default:
 			t.Fatalf("unexpected command: %s", command)
 			return "", nil
@@ -39,7 +39,7 @@ func TestLANIngressVIPReconciliation(t *testing.T) {
 	if !json.Valid(applied) {
 		t.Fatal("invalid rendered Kubernetes manifest")
 	}
-	for _, want := range []string{`"loadBalancerClass":"zonited.com/lan-ingress"`, `"hostNetwork":true`, `"values":["a","b","c"]`, `"targetPort":"websecure"`, `"selector":{"app":"traefik"}`, `"kube-vip.io/loadbalancerIPs":"192.0.2.100"`, vip.ImageReference, `"name":"vip_interface","value":"eth1"`} {
+	for _, want := range []string{`"loadBalancerClass":"zonited.com/lan-ingress"`, `"externalTrafficPolicy":"Local"`, `"hostNetwork":true`, `"values":["a","b","c"]`, `"targetPort":"websecure"`, `"selector":{"app":"traefik"}`, `"kube-vip.io/loadbalancerIPs":"192.0.2.100"`, vip.ImageReference, `"name":"vip_interface","value":"eth1"`} {
 		if !strings.Contains(string(applied), want) {
 			t.Fatalf("missing %s", want)
 		}

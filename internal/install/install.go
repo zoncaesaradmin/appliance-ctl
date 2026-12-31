@@ -1181,7 +1181,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	// Traefik externalIPs so kube-proxy forwards management traffic to the
 	// Traefik pod. The embedded-etcd K3s configuration enables ServiceLB on every
 	// topology server; this still is not an application-HA guarantee. Host-native
-	// Cloudflare connectors use ServiceLB's host port on 127.0.0.1; Kubernetes
+	// Cloudflare connectors use a scoped local Traefik endpoint redirect on 127.0.0.1; Kubernetes
 	// rejects loopback values in Service.spec.externalIPs.
 	traefikLBCheck, traefikLBErr := helm.EnsureTraefikManagementExternalIPs(ctx, o.HelmRun, opts.KubeconfigPath, hostdns.ManagementIngressIPv4s(opts.Deployment.LANIngressVIP(), opts.TLSSANs...)...)
 	checks = append(checks, traefikLBCheck)
@@ -1379,6 +1379,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		if installCloudflared == nil {
 			installCloudflared = func(cloudflared.InstallSpec) (func() error, error) { return func() error { return nil }, nil }
 		}
+		ingressReplicas := opts.Deployment.IngressReplicas(len(embeddedInventory.Nodes))
 		cloudflaredRollback, err := installCloudflared(cloudflared.InstallSpec{
 			NodeName:         opts.NodeName,
 			SourceBinaryPath: resolved.CloudflaredBinaryPath,
@@ -1387,6 +1388,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			UnitName:         opts.CloudflaredUnitName,
 			TokenSourcePath:  opts.CloudflaredTunnelTokenPath,
 			TokenDestPath:    opts.CloudflaredTokenDestPath,
+			DeferReadiness:   ingressReplicas > 1 && ingressReplicas < len(embeddedInventory.Nodes),
 		})
 		if err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: install Cloudflare Tunnel connector: %w", err), runRollbacks())
@@ -1394,7 +1396,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		rollbacks = append(rollbacks, cloudflaredRollback)
 		checks = append(checks, evidence.Check{
 			ID: "cloudflared-installed", Category: "host", Status: evidence.StatusPass,
-			Message:   "local Cloudflare Tunnel connector installed with a release-owned localhost origin redirect to the K3s Traefik ServiceLB; tunnel token remains redacted",
+			Message:   "local Cloudflare Tunnel connector installed with a release-owned localhost origin redirect to a ready local Traefik endpoint; tunnel token remains redacted",
 			Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
 		})
 	} else {

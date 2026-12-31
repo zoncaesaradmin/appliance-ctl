@@ -194,7 +194,7 @@ func renderLANIngressVIP(vip LANIngressVIP, selector map[string]string, ports []
 				}},
 			}},
 		map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": lanVIPName, "namespace": "kube-system", "labels": labels, "annotations": map[string]string{"kube-vip.io/loadbalancerIPs": vip.Address}},
-			"spec": map[string]any{"type": "LoadBalancer", "loadBalancerClass": lanVIPClass, "externalTrafficPolicy": "Cluster", "allocateLoadBalancerNodePorts": false, "externalIPs": []string{vip.Address}, "selector": selector, "ports": ports}},
+			"spec": map[string]any{"type": "LoadBalancer", "loadBalancerClass": lanVIPClass, "externalTrafficPolicy": "Local", "allocateLoadBalancerNodePorts": false, "externalIPs": []string{vip.Address}, "selector": selector, "ports": ports}},
 	}
 	return json.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": objects})
 }
@@ -226,14 +226,15 @@ func VerifyLANIngressVIP(ctx context.Context, run cli.Runner, kubeconfig string,
 	var service struct {
 		Metadata struct{ Annotations map[string]string }
 		Spec     struct {
-			LoadBalancerClass string
-			ExternalIPs       []string
+			LoadBalancerClass     string
+			ExternalIPs           []string
+			ExternalTrafficPolicy string
 		}
 	}
 	if err := json.Unmarshal([]byte(serviceJSON), &service); err != nil {
 		return err
 	}
-	if service.Spec.LoadBalancerClass != lanVIPClass ||
+	if service.Spec.LoadBalancerClass != lanVIPClass || service.Spec.ExternalTrafficPolicy != "Local" ||
 		len(service.Spec.ExternalIPs) != 1 || service.Spec.ExternalIPs[0] != vip.Address ||
 		service.Metadata.Annotations["kube-vip.io/loadbalancerIPs"] != vip.Address {
 		return fmt.Errorf("LAN VIP Service has not reconciled its configured address and class")

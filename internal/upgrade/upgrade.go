@@ -1597,6 +1597,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			if installCloudflared == nil {
 				installCloudflared = func(cloudflared.InstallSpec) (func() error, error) { return func() error { return nil }, nil }
 			}
+			ingressReplicas := opts.Deployment.IngressReplicas(len(embeddedInventory.Nodes))
 			cloudflaredRollback, err = installCloudflared(cloudflared.InstallSpec{
 				NodeName:         opts.NodeName,
 				SourceBinaryPath: resolved.CloudflaredBinaryPath,
@@ -1605,13 +1606,14 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				UnitName:         opts.CloudflaredUnitName,
 				TokenSourcePath:  opts.CloudflaredTunnelTokenPath,
 				TokenDestPath:    opts.CloudflaredTokenDestPath,
+				DeferReadiness:   ingressReplicas > 1 && ingressReplicas < len(embeddedInventory.Nodes),
 			})
 			if err != nil {
 				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: install Cloudflare Tunnel connector: %w", err), rollback)
 				checks = append(checks, rollbackChecks...)
 				return nil, checks, failErr
 			}
-			checks = append(checks, evidence.Check{ID: "cloudflared-installed", Category: "host", Status: evidence.StatusPass, Message: "local Cloudflare Tunnel connector installed with a release-owned localhost origin redirect to the K3s Traefik ServiceLB; tunnel token remains redacted", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+			checks = append(checks, evidence.Check{ID: "cloudflared-installed", Category: "host", Status: evidence.StatusPass, Message: "local Cloudflare Tunnel connector installed with a release-owned localhost origin redirect to a ready local Traefik endpoint; tunnel token remains redacted", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 		}
 	}
 	if (opts.GeoSnapshot.Enabled || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != "") && !resolved.GeoEnabled {

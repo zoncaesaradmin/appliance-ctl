@@ -2,6 +2,7 @@ package helm
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,7 +119,7 @@ func TestEnsureTraefikTransferTimeoutsEnablesPlaintextHTTP(t *testing.T) {
 func TestReplicatedTraefikPlacement(t *testing.T) {
 	placement := TraefikPlacement{BootstrapNode: "a", Nodes: []string{"a", "b", "c"}, Replicas: 3}
 	manifest := traefikHelmChartConfigManifest(placement)
-	for _, expected := range []string{"replicas: 3", "nodeSelector: {}", `values: ["a","b","c"]`, "requiredDuringSchedulingIgnoredDuringExecution:", "maxSurge: 0", "podDisruptionBudget:", "allowCrossNamespace: true"} {
+	for _, expected := range []string{"replicas: 3", "nodeSelector: {}", `values: ["a","b","c"]`, "requiredDuringSchedulingIgnoredDuringExecution:", "maxSurge: 0", "podDisruptionBudget:", "allowCrossNamespace: true", "externalTrafficPolicy: Local", "internalTrafficPolicy: Local", "dialTimeout=3s"} {
 		if !strings.Contains(manifest, expected) {
 			t.Fatalf("missing %q: %s", expected, manifest)
 		}
@@ -170,15 +171,19 @@ func TestPinnedTraefikChartRendering(t *testing.T) {
 	if chart == "" {
 		t.Skip("set ZON_TEST_TRAEFIK_CHART to the bundled upstream chart archive")
 	}
-	for _, count := range []int{1, 3} {
+	for _, placement := range []TraefikPlacement{
+		{BootstrapNode: "a", Nodes: []string{"a"}, Replicas: 1},
+		{BootstrapNode: "a", Nodes: []string{"a", "b", "c"}, Replicas: 1},
+		{BootstrapNode: "a", Nodes: []string{"a", "b", "c"}, Replicas: 2},
+		{BootstrapNode: "a", Nodes: []string{"a", "b", "c"}, Replicas: 3},
+	} {
+		count := placement.Replicas
 		var config struct {
 			Spec struct {
 				ValuesContent string `yaml:"valuesContent"`
 			}
 		}
-		err := yaml.Unmarshal([]byte(traefikHelmChartConfigManifest(TraefikPlacement{
-			BootstrapNode: "a", Nodes: []string{"a", "b", "c"}, Replicas: count,
-		})), &config)
+		err := yaml.Unmarshal([]byte(traefikHelmChartConfigManifest(placement)), &config)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,8 +207,17 @@ func TestPinnedTraefikChartRendering(t *testing.T) {
 		if strings.Contains(body, ".http.redirections.entryPoint.to=") {
 			t.Fatal("unexpected redirect in bundled chart")
 		}
-		if count == 3 {
-			for _, want := range []string{"replicas: 3", "kind: PodDisruptionBudget", "maxSurge: 0", "podAntiAffinity:", "kubernetes.io/hostname"} {
+		policy := "Cluster"
+		if count == len(placement.Nodes) {
+			policy = "Local"
+		}
+		for _, want := range []string{"externalTrafficPolicy: " + policy, "internalTrafficPolicy: " + policy, "--serversTransport.forwardingTimeouts.dialTimeout=3s"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("missing %q from rendered chart for %d/%d replicas", want, count, len(placement.Nodes))
+			}
+		}
+		if count > 1 {
+			for _, want := range []string{fmt.Sprintf("replicas: %d", count), "kind: PodDisruptionBudget", "maxSurge: 0", "podAntiAffinity:", "kubernetes.io/hostname"} {
 				if !strings.Contains(body, want) {
 					t.Fatalf("missing %q from rendered chart", want)
 				}

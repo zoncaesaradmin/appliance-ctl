@@ -33,6 +33,9 @@ spec:
     # Both bundled chart generations support additionalArguments. Their default
     # web entrypoint has no redirect; TLS policy lives in the application chart.
     additionalArguments:
+      # Bound connection establishment to a failed backend without changing
+      # response/transfer timeouts or retrying potentially committed writes.
+      - "--serversTransport.forwardingTimeouts.dialTimeout=3s"
       - "--entrypoints.web.transport.respondingTimeouts.readTimeout=` + traefikTransferTimeout + `"
       - "--entrypoints.web.transport.respondingTimeouts.writeTimeout=` + traefikTransferTimeout + `"
       - "--entrypoints.web.transport.respondingTimeouts.idleTimeout=` + traefikTransferTimeout + `"
@@ -56,7 +59,14 @@ func traefikHelmChartConfigManifest(placement TraefikPlacement) string {
 	if count == 0 {
 		count = 1
 	}
-	manifest += fmt.Sprintf("    deployment:\n      replicas: %d\n", count)
+	// With complete ingress placement, a healthy node can serve its own
+	// LAN/EC2 ingress without traversing another node. Sparse placement
+	// retains cluster routing for direct addresses on nodes without ingress.
+	trafficPolicy := "Cluster"
+	if count == len(placement.Nodes) {
+		trafficPolicy = "Local"
+	}
+	manifest += fmt.Sprintf("    service:\n      spec:\n        externalTrafficPolicy: %s\n        internalTrafficPolicy: %s\n    deployment:\n      replicas: %d\n", trafficPolicy, trafficPolicy, count)
 	if count == 1 {
 		if name := strings.TrimSpace(placement.BootstrapNode); name != "" {
 			manifest += "    nodeSelector:\n      kubernetes.io/hostname: " + name + "\n"

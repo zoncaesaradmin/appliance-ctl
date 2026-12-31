@@ -2,6 +2,7 @@ package cloudflared
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ func TestRenderUnitUsesPinnedTokenFile(t *testing.T) {
 		"After=network-online.target zon-traefik-local-origin.service",
 		"User=cloudflared",
 		"ProtectSystem=strict",
+		"ExecStartPre=/usr/bin/test -s /run/zon-cloudflared-origin/ready",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("unit missing %q:\n%s", want, unit)
@@ -40,11 +42,12 @@ func TestRenderOriginUnitUsesScopedLocalRedirect(t *testing.T) {
 	for _, want := range []string{
 		"chain=ZON-CLOUDFLARED-ORIGIN",
 		"post_chain=ZON-CLOUDFLARED-ORIGIN-POST",
-		"status.phase=Running,spec.nodeName=$node",
+		"kubernetes.io/service-name=traefik",
+		`nodeName}{"|"}{.conditions.ready}`,
 		"-d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT",
-		"--to-destination \"$pod_ip:80\"",
-		"-s 127.0.0.1 -d \"$pod_ip\" -p tcp --dport 80 -j MASQUERADE",
-		"/usr/sbin/runuser -u cloudflared -- /usr/bin/curl",
+		"--to-destination $ip:$port",
+		"-s 127.0.0.1 -d $ip -p tcp --dport $port -j MASQUERADE",
+		"/usr/sbin/runuser -u cloudflared -- /usr/bin/timeout",
 		"systemctl --no-block stop \"$connector\"",
 		"systemctl --no-block start \"$connector\"",
 	} {
@@ -57,6 +60,86 @@ func TestRenderOriginUnitUsesScopedLocalRedirect(t *testing.T) {
 	}
 	if strings.Contains(unit, "kubectl port-forward") {
 		t.Fatalf("origin unit must not use a kubectl port-forward:\n%s", unit)
+	}
+}
+
+// Execute the installed shell logic with controlled discovery, transport and
+// systemd responses. No host networking or services are changed.
+func TestLocalOriginSurvivesPeerFailureAndRecovers(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("step", "1")
+	write("kubectl", `#!/bin/sh
+case $(cat "$FIXTURE/step") in
+    3) exit 1 ;;  # temporary API outage, keep the healthy local route
+    6|7|8) printf 'P|8000\nE|peer|true|false|10.44.2.5\nE|local|false|true|10.44.1.5\n' ;;
+    9) printf 'P|8001\nE|local|true||10.44.1.9\n' ;;
+    *) printf 'P|8000\nE|peer|true|false|10.44.2.5\nE|local|true|false|10.44.1.5\n' ;;
+esac
+`)
+	write("iptables", `#!/bin/sh
+case "$*" in
+    *"-S OUTPUT"*) echo "-A OUTPUT -j ZON-CLOUDFLARED-ORIGIN" ;;
+    *"-S POSTROUTING"*) echo "-A POSTROUTING -j ZON-CLOUDFLARED-ORIGIN-POST" ;;
+esac
+exit 0
+`)
+	write("iptables-restore", `#!/bin/sh
+cat >> "$FIXTURE/nat"
+`)
+	write("runuser", `#!/bin/sh
+[ "$(cat "$FIXTURE/step")" != 4 ]
+`)
+	write("systemctl", `#!/bin/sh
+case "$1" in
+    is-enabled) exit 0 ;;
+    is-active) test -f "$FIXTURE/active" ;;
+    --no-block)
+        printf '%s %s\n' "$2" "$(cat "$FIXTURE/step")" >> "$FIXTURE/actions"
+        case "$2" in start) touch "$FIXTURE/active" ;; stop) rm -f "$FIXTURE/active" ;; esac ;;
+esac
+`)
+	write("sleep", `#!/bin/sh
+step=$(cat "$FIXTURE/step")
+if [ "$step" -eq 9 ]; then exit 42; fi
+printf '%s\n' "$((step+1))" > "$FIXTURE/step"
+`)
+	script := strings.NewReplacer(
+		"/usr/sbin/iptables-restore", filepath.Join(dir, "iptables-restore"),
+		"/usr/sbin/iptables", filepath.Join(dir, "iptables"),
+		"/usr/local/bin/kubectl", filepath.Join(dir, "kubectl"),
+		"/usr/sbin/runuser", filepath.Join(dir, "runuser"),
+		"/run/zon-cloudflared-origin/ready", filepath.Join(dir, "ready"),
+	).Replace(originScript)
+	write("origin", script)
+	cmd := exec.Command("sh", filepath.Join(dir, "origin"), "serve", "local", "fixture-connector")
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FIXTURE="+dir)
+	output, err := cmd.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 42 {
+		t.Fatalf("origin simulation failed: %v: %s", err, output)
+	}
+	read := func(name string) string {
+		t.Helper()
+		contents, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(contents)
+	}
+	if actions := read("actions"); actions != "start 1\nstop 8\nstart 9\n" {
+		t.Fatalf("unexpected connector transitions: %q", actions)
+	}
+	nat := read("nat")
+	if strings.Contains(nat, "10.44.2.5") || strings.Count(nat, "COMMIT") != 2 || !strings.Contains(nat, "10.44.1.5:8000") || !strings.Contains(nat, "10.44.1.9:8001") {
+		t.Fatalf("unexpected NAT routes: %s", nat)
+	}
+	if got := read("ready"); got != "10.44.1.9:8001\n" {
+		t.Fatalf("wrong ready endpoint: %q", got)
 	}
 }
 
