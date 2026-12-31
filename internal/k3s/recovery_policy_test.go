@@ -23,7 +23,7 @@ func TestRecoveryPolicyDropIns(t *testing.T) {
 		paths := k3s.RecoveryPolicyPaths(config, unit)
 		if enabled {
 			configBytes, err := os.ReadFile(paths[0])
-			if err != nil || !strings.Contains(string(configBytes), "node-monitor-grace-period=35s") || !strings.Contains(string(configBytes), "node-monitor-period=3s") {
+			if err != nil || !strings.Contains(string(configBytes), "node-monitor-grace-period=30s") || !strings.Contains(string(configBytes), "node-monitor-period=2s") || !strings.Contains(string(configBytes), "leader-elect-lease-duration=10s") || !strings.Contains(string(configBytes), "leader-elect-renew-deadline=7s") || !strings.Contains(string(configBytes), "leader-elect-retry-period=2s") {
 				t.Fatalf("unexpected controller config: %s %v", configBytes, err)
 			}
 			unitBytes, err := os.ReadFile(paths[1])

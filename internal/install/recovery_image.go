@@ -29,5 +29,5 @@ func SignedControlPlaneImage(resolved Resolved, valuesPath string) (string, erro
 			return image.Name, nil
 		}
 	}
-	return "", fmt.Errorf("migration image is not selected from verified signed OCI inputs")
+	return "", fmt.Errorf("control-plane image is not selected from verified signed OCI inputs")
 }

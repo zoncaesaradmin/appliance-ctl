@@ -70,7 +70,7 @@ func validateLocalVolumeDirectory(path string) error {
 	return nil
 }
 
-func BrokerRelease(resolved Resolved, config *deploymentconfig.Config, inventory clustertopology.Inventory) (helm.ChartRelease, func(), error) {
+func BrokerRelease(resolved Resolved, config *deploymentconfig.Config, inventory clustertopology.Inventory, preparedValuesPath string) (helm.ChartRelease, func(), error) {
 	rel := helm.ChartRelease{Name: messageBrokerReleaseName, ChartPath: resolved.MessageBrokerChartPath, Namespace: messageBrokerNamespace}
 	if !config.UsesRetainedMessaging() {
 		return rel, func() {}, nil
@@ -79,6 +79,13 @@ func BrokerRelease(resolved Resolved, config *deploymentconfig.Config, inventory
 		"clustered": config.UsesClusteredMessaging(), "retainedStorage": true, "replicaCount": config.MessagingReplicas(len(inventory.Nodes)), "nodeNames": inventory.NodeNames(),
 		"storage": map[string]any{"size": config.MessagingStorageSize(), "storageClassName": deploymentconfig.MessagingStorageClass},
 		"image":   map[string]any{"repository": "registry.local/nats", "digest": strings.TrimPrefix(resolved.MessageBrokerImageReference, "registry.local/nats@")},
+	}
+	if config.UsesClusteredMessaging() {
+		image, err := SignedControlPlaneImage(resolved, preparedValuesPath)
+		if err != nil {
+			return rel, nil, fmt.Errorf("broker recovery image: %w", err)
+		}
+		values["recovery"] = map[string]any{"image": image}
 	}
 	file, err := os.CreateTemp("", "zon-nats-values-*.json")
 	if err != nil {
@@ -107,7 +114,18 @@ func WaitBlobProvider(ctx context.Context, run cli.Runner, kubeconfig string, co
 
 func WaitBrokerProvider(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory) (evidence.Check, error) {
 	replicas := config.MessagingReplicas(len(inventory.Nodes))
-	return helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, messageBrokerNamespace, "message-broker", "message-broker-ready", replicas)
+	check, err := helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, messageBrokerNamespace, "message-broker", "message-broker-ready", replicas)
+	if err != nil || !config.UsesClusteredMessaging() {
+		return check, err
+	}
+	err = waitRecoveryPolicyReady(ctx, func(ctx context.Context) error { return brokerReplicationCurrent(ctx, run, kubeconfig, replicas) })
+	if err != nil {
+		check.Status = evidence.StatusFail
+		check.Message = err.Error()
+		return check, err
+	}
+	check.Message = "Message broker members and JetStream replication are current"
+	return check, nil
 }
 
 // PrepareInfrastructureUpgradeNode prepares only newly enabled local volumes

@@ -258,10 +258,11 @@ func RequireBrokerHA(chartPath string, requireRetained ...bool) error {
 		if err := json.NewDecoder(archive).Decode(&schema); err != nil {
 			return err
 		}
-		if len(schema.Properties["clustered"]) != 0 && (len(requireRetained) == 0 || !requireRetained[0] || len(schema.Properties["retainedStorage"]) != 0) {
+		retainedOnly := len(requireRetained) != 0 && requireRetained[0]
+		if len(schema.Properties["clustered"]) != 0 && ((retainedOnly && len(schema.Properties["retainedStorage"]) != 0) || (!retainedOnly && len(schema.Properties["recovery"]) != 0)) {
 			return nil
 		}
 		break
 	}
-	return fmt.Errorf("deployment config: verified broker chart does not support clustered NATS")
+	return fmt.Errorf("deployment config: verified broker chart does not support the selected messaging recovery policy")
 }

@@ -41,6 +41,10 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 			return fmt.Sprintf(`{"spec":{"renewTime":%q}}`, leaseTime.Format(time.RFC3339Nano)), nil
 		case strings.Contains(command, "get clusters.postgresql.cnpg.io"):
 			return `{"items":[{"spec":{"instances":3},"status":{"readyInstances":3,"currentPrimary":"platform-postgres-ha-1"}}]}`, nil
+		case strings.Contains(command, "wget -qO- http://127.0.0.1:8222/healthz"):
+			return `{"status":"ok"}`, nil
+		case strings.Contains(command, "wget -qO- http://127.0.0.1:8222/jsz"):
+			return `{"server_id":"test","meta_cluster":{"leader":"message-broker-0","cluster_size":3,"replicas":[{"name":"message-broker-1","current":true},{"name":"message-broker-2","current":true}]}}`, nil
 		case strings.Contains(command, "get statefulsets"):
 			checkedProviders++
 			return `{"items":[{"metadata":{"name":"message-broker"},"spec":{"replicas":3},"status":{"readyReplicas":3}}]}`, nil

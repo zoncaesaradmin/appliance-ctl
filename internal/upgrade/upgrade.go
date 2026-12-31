@@ -1349,7 +1349,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, failErr
 		}
 		if resolved.MessageBrokerChartPath != "" {
-			broker, cleanup, err := install.BrokerRelease(resolved, opts.Deployment, embeddedInventory)
+			broker, cleanup, err := install.BrokerRelease(resolved, opts.Deployment, embeddedInventory, preparedValuesPath)
 			if err != nil {
 				rollbackChecks, failErr := failUpgrade(err, rollback)
 				return nil, append(checks, rollbackChecks...), failErr

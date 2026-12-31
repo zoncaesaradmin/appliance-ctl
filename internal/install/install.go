@@ -1490,7 +1490,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	}
 	set1Releases := []helm.ChartRelease{aceInfraRelease}
 	if resolved.MessageBrokerChartPath != "" {
-		broker, cleanup, err := BrokerRelease(resolved, opts.Deployment, embeddedInventory)
+		broker, cleanup, err := BrokerRelease(resolved, opts.Deployment, embeddedInventory, preparedValuesPath)
 		if err != nil {
 			return nil, checks, failInstall(err, cleanupOnFailure())
 		}

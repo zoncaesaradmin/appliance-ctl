@@ -34,14 +34,34 @@ func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runne
 	if !changed && os.IsNotExist(pendingErr) {
 		return nil
 	}
-	previousDiffersFromHA, err := k3s.RecoveryPolicyChanged(configPath, unitPath, true)
-	if err != nil {
-		return err
+	// Capture the previous release-owned drop-ins before a policy revision.
+	// A prior interrupted write has no reliable rollback target, so fall back
+	// to upstream defaults in that case.
+	paths := k3s.RecoveryPolicyPaths(configPath, unitPath)
+	previousContents := make([][]byte, len(paths))
+	if os.IsNotExist(pendingErr) {
+		for i, path := range paths {
+			content, err := os.ReadFile(path)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			previousContents[i] = content
+		}
 	}
-	// A complete previous HA policy is the rollback target when disabling
-	// the policy. An interrupted write has no reliable previous mode;
-	// upstream defaults are the safe restart fallback in that case.
-	previousHA := changed && !previousDiffersFromHA && os.IsNotExist(pendingErr)
+	restorePrevious := func() error {
+		for i, path := range paths {
+			if previousContents[i] == nil {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				continue
+			}
+			if err := lifecycle.WriteFileAtomic(path, previousContents[i], 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	ready := func(ctx context.Context) error {
 		if h := cluster.ValidateEmbeddedEtcdAPIEndpoints(ctx, run, kubeconfig, inventory); !h.Healthy {
 			return errors.New(h.Message)
@@ -77,7 +97,7 @@ func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runne
 		// A failed restart must not leave the node unavailable during a
 		// release loop retry. Restore the previous policy and retry start;
 		// the pending receipt makes the desired policy retryable.
-		restoreErr := k3s.WriteRecoveryPolicy(configPath, unitPath, previousHA)
+		restoreErr := restorePrevious()
 		if restoreErr == nil {
 			restoreErr = ops.DaemonReload()
 		}
@@ -186,6 +206,11 @@ func currentProvidersReady(ctx context.Context, run cli.Runner, kubeconfig strin
 	for _, provider := range providers.Items {
 		if provider.Status.ReadyReplicas != provider.Spec.Replicas {
 			return fmt.Errorf("stateful provider %s has not converged", provider.Metadata.Name)
+		}
+		if provider.Metadata.Name == "message-broker" {
+			if err := brokerReplicationCurrent(ctx, run, kubeconfig, provider.Spec.Replicas); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
