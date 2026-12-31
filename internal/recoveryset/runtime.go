@@ -80,7 +80,6 @@ func secretContract(namespace, name string) (secretTarget, bool) {
 
 func runtimeTreeTargets() map[string]string {
 	return map[string]string{
-		"mini-apps":        hostdirs.MiniAppsDataDir,
 		"geo-snapshots":    hostdirs.GeoSnapshotDir,
 		"metadata-bundles": hostdirs.MetadataBundlesDir,
 		"inference-models": hostdirs.InferenceModelsDir,
@@ -163,11 +162,6 @@ func (r RuntimeState) Validate(m Manifest, installed *state.InstalledState) erro
 		}
 		seen[tree.Name] = true
 	}
-	for _, app := range installed.Components.MiniApps {
-		if !seen["mini-apps"] {
-			return fmt.Errorf("recovery: mini-app data for %s omitted", app.ID)
-		}
-	}
 	if err := validateRuntimeVolumes(r.Volumes, m); err != nil {
 		return err
 	}
@@ -198,6 +192,9 @@ func LoadRuntime(root string, manifest Manifest, installed *state.InstalledState
 		return RuntimeState{}, fmt.Errorf("recovery: decode runtime state")
 	}
 	if err := runtime.Validate(manifest, installed); err != nil {
+		return RuntimeState{}, err
+	}
+	if err := RequireMiniAppDatabaseDumps(filepath.Join(root, manifest.Database.Path), MiniAppDatabases(installed.Components.MiniApps)); err != nil {
 		return RuntimeState{}, err
 	}
 	for _, volume := range runtime.Volumes {

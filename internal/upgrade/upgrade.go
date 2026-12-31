@@ -206,9 +206,6 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		return nil, checks, fmt.Errorf("upgrade: installed-state does not record appliance ownership")
 	}
 
-	if opts.Deployment == nil {
-		opts.Deployment = installed.Deployment
-	}
 	requestedProfile := strings.TrimSpace(opts.ApplianceProfile)
 	if requestedProfile == "" {
 		requestedProfile = strings.TrimSpace(installed.ApplianceProfile)
@@ -217,6 +214,16 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	checks = append(checks, resolveChecks...)
 	if err != nil {
 		return nil, checks, fmt.Errorf("upgrade: %w", err)
+	}
+	opts.Deployment = install.DeploymentForReceipt(resolved, opts.Deployment, installed.Deployment)
+	// Adding or removing a managed database changes the infrastructure chart
+	// (the per-app connection Secret and database network policy).
+	previousDatabases := recoveryset.MiniAppDatabases(installed.Components.MiniApps)
+	selectedDatabases := recoveryset.MiniAppDatabases(resolved.MiniAppComponents())
+	slices.Sort(previousDatabases)
+	slices.Sort(selectedDatabases)
+	if !slices.Equal(previousDatabases, selectedDatabases) {
+		opts.ApplicationOnly = false
 	}
 	if err := productconfig.RequireDeploymentChartSupport(resolved.ChartPath, opts.Deployment, productconfig.DeploymentChartFeatures{AutomationSharedState: resolved.AutomationsEnabled && resolved.PostgresImageReference != "", InventoryHostAgents: resolved.HostEnabled && opts.ClusterInventoryPath != ""}); err != nil {
 		return nil, checks, err
@@ -710,7 +717,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, fmt.Errorf("upgrade: create PostgreSQL checkpoint directory: %w", err)
 		}
 		dumpPath := filepath.Join(checkpointDir, "database.dump")
-		exporter := recoveryset.KubernetesPostgresExporter{Kubeconfig: opts.KubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: cnpg != nil, Image: resolved.PostgresImageReference}
+		exporter := recoveryset.KubernetesPostgresExporter{RequiredMiniAppDatabases: recoveryset.MiniAppDatabases(installed.Components.MiniApps), Kubeconfig: opts.KubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: cnpg != nil, Image: resolved.PostgresImageReference}
 		database, exportErr := exporter.Export(ctx, dumpPath)
 		if exportErr != nil {
 			return nil, checks, fmt.Errorf("upgrade: PostgreSQL checkpoint failed: %w", exportErr)
@@ -1253,14 +1260,13 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		}
 	}
 	applier := &helm.Applier{Run: o.HelmRun, Kubeconfig: opts.KubeconfigPath}
-	var pausedLegacyMiniApps []pausedMiniApp
 	coordinatedChart := func(rel helm.ChartRelease) helm.ChartRelease {
 		if coordinatedEmbedded {
 			rel.Atomic = migration == nil
 			rel.Wait = true
 			rel.Timeout = "15m"
 		}
-		if rel.Name == aceAppsRelease.Name && (geoCutover || geoSwitchAttempted || channelCutover || automationCutover || automationSwitchAttempted || len(pausedLegacyMiniApps) > 0) {
+		if rel.Name == aceAppsRelease.Name && (geoCutover || geoSwitchAttempted || channelCutover || automationCutover || automationSwitchAttempted) {
 			// Stop pods using the new claims before rolling the chart back.
 			rel.Atomic = false
 		}
@@ -1400,7 +1406,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			}
 		}
 		if migration != nil {
-			if err := migration.restoreProviders(ctx, opts.KubeconfigPath); err != nil {
+			if err := migration.restoreProviders(ctx, opts.KubeconfigPath, opts.Deployment.MessagingReplicas(len(embeddedInventory.Nodes))); err != nil {
 				return nil, checks, err
 			}
 			checks = append(checks, evidence.Check{ID: "ha-migration-restored", Category: "backup-restore", Status: evidence.StatusPass, Message: "clustered provider data restored and verified before application rollout", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
@@ -1481,7 +1487,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	ownedDirs := hostdirs.ServiceLogDirs(logIncludeArtifact, logIncludeFiles, logIncludeDNS, logIncludeInference, logIncludeHost, true, resolved.GeoEnabled)
 	ownedDirs = append(ownedDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
 	ownedDirs = append(ownedDirs, hostdirs.GeoSnapshotDirs(resolved.GeoEnabled)...)
-	ownedDirs = append(ownedDirs, resolved.MiniAppDirs()...)
+	ownedDirs = append(ownedDirs, resolved.MiniAppLogDirs()...)
 	for _, dir := range ownedDirs {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare owned directory %s: %w", dir.Path, err), rollback)
@@ -1751,17 +1757,6 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, err
 		}
 	}
-	restoreLegacyMiniApps := func(rollbackCtx context.Context, err error) {
-		if err == nil {
-			err = restoreMiniApps(rollbackCtx, o.HelmRun, opts.KubeconfigPath, pausedLegacyMiniApps)
-		}
-		if err != nil {
-			checks = append(checks, evidence.Check{
-				ID: "upgrade-mini-app-namespace-rollback", Category: "chart", Status: evidence.StatusFail,
-				Message: err.Error(), Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true,
-			})
-		}
-	}
 	rollbackApplicationReleases := func() {
 		// Once the legacy broker has been removed, rolling application releases
 		// back to their old ace-control broker endpoint would create a second
@@ -1770,23 +1765,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		if migration != nil || legacyMessageBrokerRemoved || geoSwitchAttempted || channelSwitchAttempted || automationSwitchAttempted {
 			return
 		}
-		if len(pausedLegacyMiniApps) > 0 {
-			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-			defer cancel()
-			var moved []string
-			for _, app := range pausedLegacyMiniApps {
-				if !slices.Contains(moved, app.id) {
-					moved = append(moved, app.id)
-				}
-			}
-			_, err := pauseMiniApps(rollbackCtx, o.HelmRun, opts.KubeconfigPath, productconfig.MiniAppsNamespace, aceAppsRelease.Namespace, "", moved)
-			if err == nil {
-				err = applier.RollbackInNamespace(rollbackCtx, aceAppsRelease.Name, aceAppsRelease.Namespace, false)
-			}
-			restoreLegacyMiniApps(rollbackCtx, err)
-		} else {
-			_ = applier.RollbackInNamespace(ctx, aceAppsRelease.Name, aceAppsRelease.Namespace, false)
-		}
+		_ = applier.RollbackInNamespace(ctx, aceAppsRelease.Name, aceAppsRelease.Namespace, false)
 		for _, release := range []helm.ChartRelease{aceAppCoreRelease, aceSystemRelease} {
 			_ = applier.RollbackInNamespace(ctx, release.Name, release.Namespace, false)
 		}
@@ -1794,6 +1773,9 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			_ = applier.RollbackInNamespace(ctx, messageBrokerReleaseName, messageBrokerNamespace, false)
 			_ = applier.RollbackInNamespace(ctx, aceInfraRelease.Name, aceInfraRelease.Namespace, false)
 		}
+	}
+	if err := install.ProvisionMiniAppDatabases(ctx, o.HelmRun, nil, opts.KubeconfigPath, resolved.MiniApps, cnpg != nil); err != nil {
+		return nil, checks, err
 	}
 	applicationReleases := []struct {
 		release helm.ChartRelease
@@ -1804,24 +1786,6 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		{release: aceAppsRelease, label: "application workloads"},
 	}
 	for _, applicationRelease := range applicationReleases {
-		if applicationRelease.release.Name == aceAppsRelease.Name {
-			var ids []string
-			for _, app := range resolved.MiniApps.Apps {
-				ids = append(ids, app.ID)
-			}
-			paused, pauseErr := pauseLegacyMiniApps(ctx, o.HelmRun, opts.KubeconfigPath, aceAppsRelease.Namespace, ids)
-			pausedLegacyMiniApps = paused
-			if pauseErr != nil {
-				rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: prepare mini-app namespace move: %w", pauseErr), func() []evidence.Check {
-					rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-					defer cancel()
-					restoreLegacyMiniApps(rollbackCtx, nil)
-					return rollback()
-				})
-				checks = append(checks, rollbackChecks...)
-				return nil, checks, failErr
-			}
-		}
 		if applicationRelease.release.Name == aceAppsRelease.Name {
 			geoSwitchAttempted = geoSwitchAttempted || geoCutover
 			channelSwitchAttempted = channelSwitchAttempted || channelCutover
@@ -2030,9 +1994,6 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			diagnosticRelease.Namespace = wait.namespace
 			checks = append(checks, helm.CollectFailureDiagnostics(ctx, o.HelmRun, opts.KubeconfigPath, diagnosticRelease)...)
 			rollbackChecks, failErr := failUpgrade(fmt.Errorf("upgrade: wait for %s: %w", wait.deployment, waitErr), func() []evidence.Check {
-				if len(pausedLegacyMiniApps) > 0 {
-					rollbackApplicationReleases()
-				}
 				return rollback()
 			})
 			checks = append(checks, rollbackChecks...)

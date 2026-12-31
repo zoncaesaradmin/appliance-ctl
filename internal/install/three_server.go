@@ -60,6 +60,15 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if resolved.Compatibility.DeploymentTopology != clustertopology.EmbeddedEtcdV1 {
 		return nil, checks, errors.New("cluster server stage: signed bundle does not require embedded etcd")
 	}
+	installed, err := state.Load(base.InstalledStatePath)
+	if err != nil {
+		return nil, checks, err
+	}
+	if installed == nil {
+		base.Deployment = FreshDeployment(resolved, base.Deployment)
+	} else {
+		base.Deployment = DeploymentForReceipt(resolved, base.Deployment, installed.Deployment)
+	}
 	if base.Deployment.Replicas("auth-service") > 1 && strings.EqualFold(strings.TrimSpace(base.AuthServiceOTPDeliveryMode), "local") {
 		return nil, checks, errors.New("cluster server stage: multiple auth-service replicas require event OTP delivery")
 	}
@@ -125,10 +134,6 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 		return nil, checks, errors.New("cluster server stage: CNPG deployment differs from staged storage policy")
 	}
 
-	installed, err := state.Load(base.InstalledStatePath)
-	if err != nil {
-		return nil, checks, err
-	}
 	// A finalized receipt is the appliance this coordinator already deployed.
 	// Rebuilt bundles of the same version mint a new release ID, so that ID
 	// alone is not a migration. Every other installed receipt stays on the
@@ -362,8 +367,8 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 		enabled    bool
 		path, size string
 	}{
-		{base.Deployment.UsesClusteredMessaging(), hostdirs.HAMessagingDataDir, base.Deployment.MessagingStorageSize()},
-		{base.Deployment.UsesDistributedBlob(), hostdirs.HABlobStorageDataDir, base.Deployment.BlobStorageSize()},
+		{base.Deployment.UsesRetainedMessaging(), hostdirs.HAMessagingDataDir, base.Deployment.MessagingStorageSize()},
+		{base.Deployment.UsesRetainedBlob(), hostdirs.HABlobStorageDataDir, base.Deployment.BlobStorageSize()},
 	} {
 		if !volume.enabled {
 			continue
@@ -527,6 +532,15 @@ func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, sour
 	if resolved.Compatibility.DeploymentTopology != clustertopology.EmbeddedEtcdV1 {
 		return checks, errors.New("application preload: signed bundle must use embedded etcd")
 	}
+	if base.Deployment != nil {
+		receipt, err := clustertopology.LoadBootstrapState(filepath.Join(filepath.Dir(base.InstalledStatePath), "cluster-bootstrap-state.json"))
+		if err != nil {
+			return checks, err
+		}
+		if receipt != nil && strings.Contains(receipt.InfrastructurePolicy, "nats:") && strings.Contains(receipt.InfrastructurePolicy, "blob:") {
+			base.Deployment = FreshDeployment(resolved, base.Deployment)
+		}
+	}
 	if base.Deployment.Replicas("auth-service") > 1 && strings.EqualFold(strings.TrimSpace(base.AuthServiceOTPDeliveryMode), "local") {
 		return checks, errors.New("application preload: multiple auth-service replicas require event OTP delivery")
 	}
@@ -624,8 +638,8 @@ func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, sour
 	selected := resolved.FilterOCIImages(resolved.OCIImages)
 	applicationImages := resolved.FilterApplicationOCIImages(selected)
 	for _, image := range selected {
-		if (base.Deployment.UsesClusteredMessaging() && image.Name == resolved.MessageBrokerImageReference) ||
-			(base.Deployment.UsesDistributedBlob() && image.Name == resolved.BlobStorageImageReference) {
+		if (base.Deployment.UsesRetainedMessaging() && image.Name == resolved.MessageBrokerImageReference) ||
+			(base.Deployment.UsesRetainedBlob() && image.Name == resolved.BlobStorageImageReference) {
 			applicationImages = append(applicationImages, image)
 		}
 	}
@@ -701,7 +715,7 @@ func (o *Orchestrator) reconcilePeerTunnel(resolved Resolved, base Options, inve
 }
 
 func (o *Orchestrator) prepareReplicaMetadata(opts Options, resolved Resolved) error {
-	if !opts.Deployment.UsesDistributedBlob() && !resolved.AutomationsEnabled {
+	if !opts.Deployment.UsesRetainedBlob() && !resolved.AutomationsEnabled {
 		return nil
 	}
 	metadataDir := strings.TrimSpace(opts.MetadataBundlesDir)
@@ -717,6 +731,11 @@ func (o *Orchestrator) prepareReplicaMetadata(opts Options, resolved Resolved) e
 
 func (o *Orchestrator) prepareReplicaLogDirs(config *deploymentconfig.Config, resolved Resolved) ([]evidence.Check, error) {
 	var dirs []hostdirs.OwnedDir
+	for _, app := range resolved.MiniApps.Apps {
+		if config.UsesInventoryPlacement() || config.DefaultApplicationReplicas() > 1 {
+			dirs = append(dirs, hostdirs.MiniAppLogDir(app.ID, app.RunAsUser))
+		}
+	}
 	if resolved.AutomationsEnabled {
 		for _, dir := range hostdirs.ServiceLogDirs(false, false, false, false, false, true) {
 			if dir.Path == hostdirs.AutomationRuntimeLogDir {
@@ -724,14 +743,14 @@ func (o *Orchestrator) prepareReplicaLogDirs(config *deploymentconfig.Config, re
 			}
 		}
 	}
-	if config.Replicas("ui-server") > 1 || config.UsesDistributedBlob() {
+	if config.UsesInventoryPlacement() || config.Replicas("ui-server") > 1 || config.UsesDistributedBlob() {
 		for _, dir := range hostdirs.ServiceLogDirs(false, false, false, false, false, false) {
-			if (dir.Path == hostdirs.UILogDir && config.Replicas("ui-server") > 1) || (dir.Path == hostdirs.APIServerLogDir && config.UsesDistributedBlob()) {
+			if (dir.Path == hostdirs.UILogDir && (config.UsesInventoryPlacement() || config.Replicas("ui-server") > 1)) || (dir.Path == hostdirs.APIServerLogDir && config.UsesRetainedBlob()) {
 				dirs = append(dirs, dir)
 			}
 		}
 	}
-	dirs = append(dirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled() && config.Replicas("offering-svc") > 1, resolved.ProviderManagementEnabled && config.Replicas("provider-svc") > 1)...)
+	dirs = append(dirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled() && (config.UsesInventoryPlacement() || config.Replicas("offering-svc") > 1), resolved.ProviderManagementEnabled && (config.UsesInventoryPlacement() || config.Replicas("provider-svc") > 1))...)
 	if resolved.GeoEnabled {
 		for _, dir := range hostdirs.ServiceLogDirs(false, false, false, false, false, false, true) {
 			if dir.Path == hostdirs.GeoDataAPILogDir {

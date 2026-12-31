@@ -34,15 +34,16 @@ type Signals struct {
 	// and K3s active). Checked distinguishes "not checked" from "checked
 	// and unhealthy" so a not-yet-installed or K3s-down host doesn't get
 	// a misleading chart/ingress failure on top of the real cause.
-	ChartHealth      ChartHealth
-	RegistryHealth   ChartHealth
-	RegistryStorage  ChartHealth
-	DNSHealth        ChartHealth
-	IngressHealth    IngressHealth
-	ClusterInventory ClusterInventoryHealth
-	ApplicationLogs  []evidence.Check
-	GeoSnapshots     []evidence.Check
-	MiniApps         []evidence.Check
+	ChartHealth           ChartHealth
+	RegistryHealth        ChartHealth
+	RegistryStorage       ChartHealth
+	DNSHealth             ChartHealth
+	IngressHealth         IngressHealth
+	ClusterInventory      ClusterInventoryHealth
+	InfrastructureStorage []evidence.Check
+	ApplicationLogs       []evidence.Check
+	GeoSnapshots          []evidence.Check
+	MiniApps              []evidence.Check
 }
 
 // ChartHealth reports whether the appliance's Helm release is deployed.
@@ -198,6 +199,7 @@ func Evaluate(sig Signals) []evidence.Check {
 		})
 	}
 
+	checks = append(checks, sig.InfrastructureStorage...)
 	checks = append(checks, sig.ApplicationLogs...)
 	checks = append(checks, sig.GeoSnapshots...)
 	return append(checks, sig.MiniApps...)

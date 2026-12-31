@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/bundle"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/metadatabundle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/miniapp"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/releaseinput"
@@ -331,7 +332,7 @@ func Assemble(ctx context.Context, cfg Config) (Result, error) {
 		}
 	}
 	cnpgChart := input.Artifacts.CNPGOperatorChart
-	if cnpgChart.Path != "" || len(cnpgImages) != 0 {
+	if input.Compatibility.K3sVersion == deploymentconfig.CNPGK3sVersion || cnpgChart.Path != "" || len(cnpgImages) != 0 {
 		if cnpgChart.Path == "" || len(cnpgImages) != 2 {
 			return Result{}, fmt.Errorf("releasebundle: CNPG operator chart and both images are required together")
 		}

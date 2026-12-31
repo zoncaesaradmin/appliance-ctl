@@ -293,7 +293,7 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		}
 	}
 	dumpPath := filepath.Join(root, "database.dump")
-	exporter := recoveryset.KubernetesPostgresExporter{Kubeconfig: defaultKubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: installed.Deployment.UsesCNPG(), Image: installed.Components.PostgresImageReference}
+	exporter := recoveryset.KubernetesPostgresExporter{RequiredMiniAppDatabases: recoveryset.MiniAppDatabases(installed.Components.MiniApps), Kubeconfig: defaultKubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: installed.Deployment.UsesCNPG(), Image: installed.Components.PostgresImageReference}
 	database, err := exporter.Export(ctx, dumpPath)
 	if err != nil {
 		return finish(result, "failed", 1, "backup: "+err.Error(), nil)

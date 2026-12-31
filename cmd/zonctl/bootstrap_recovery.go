@@ -168,7 +168,7 @@ func resolveBootstrapRecoveryInputs(opts cliOptions, resolved install.Resolved) 
 		}
 		providerRoot = root
 		blobPath = ""
-	} else if portable && (opts.deploymentConfig.UsesDistributedBlob() || opts.deploymentConfig.UsesClusteredMessaging()) {
+	} else if portable && (opts.deploymentConfig.UsesRetainedBlob() || opts.deploymentConfig.UsesRetainedMessaging()) {
 		return bootstrapRecoveryInputs{}, fmt.Errorf("clustered provider restore requires logical provider artifacts")
 	} else if blobPath == "" {
 		return bootstrapRecoveryInputs{}, fmt.Errorf("system backup does not include required blob-storage artifact")
@@ -211,10 +211,7 @@ func validatePortableCatalog(source *state.InstalledState, resolved install.Reso
 			}
 		}
 	}
-	expected := []state.MiniAppComponent{}
-	for _, app := range resolved.MiniApps.Apps {
-		expected = append(expected, state.MiniAppComponent{ID: app.ID, ImageReference: app.ImageReference, RunAsUser: app.RunAsUser})
-	}
+	expected := resolved.MiniAppComponents()
 	actual := slices.Clone(source.Components.MiniApps)
 	sortApps := func(apps []state.MiniAppComponent) {
 		slices.SortFunc(apps, func(a, b state.MiniAppComponent) int { return strings.Compare(a.ID, b.ID) })

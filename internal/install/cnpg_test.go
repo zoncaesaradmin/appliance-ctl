@@ -133,10 +133,10 @@ func TestWaitCNPGRequiresDistinctReadyNodes(t *testing.T) {
 func TestEnsureInventoryCoreDNSUsesInventoryAndChecksPlacement(t *testing.T) {
 	ctx := context.Background()
 	neverRun := func(_ context.Context, _ string, _ ...string) (string, error) {
-		t.Fatal("single-node or legacy topology must preserve the existing CoreDNS configuration")
+		t.Fatal("an absent inventory must preserve the existing CoreDNS configuration")
 		return "", nil
 	}
-	for _, selection := range []clustertopology.Inventory{{}, {Nodes: []clustertopology.Node{{Name: "node-a"}}}} {
+	for _, selection := range []clustertopology.Inventory{{}} {
 		if checks, err := EnsureInventoryCoreDNS(ctx, neverRun, "kubeconfig", selection); err != nil || len(checks) != 0 {
 			t.Fatalf("unexpected single-node CoreDNS result: %v, %v", checks, err)
 		}
@@ -147,6 +147,7 @@ func TestEnsureInventoryCoreDNSUsesInventoryAndChecksPlacement(t *testing.T) {
 		placement string
 		wantErr   bool
 	}{
+		{"one node", []string{"a"}, "a True\n", false},
 		{"three nodes", []string{"a", "b", "c"}, "a True\nb True\nc True\n", false},
 		{"five nodes", []string{"a", "b", "c", "d", "e"}, "a True\nb True\nc True\nd True\ne True\n", false},
 		{"co-located pods", []string{"a", "b", "c"}, "a True\nb True\nb True\n", true},
@@ -220,5 +221,31 @@ func TestApplicationReplicaPlacementAfterReplacement(t *testing.T) {
 				t.Fatalf("checks=%+v error=%v", checks, err)
 			}
 		})
+	}
+}
+
+func TestFreshDeploymentUsesInventoryProviderPolicy(t *testing.T) {
+	var resolved Resolved
+	resolved.Compatibility.DeploymentTopology = clustertopology.EmbeddedEtcdV1
+	resolved.Compatibility.K3sVersion = deploymentconfig.CNPGK3sVersion
+	standard := FreshDeployment(resolved, nil)
+	for _, nodes := range []int{1, 3} {
+		if !standard.UsesCNPG() || !standard.UsesInventoryPlacement() || !standard.UsesRetainedMessaging() || standard.Validate() != nil || standard.ValidateReplicaCapacity(nodes) != nil {
+			t.Fatalf("common standard policy invalid for %d nodes: %#v", nodes, standard)
+		}
+		if standard.MessagingReplicas(nodes) != 1 || standard.BlobReplicas(nodes) != 1 || standard.DatabaseStorageSize() != "8Gi" || standard.BlobStorageSize() != "8Gi" {
+			t.Fatalf("standard provider count differs for inventory of %d", nodes)
+		}
+	}
+	ha, err := deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","availability":"ha","messaging":{"mode":"clustered"},"blob_storage":{"mode":"distributed"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ha = FreshDeployment(resolved, ha)
+	if !ha.UsesInventoryPlacement() || ha.MessagingReplicas(3) != 3 || ha.BlobReplicas(3) != 3 || ha.ValidateReplicaCapacity(3) != nil || ha.ValidateReplicaCapacity(1) == nil {
+		t.Fatal("HA inventory policy invalid")
+	}
+	if err := deploymentconfig.ValidateInfrastructureTransition(standard, ha); err == nil {
+		t.Fatal("provider membership changes need a verified logical recovery")
 	}
 }

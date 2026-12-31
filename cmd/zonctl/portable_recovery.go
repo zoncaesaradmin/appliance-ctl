@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
-	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/recoveryset"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 )
@@ -18,12 +17,6 @@ func capturePortableRuntime(ctx context.Context, root, id string, opts cliOption
 	runtime.Secrets, err = recoveryset.CaptureRuntimeSecrets(ctx, cli.Exec, defaultKubeconfigPath)
 	if err != nil {
 		return nil, err
-	}
-	for _, app := range installed.Components.MiniApps {
-		info, err := os.Stat(filepath.Join(hostdirs.MiniAppsDataDir, app.ID))
-		if err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("mini-app %s data missing", app.ID)
-		}
 	}
 	var artifacts, volumes []recoveryset.Artifact
 	runtime.Trees, artifacts, err = recoveryset.CaptureRuntimeTrees(root)

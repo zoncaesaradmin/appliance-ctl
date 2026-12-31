@@ -105,9 +105,6 @@ func CaptureRuntimeVolumes(ctx context.Context, run cli.Runner, kubeconfig, imag
 		ns, name := claim.Metadata.Namespace, claim.Metadata.Name
 		contract, ok := lookupVolume(ns, name)
 		if !ok {
-			if (ns == productconfig.MiniAppsNamespace || ns == productconfig.ControlPlaneAppsNamespace) && strings.HasPrefix(name, "mini-app-") && claim.Spec.StorageClassName != nil && *claim.Spec.StorageClassName == "" && claim.Spec.VolumeName == name+"-data-"+ns {
-				continue
-			}
 			if ns == productconfig.InfrastructureNamespace && (name == "controlplane-database-data" || name == "blob-storage-data" || providerVolumePattern.MatchString(name)) {
 				continue // covered by the logical provider snapshot, including retained prior-provider claims
 			}

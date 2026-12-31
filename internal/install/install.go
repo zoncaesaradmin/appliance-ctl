@@ -263,8 +263,8 @@ func createBootstrapConfigurationSecret(ctx context.Context, run cli.Runner, kub
 // StatefulSet is already ready, but no control-plane process has connected to
 // it yet, so restoring a logical dump cannot race schema migration or normal
 // configuration reconciliation.
-func restoreBootstrapPostgresProvider(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, kubeconfig, namespace, dumpPath string, cnpg bool) error {
-	return recoveryset.RestorePostgresProvider(ctx, run, copy, kubeconfig, namespace, dumpPath, cnpg)
+func restoreBootstrapPostgresProvider(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, kubeconfig, namespace, dumpPath string, cnpg bool, apps ...string) error {
+	return recoveryset.RestorePostgresProvider(ctx, run, copy, kubeconfig, namespace, dumpPath, cnpg, apps...)
 }
 
 func restoreBootstrapPostgres(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, kubeconfig, namespace, dumpPath string) error {
@@ -1279,7 +1279,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 	)
 	ownedDirs = append(ownedDirs, hostdirs.ApplicationLogDirs(resolved.OfferingEnabled(), resolved.ProviderManagementEnabled)...)
 	ownedDirs = append(ownedDirs, hostdirs.GeoSnapshotDirs(resolved.GeoEnabled)...)
-	ownedDirs = append(ownedDirs, resolved.MiniAppDirs()...)
+	ownedDirs = append(ownedDirs, resolved.MiniAppLogDirs()...)
 	for _, dir := range ownedDirs {
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: prepare owned directory %s: %w", dir.Path, err), runRollbacks())
@@ -1501,7 +1501,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		// Preserve the CNPG Cluster and its PVC bindings across interrupted
 		// installs. Reapplying the same release is the supported retry path.
 		rollback := result.rollback
-		if (cnpg != nil && rel.Name == aceInfraRelease.Name) || (opts.Deployment.UsesClusteredMessaging() && rel.Name == messageBrokerReleaseName) {
+		if (cnpg != nil && rel.Name == aceInfraRelease.Name) || (opts.Deployment.UsesRetainedMessaging() && rel.Name == messageBrokerReleaseName) {
 			rollback = nil
 		}
 		if result.err != nil {
@@ -1536,8 +1536,11 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, failInstall(fmt.Errorf("install: %w", databaseReplicaErr), cleanupOnFailure(databaseReplica.Cleanup))
 		}
 		rollbacks = append(rollbacks, databaseReplica.Cleanup)
+		if err := ProvisionMiniAppDatabases(ctx, o.HelmRun, nil, opts.KubeconfigPath, resolved.MiniApps, cnpg != nil); err != nil {
+			return nil, checks, failInstall(err, cleanupOnFailure())
+		}
 		if bootstrapMode == BootstrapRestoreRecoverySet && !portablePhase.Ready {
-			if err := restoreBootstrapPostgresProvider(ctx, o.HelmRun, o.FileInput, opts.KubeconfigPath, productconfig.InfrastructureNamespace, opts.BootstrapDatabaseRestorePath, cnpg != nil); err != nil {
+			if err := restoreBootstrapPostgresProvider(ctx, o.HelmRun, o.FileInput, opts.KubeconfigPath, productconfig.InfrastructureNamespace, opts.BootstrapDatabaseRestorePath, cnpg != nil, recoveryset.MiniAppDatabases(resolved.MiniAppComponents())...); err != nil {
 				return nil, checks, failInstall(err, cleanupOnFailure())
 			}
 			checks = append(checks, evidence.Check{ID: "recovery-set-database-restored", Category: "backup-restore", Status: evidence.StatusPass, Message: "verified PostgreSQL logical artifact restored before control-plane deployment", Timestamp: time.Now().UTC(), Idempotent: false, SecretsRedacted: true})
@@ -1566,10 +1569,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 			return nil, checks, failInstall(err, cleanupOnFailure())
 		}
 		// No application writers have started; retries can replace a partial import.
-		replicas := 1
-		if opts.Deployment.UsesClusteredMessaging() {
-			replicas = len(embeddedInventory.Nodes)
-		}
+		replicas := opts.Deployment.MessagingReplicas(len(embeddedInventory.Nodes))
 		if err := provider.Replace(ctx, opts.BootstrapProviderRestoreRoot, set, true, true, replicas); err != nil {
 			return nil, checks, failInstall(fmt.Errorf("install: restore logical providers: %w", err), cleanupOnFailure())
 		}

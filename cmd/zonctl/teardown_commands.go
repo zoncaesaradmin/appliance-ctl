@@ -138,7 +138,6 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 	clustered := (staged != nil && staged.InfrastructurePolicy != "") || (installed != nil && installed.Deployment.InfrastructurePolicy() != "")
 	var portableDirs []string
 	var fullRecovery bool
-	var sourceReceipt *state.InstalledState
 	backupVerified := false
 	// PostgreSQL recovery sets live at an operator-chosen durable location;
 	// unlike legacy backup IDs, they are intentionally not retained in the
@@ -186,12 +185,11 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 			if _, err := recoveryset.LoadRuntime(root, set, recovered); err != nil {
 				return finish(result, "failed", 1, "factory-reset: portable runtime verification: "+err.Error(), nil)
 			}
-			sourceReceipt = recovered
 			portableDirs = []string{hostdirs.BlobStorageDir, hostdirs.GeoSnapshotDir}
-			if recovered.Deployment.UsesClusteredMessaging() {
+			if recovered.Deployment.UsesRetainedMessaging() {
 				portableDirs = append(portableDirs, hostdirs.HAMessagingDataDir)
 			}
-			if recovered.Deployment.UsesDistributedBlob() {
+			if recovered.Deployment.UsesRetainedBlob() {
 				portableDirs = append(portableDirs, hostdirs.HABlobStorageDataDir)
 			}
 		}
@@ -221,15 +219,11 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 		return finish(result, "succeeded", 0, "factory-reset: recovery inputs verified (dry run)", data)
 	}
 	ops := k3s.DefaultOps()
-	miniAppsDataDir := hostdirs.MiniAppsDataDir
-	if fullRecovery && sourceReceipt.Cluster != nil && sourceReceipt.Cluster.ControlPlaneNode != opts.nodeName {
-		miniAppsDataDir = ""
-	}
 	databaseDir := hostdirs.ControlPlaneDatabaseDataDir
 	if (installed != nil && installed.Deployment.UsesCNPG()) || (staged != nil && staged.CNPGStorageSize != "") {
 		databaseDir = hostdirs.CNPGDatabaseDataDir
 	}
-	checks, err := teardown.FactoryReset(ctx, ops, defaultK3sUnitName, opts.stateDir, defaultK3sBinaryDestPath, defaultK3sConfigPath, defaultK3sRegistriesPath, defaultK3sUnitPath, defaultKubectlSymlinkPath, defaultK3sCNINetworkDir, append([]string(nil), defaultK3sCNIInterfaces...), defaultK3sDataDir, databaseDir, hostdirs.MetadataBundlesDir, hostdirs.InferenceModelsDir, miniAppsDataDir, defaultZonctlRealPath, defaultZonctlLauncherPath, backupVerified, opts.forceDataLoss, portableDirs...)
+	checks, err := teardown.FactoryReset(ctx, ops, defaultK3sUnitName, opts.stateDir, defaultK3sBinaryDestPath, defaultK3sConfigPath, defaultK3sRegistriesPath, defaultK3sUnitPath, defaultKubectlSymlinkPath, defaultK3sCNINetworkDir, append([]string(nil), defaultK3sCNIInterfaces...), defaultK3sDataDir, databaseDir, hostdirs.MetadataBundlesDir, hostdirs.InferenceModelsDir, defaultZonctlRealPath, defaultZonctlLauncherPath, backupVerified, opts.forceDataLoss, portableDirs...)
 
 	reportID := "evidence-" + time.Now().UTC().Format("20060102T150405Z0700")
 	if report, buildErr := evidence.BuildReport("factory-reset", version, reportID, checks, time.Now()); buildErr == nil {

@@ -11,7 +11,6 @@ package hostdirs
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // ApplianceSharedFSGID is the one numeric group ID shared across every
@@ -147,8 +146,6 @@ const (
 	// bundles mounted into the control-plane pod at
 	// {persistence.dataDir}/metadata-bundles.
 	MetadataBundlesDir = "/data/zon/metadata-bundles"
-	// MiniAppsDataDir contains the bootstrap node's per-app local volumes.
-	MiniAppsDataDir = "/data/zon/mini-apps"
 )
 
 // OwnedDir describes one appliance-managed host directory whose ownership and
@@ -161,14 +158,26 @@ type OwnedDir struct {
 	Mode    os.FileMode
 }
 
-// MiniAppDirs is the directory contract shared by installation and diagnostics.
-// Callers provide an app ID and identity validated by the signed catalog or receipt.
-func MiniAppDirs(id string, uid int) []OwnedDir {
-	name := "mini-app-" + id
-	return []OwnedDir{
-		{CheckID: name + "-data-directory-owned", Path: filepath.Join(MiniAppsDataDir, id), UID: uid, GID: uid, Mode: 0o770 | os.ModeSetgid},
-		{CheckID: name + "-log-directory-owned", Path: "/data/zon/logs/" + name, UID: uid, GID: uid, Mode: ServiceLogDirMode},
+// RetainedProviderDirs describes the node-local storage contract shared by
+// server preparation and ownership diagnostics.
+func RetainedProviderDirs(database, messaging, blob bool) []OwnedDir {
+	var dirs []OwnedDir
+	if database {
+		dirs = append(dirs, OwnedDir{CheckID: "cnpg-local-volume-owned", Path: CNPGDatabaseDataDir, UID: CNPGDatabaseDirOwnerUID, GID: CNPGDatabaseDirOwnerUID, Mode: PrivateServiceDirMode})
 	}
+	if messaging {
+		dirs = append(dirs, OwnedDir{CheckID: "nats-local-volume-owned", Path: HAMessagingDataDir, UID: MessageBrokerDirOwnerUID, GID: MessageBrokerDirOwnerUID, Mode: PrivateServiceDirMode})
+	}
+	if blob {
+		dirs = append(dirs, OwnedDir{CheckID: "blob-local-volume-owned", Path: HABlobStorageDataDir, UID: BlobStorageDirOwnerUID, GID: ApplianceSharedFSGID, Mode: PrivateServiceDirMode})
+	}
+	return dirs
+}
+
+// MiniAppLogDir is the host log directory for a signed Zonapp identity.
+func MiniAppLogDir(id string, uid int) OwnedDir {
+	name := "mini-app-" + id
+	return OwnedDir{CheckID: name + "-log-directory-owned", Path: "/data/zon/logs/" + name, UID: uid, GID: uid, Mode: ServiceLogDirMode}
 }
 
 // ApplicationLogDirs declares service-private host log mounts. Their group is

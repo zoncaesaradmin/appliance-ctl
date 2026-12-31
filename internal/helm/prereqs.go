@@ -1024,6 +1024,12 @@ func EnsureOfferingDatabaseConnectionReplica(ctx context.Context, run cli.Runner
 		[]string{"password", "dsn"}, "offering database connection", "chart-prereq-offering-database-connection-replica")
 }
 
+// EnsureMiniAppDatabaseConnectionReplica exposes only an app's own DSN.
+func EnsureMiniAppDatabaseConnectionReplica(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, targetNamespace, secretName string) (PreparedRelease, error) {
+	return ensureSecretDataReplica(ctx, run, kubeconfig, sourceNamespace, targetNamespace, secretName,
+		[]string{"password", "dsn"}, "mini-app database connection", "chart-prereq-"+secretName)
+}
+
 func ensureSecretDataReplica(ctx context.Context, run cli.Runner, kubeconfig, sourceNamespace, targetNamespace, secretName string, keys []string, description, checkID string) (PreparedRelease, error) {
 	return ensureSecretDataReplicaNamed(ctx, run, kubeconfig, sourceNamespace, secretName, targetNamespace, secretName, keys, description, checkID)
 }

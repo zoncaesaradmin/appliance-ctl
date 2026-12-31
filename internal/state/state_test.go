@@ -60,7 +60,7 @@ func TestSaveThenLoad_RoundTrips(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "installed-state.json")
 	want := sampleState()
 	want.Cluster = sampleCluster()
-	want.Components.MiniApps = []state.MiniAppComponent{{ID: "pilot-notes", RunAsUser: 12001,
+	want.Components.MiniApps = []state.MiniAppComponent{{ID: "pilot-notes", RunAsUser: 12001, Storage: "stateless", ReplicaSafe: true,
 		ImageReference: "registry.local/mini-app-pilot-notes@sha256:" + strings.Repeat("a", 64)}}
 
 	if err := state.Save(path, want); err != nil {

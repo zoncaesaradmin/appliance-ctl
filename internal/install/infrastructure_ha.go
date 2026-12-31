@@ -22,12 +22,12 @@ import (
 // PrepareInfrastructureStorage provisions one retained volume on each enrolled
 // server. Distinct classes isolate the three stateful providers.
 func PrepareInfrastructureStorage(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory) error {
-	if config.UsesClusteredMessaging() {
+	if config.UsesRetainedMessaging() {
 		if err := prepareRetainedLocalStorage(ctx, run, kubeconfig, inventory, deploymentconfig.MessagingStorageClass, "zon-nats-", "message-broker", hostdirs.HAMessagingDataDir, config.MessagingStorageSize()); err != nil {
 			return err
 		}
 	}
-	if config.UsesDistributedBlob() {
+	if config.UsesRetainedBlob() {
 		if err := prepareRetainedLocalStorage(ctx, run, kubeconfig, inventory, deploymentconfig.BlobStorageClass, "zon-blob-", "blob-storage", hostdirs.HABlobStorageDataDir, config.BlobStorageSize()); err != nil {
 			return err
 		}
@@ -36,26 +36,19 @@ func PrepareInfrastructureStorage(ctx context.Context, run cli.Runner, kubeconfi
 }
 
 func (o *Orchestrator) prepareInfrastructureHostDirectories(ctx context.Context, config *deploymentconfig.Config) error {
-	if config.UsesClusteredMessaging() {
-		if err := validateLocalVolumeDirectory(hostdirs.HAMessagingDataDir); err != nil {
+	for _, dir := range hostdirs.RetainedProviderDirs(false, config.UsesRetainedMessaging(), config.UsesRetainedBlob()) {
+		if err := validateLocalVolumeDirectory(dir.Path); err != nil {
 			return err
 		}
-		if err := o.EnsureOwnedDir(hostdirs.HAMessagingDataDir, hostdirs.MessageBrokerDirOwnerUID, hostdirs.MessageBrokerDirOwnerUID, hostdirs.PrivateServiceDirMode); err != nil {
-			return err
+		if dir.Path == hostdirs.HABlobStorageDataDir && config.UsesDistributedBlob() {
+			// A missing dedicated disk must never become a directory on the OS disk.
+			output, err := cli.Exec(ctx, "findmnt", "--noheadings", "--output", "TARGET,FSTYPE", "--target", dir.Path)
+			fields := strings.Fields(output)
+			if err != nil || len(fields) != 2 || fields[0] != dir.Path || fields[1] != "xfs" {
+				return fmt.Errorf("distributed blob storage requires a dedicated XFS mount at %s", dir.Path)
+			}
 		}
-	}
-	if config.UsesDistributedBlob() {
-		if err := validateLocalVolumeDirectory(hostdirs.HABlobStorageDataDir); err != nil {
-			return err
-		}
-		// Require a dedicated mounted XFS filesystem before creating or changing
-		// ownership. A missing disk must never become a directory on the OS disk.
-		output, err := cli.Exec(ctx, "findmnt", "--noheadings", "--output", "TARGET,FSTYPE", "--target", hostdirs.HABlobStorageDataDir)
-		fields := strings.Fields(output)
-		if err != nil || len(fields) != 2 || fields[0] != hostdirs.HABlobStorageDataDir || fields[1] != "xfs" {
-			return fmt.Errorf("distributed blob storage requires a dedicated XFS mount at %s", hostdirs.HABlobStorageDataDir)
-		}
-		if err := o.EnsureOwnedDir(hostdirs.HABlobStorageDataDir, hostdirs.BlobStorageDirOwnerUID, hostdirs.ApplianceSharedFSGID, hostdirs.PrivateServiceDirMode); err != nil {
+		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
 			return err
 		}
 	}
@@ -79,11 +72,11 @@ func validateLocalVolumeDirectory(path string) error {
 
 func BrokerRelease(resolved Resolved, config *deploymentconfig.Config, inventory clustertopology.Inventory) (helm.ChartRelease, func(), error) {
 	rel := helm.ChartRelease{Name: messageBrokerReleaseName, ChartPath: resolved.MessageBrokerChartPath, Namespace: messageBrokerNamespace}
-	if !config.UsesClusteredMessaging() {
+	if !config.UsesRetainedMessaging() {
 		return rel, func() {}, nil
 	}
 	values := map[string]any{
-		"clustered": true, "replicaCount": len(inventory.Nodes), "nodeNames": inventory.NodeNames(),
+		"clustered": config.UsesClusteredMessaging(), "retainedStorage": true, "replicaCount": config.MessagingReplicas(len(inventory.Nodes)), "nodeNames": inventory.NodeNames(),
 		"storage": map[string]any{"size": config.MessagingStorageSize(), "storageClassName": deploymentconfig.MessagingStorageClass},
 		"image":   map[string]any{"repository": "registry.local/nats", "digest": strings.TrimPrefix(resolved.MessageBrokerImageReference, "registry.local/nats@")},
 	}
@@ -106,17 +99,14 @@ func BrokerRelease(resolved Resolved, config *deploymentconfig.Config, inventory
 }
 
 func WaitBlobProvider(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory) (evidence.Check, error) {
-	if config.UsesDistributedBlob() {
-		return helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready", len(inventory.Nodes))
+	if config.UsesRetainedBlob() {
+		return helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready", config.BlobReplicas(len(inventory.Nodes)))
 	}
 	return helm.WaitDeploymentAvailable(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready")
 }
 
 func WaitBrokerProvider(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory) (evidence.Check, error) {
-	replicas := 1
-	if config.UsesClusteredMessaging() {
-		replicas = len(inventory.Nodes)
-	}
+	replicas := config.MessagingReplicas(len(inventory.Nodes))
 	return helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, messageBrokerNamespace, "message-broker", "message-broker-ready", replicas)
 }
 
@@ -141,8 +131,8 @@ func (o *Orchestrator) PrepareInfrastructureUpgradeNode(ctx context.Context, con
 		enabled      bool
 		policy, path string
 	}{
-		{config.UsesClusteredMessaging(), "nats:", hostdirs.HAMessagingDataDir},
-		{config.UsesDistributedBlob(), "blob:", hostdirs.HABlobStorageDataDir},
+		{config.UsesRetainedMessaging(), "nats:", hostdirs.HAMessagingDataDir},
+		{config.UsesRetainedBlob(), "blob:", hostdirs.HABlobStorageDataDir},
 	} {
 		if volume.enabled && strings.Contains(previous, volume.policy) {
 			if _, err := os.Stat(volume.path); err != nil {
@@ -164,8 +154,8 @@ func (o *Orchestrator) PrepareInfrastructureUpgradeNode(ctx context.Context, con
 		enabled            bool
 		prefix, path, size string
 	}{
-		{config.UsesClusteredMessaging(), "nats:", hostdirs.HAMessagingDataDir, config.MessagingStorageSize()},
-		{config.UsesDistributedBlob(), "blob:", hostdirs.HABlobStorageDataDir, config.BlobStorageSize()},
+		{config.UsesRetainedMessaging(), "nats:", hostdirs.HAMessagingDataDir, config.MessagingStorageSize()},
+		{config.UsesRetainedBlob(), "blob:", hostdirs.HABlobStorageDataDir, config.BlobStorageSize()},
 	} {
 		if !volume.enabled || strings.Contains(previous, volume.prefix) {
 			continue

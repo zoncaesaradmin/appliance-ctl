@@ -41,7 +41,7 @@ func DeploymentValues(config *deploymentconfig.Config, profile string, catalog P
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-	if config == nil || (len(config.Workloads) == 0 && !config.UsesHAAvailability()) {
+	if config == nil || (len(config.Workloads) == 0 && !config.UsesHAAvailability() && !config.UsesInventoryPlacement()) {
 		return nil, nil
 	}
 	if len(modules) == 0 {
@@ -76,9 +76,9 @@ func DeploymentValues(config *deploymentconfig.Config, profile string, catalog P
 		}
 		values[name] = value
 	}
-	if config.UsesHAAvailability() {
+	if config.UsesHAAvailability() || config.UsesInventoryPlacement() {
 		for name, available := range enabled {
-			if !available || config.Replicas(name) <= 1 {
+			if !available || name == "host-agent" || (!config.UsesInventoryPlacement() && config.Replicas(name) <= 1) {
 				continue
 			}
 			override, _ := values[name].(map[string]any)
@@ -174,6 +174,8 @@ func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Co
 		}{
 			{config.UsesClusteredMessaging(), "messaging", "replicas"},
 			{config.UsesDistributedBlob(), "blobStorage", "distributed"},
+			{config.UsesRetainedBlob() && !config.UsesDistributedBlob(), "blobStorage", "retainedStorage"},
+			{config.UsesRetainedBlob() && !config.UsesDistributedBlob(), "blobStorage", "replicas"},
 		} {
 			if feature.enabled {
 				var section struct {
@@ -223,7 +225,7 @@ func RequireDeploymentChartSupport(chartPath string, config *deploymentconfig.Co
 }
 
 // RequireBrokerHA checks the signed broker chart before setting clustered values.
-func RequireBrokerHA(chartPath string) error {
+func RequireBrokerHA(chartPath string, requireRetained ...bool) error {
 	file, err := os.Open(chartPath)
 	if err != nil {
 		return fmt.Errorf("deployment config: open signed broker chart: %w", err)
@@ -256,7 +258,7 @@ func RequireBrokerHA(chartPath string) error {
 		if err := json.NewDecoder(archive).Decode(&schema); err != nil {
 			return err
 		}
-		if len(schema.Properties["clustered"]) != 0 {
+		if len(schema.Properties["clustered"]) != 0 && (len(requireRetained) == 0 || !requireRetained[0] || len(schema.Properties["retainedStorage"]) != 0) {
 			return nil
 		}
 		break

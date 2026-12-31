@@ -33,6 +33,42 @@ type CNPGSelection struct {
 	OperatorChart string
 }
 
+// FreshDeployment resolves the common embedded-etcd provider policy for
+// signed candidates carrying CNPG. Older signed artifact sets retain their
+// original contract. An installed receipt is authoritative on refresh.
+func FreshDeployment(resolved Resolved, requested *deploymentconfig.Config) *deploymentconfig.Config {
+	if resolved.Compatibility.DeploymentTopology != clustertopology.EmbeddedEtcdV1 || resolved.Compatibility.K3sVersion != deploymentconfig.CNPGK3sVersion {
+		return requested
+	}
+	config := deploymentconfig.Config{}
+	if requested != nil {
+		config = *requested
+	}
+	config.Profile = deploymentconfig.CNPGProfile
+	if config.Availability == "" {
+		config.Availability = "standard"
+	}
+	if config.Messaging == nil {
+		config.Messaging = &deploymentconfig.Infrastructure{Mode: "standalone"}
+	}
+	if config.BlobStorage == nil {
+		config.BlobStorage = &deploymentconfig.Infrastructure{Mode: "standalone"}
+	}
+	return &config
+}
+
+// DeploymentForReceipt fills common-provider defaults for already managed
+// installations. Older receipts bind upgrades to their actual provider policy.
+func DeploymentForReceipt(resolved Resolved, requested, installed *deploymentconfig.Config) *deploymentconfig.Config {
+	if requested == nil {
+		return installed
+	}
+	if installed.UsesRetainedBlob() && installed.UsesRetainedMessaging() {
+		return FreshDeployment(resolved, requested)
+	}
+	return requested
+}
+
 // SelectCNPG validates the signed artifacts and inventory at every lifecycle
 // entry point, before host or cluster changes.
 func SelectCNPG(resolved *Resolved, config *deploymentconfig.Config, inventoryPath string) (*CNPGSelection, error) {
@@ -56,11 +92,11 @@ func SelectCNPG(resolved *Resolved, config *deploymentconfig.Config, inventoryPa
 	if err := config.ValidateReplicaCapacity(len(inventory.Nodes)); err != nil {
 		return nil, err
 	}
-	if config.UsesClusteredMessaging() {
+	if config.UsesRetainedMessaging() {
 		if !isMessageBrokerImageReference(resolved.MessageBrokerImageReference) {
 			return nil, fmt.Errorf("clustered NATS requires a signed broker image")
 		}
-		if err := productconfig.RequireBrokerHA(resolved.MessageBrokerChartPath); err != nil {
+		if err := productconfig.RequireBrokerHA(resolved.MessageBrokerChartPath, !config.UsesClusteredMessaging()); err != nil {
 			return nil, err
 		}
 	}
@@ -90,12 +126,15 @@ func (c *CNPGSelection) StorageSizeOrEmpty() string {
 }
 
 func (o *Orchestrator) prepareCNPGHostDirectory() error {
-	if info, err := os.Lstat(hostdirs.CNPGDatabaseDataDir); err == nil && !info.IsDir() {
-		return fmt.Errorf("CNPG storage path is not a directory")
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
+	for _, dir := range hostdirs.RetainedProviderDirs(true, false, false) {
+		if err := validateLocalVolumeDirectory(dir.Path); err != nil {
+			return err
+		}
+		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
+			return err
+		}
 	}
-	return o.EnsureOwnedDir(hostdirs.CNPGDatabaseDataDir, hostdirs.CNPGDatabaseDirOwnerUID, hostdirs.CNPGDatabaseDirOwnerUID, hostdirs.PrivateServiceDirMode)
+	return nil
 }
 
 // prepareCNPGStorage creates retained, node-affine local PVs. Stage prepares the
@@ -149,10 +188,7 @@ func prepareRetainedLocalStorage(ctx context.Context, run cli.Runner, kubeconfig
 // candidate; its leader election handles controller failover.
 func CNPGOperatorRelease(c *CNPGSelection) (helm.ChartRelease, func(), error) {
 	digest := strings.TrimPrefix(c.OperatorImage, "registry.local/cnpg-operator@")
-	replicas := 1
-	if len(c.Inventory.Nodes) > 1 {
-		replicas = 2
-	}
+	replicas := deploymentconfig.RedundantReplicas(len(c.Inventory.Nodes))
 	values := map[string]any{
 		"fullnameOverride": "cnpg-controller-manager", "replicaCount": replicas,
 		"image":                    map[string]any{"repository": "registry.local/cnpg-operator", "tag": "bundled@" + digest, "pullPolicy": "IfNotPresent"},
@@ -192,7 +228,7 @@ func VerifyApplicationReplicaPlacement(ctx context.Context, run cli.Runner, kube
 	if err != nil {
 		return hostChecks, err
 	}
-	if !config.UsesMultipleReplicas() && !config.UsesClusteredMessaging() && !config.UsesDistributedBlob() {
+	if !config.UsesInventoryPlacement() && !config.UsesMultipleReplicas() && !config.UsesClusteredMessaging() && !config.UsesDistributedBlob() {
 		return hostChecks, nil
 	}
 	if len(inventory.Nodes) == 0 {
@@ -216,21 +252,32 @@ func VerifyApplicationReplicaPlacement(ctx context.Context, run cli.Runner, kube
 		}
 		workloads = append(workloads, workloadPlacement{workload.Name, workload.Deployment, workload.Namespace, "deployment"})
 	}
-	workloads = append(workloads,
-		workloadPlacement{"message-broker", "message-broker", productconfig.InfrastructureNamespace, "statefulset"},
-		workloadPlacement{"blob-storage", "blob-storage", productconfig.InfrastructureNamespace, "statefulset"},
-	)
+	if config.UsesRetainedMessaging() {
+		workloads = append(workloads, workloadPlacement{"message-broker", "message-broker", productconfig.InfrastructureNamespace, "statefulset"})
+	}
+	if config.UsesRetainedBlob() {
+		workloads = append(workloads, workloadPlacement{"blob-storage", "blob-storage", productconfig.InfrastructureNamespace, "statefulset"})
+	}
 
+	miniAppCounts := make(map[string]int, len(resolved.MiniApps.Apps))
+	for _, app := range resolved.MiniApps.Apps {
+		name := "mini-app-" + app.ID
+		miniAppCounts[name] = config.DefaultApplicationReplicas()
+		workloads = append(workloads, workloadPlacement{name, app.ID, productconfig.MiniAppsNamespace, "deployment"})
+	}
 	checks := hostChecks
 	for _, workload := range workloads {
 		count := config.Replicas(workload.name)
-		if workload.name == "message-broker" && config.UsesClusteredMessaging() {
-			count = len(inventory.Nodes)
+		if miniAppCount, ok := miniAppCounts[workload.name]; ok {
+			count = miniAppCount
 		}
-		if workload.name == "blob-storage" && config.UsesDistributedBlob() {
-			count = len(inventory.Nodes)
+		if workload.name == "message-broker" && config.UsesRetainedMessaging() {
+			count = config.MessagingReplicas(len(inventory.Nodes))
 		}
-		if count == 1 {
+		if workload.name == "blob-storage" && config.UsesRetainedBlob() {
+			count = config.BlobReplicas(len(inventory.Nodes))
+		}
+		if count == 1 && !config.UsesInventoryPlacement() {
 			continue
 		}
 		check := evidence.Check{ID: workload.name + "-replica-placement", Category: "chart", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
@@ -305,7 +352,7 @@ func VerifyApplicationReplicaPlacement(ctx context.Context, run cli.Runner, kube
 // and spreads its pods by hostname, so the scale subresource survives normal
 // addon reconciliation without replacing the bundled manifest or image.
 func EnsureInventoryCoreDNS(ctx context.Context, run cli.Runner, kubeconfig string, inventory clustertopology.Inventory) ([]evidence.Check, error) {
-	if len(inventory.Nodes) <= 1 {
+	if len(inventory.Nodes) == 0 {
 		return nil, nil
 	}
 	check := evidence.Check{ID: "cluster-coredns-placement", Category: "k3s", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
@@ -469,7 +516,7 @@ func (c *CNPGSelection) OperatorReference() string {
 // verifyInventoryHostAgents checks every adapter against its enrolled host.
 // A healthy adapter on a different host cannot satisfy this gate.
 func verifyInventoryHostAgents(ctx context.Context, run cli.Runner, kubeconfig string, inventory clustertopology.Inventory, enabled bool) ([]evidence.Check, error) {
-	if !enabled || len(inventory.Nodes) < 2 {
+	if !enabled || len(inventory.Nodes) == 0 {
 		return nil, nil
 	}
 	var checks []evidence.Check

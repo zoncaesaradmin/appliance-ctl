@@ -17,7 +17,7 @@ type miniAppFixtureSource map[string][]bundle.Entry
 func (s miniAppFixtureSource) Entries(component string) []bundle.Entry { return s[component] }
 
 func TestFreshInstallMiniAppSelection(t *testing.T) {
-	app := miniapp.App{APIVersion: "zon.app/v1", ID: "fixture-notes", Version: "1.0.0", Title: "Notes", Audiences: []string{"customer"}, RunAsUser: 12001,
+	app := miniapp.App{APIVersion: "zon.app/v1", ID: "fixture-notes", Version: "1.0.0", Title: "Notes", Audiences: []string{"customer"}, RunAsUser: 12001, Storage: "stateless", ReplicaSafe: true,
 		Architecture: "arm64", ImageReference: miniapp.ImagePrefix + "fixture-notes@sha256:" + strings.Repeat("b", 64), ArchiveSHA256: strings.Repeat("c", 64)}
 	data, err := json.Marshal(miniapp.Catalog{Apps: []miniapp.App{app}})
 	if err != nil {
@@ -50,18 +50,17 @@ func TestFreshInstallMiniAppSelection(t *testing.T) {
 	if got := selected.FilterOCIImages([]images.Image{image}); len(got) != 1 || got[0].Name != app.ImageReference {
 		t.Fatal("selected app did not preserve the signed digest at preload")
 	}
-	if len((Resolved{MiniApps: core}).MiniAppDirs()) != 0 {
+	if len((Resolved{MiniApps: core}).MiniAppLogDirs()) != 0 {
 		t.Fatal("core tried to create directories for an unselected app")
 	}
-	dirs := selected.MiniAppDirs()
-	if len(dirs) != 2 {
+	dirs := selected.MiniAppLogDirs()
+	if len(dirs) != 1 {
 		t.Fatalf("incorrect app directories: %+v", dirs)
 	}
 	for i, want := range []struct {
 		path string
 		mode os.FileMode
 	}{
-		{"/data/zon/mini-apps/fixture-notes", 0o770 | os.ModeSetgid},
 		{"/data/zon/logs/mini-app-fixture-notes", 0o755 | os.ModeSetgid},
 	} {
 		if got := dirs[i]; got.UID != 12001 || got.GID != 12001 || got.Path != want.path || got.Mode != want.mode {

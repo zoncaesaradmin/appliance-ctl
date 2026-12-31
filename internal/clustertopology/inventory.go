@@ -25,10 +25,10 @@ const maxInventoryBytes = 64 * 1024
 
 // embedded-etcd-v1 is qualified for odd inventories up to three servers.
 // The count limit is separate from list processing and quorum calculation.
-const maxEmbeddedEtcdV1Servers = 3
+const MaxEmbeddedEtcdV1Servers = 3
 
 func QualifiedServerCount(count int) bool {
-	return count >= 1 && count <= maxEmbeddedEtcdV1Servers && count%2 == 1
+	return count >= 1 && count <= MaxEmbeddedEtcdV1Servers && count%2 == 1
 }
 
 var nodeNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

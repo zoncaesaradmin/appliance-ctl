@@ -23,6 +23,7 @@ const verifierCopyAttempts = 5
 type KubernetesPostgresExporter struct {
 	Kubeconfig, Namespace, StatefulSet string
 	Image                              string
+	RequiredMiniAppDatabases           []string
 	CNPG                               bool
 	Stream                             func(context.Context, string, string, ...string) error
 	Copy                               cli.FileInputRunner
@@ -55,6 +56,9 @@ func (e KubernetesPostgresExporter) Export(ctx context.Context, destination stri
 	if err := e.Stream(ctx, destination, "kubectl", args...); err != nil {
 		return DatabaseArtifact{}, fmt.Errorf("recovery set: pg_dump: %w", err)
 	}
+	if err := RequireMiniAppDatabaseDumps(destination, e.RequiredMiniAppDatabases); err != nil {
+		return DatabaseArtifact{}, err
+	}
 	sum, err := ChecksumFile(destination)
 	if err != nil {
 		return DatabaseArtifact{}, fmt.Errorf("recovery set: checksum logical dump: %w", err)
@@ -81,6 +85,9 @@ func (e KubernetesPostgresExporter) verifyRestore(ctx context.Context, artifact 
 	}
 	if artifact.Engine != "postgres" || artifact.Format != "custom" || artifact.Path == "" || len(artifact.SHA256) < 12 {
 		return fmt.Errorf("recovery set: unsupported database artifact")
+	}
+	if err := RequireMiniAppDatabaseDumps(artifact.Path, e.RequiredMiniAppDatabases); err != nil {
+		return err
 	}
 	name := "recovery-verify-" + artifact.SHA256[:12]
 	base := []string{"--kubeconfig", e.Kubeconfig, "--namespace", e.Namespace}
@@ -172,6 +179,11 @@ for database in geodata provider offering; do
     files="$files $database.dump"
   fi
 done
+mini_apps="$(psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -tAc "SELECT datname FROM pg_database WHERE datname ~ '^zonapp_[a-z][a-z0-9_]{1,39}$' ORDER BY datname")"
+for database in $mini_apps; do
+  pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$database" -f "$dumpdir/$database.dump"
+  files="$files $database.dump"
+done
 tar -C "$dumpdir" -cf - $files`
 }
 
@@ -217,6 +229,8 @@ if tar -tf /tmp/recovery-set.dump >/dev/null 2>&1; then
       fi
     fi
   done
+  dumpdir=/tmp/recovery-dbs
+` + miniAppRestoreCommand() + `
   rm -rf /tmp/recovery-set.dump /tmp/recovery-dbs
 else
   psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$POSTGRES_DB' AND pid <> pg_backend_pid();"
@@ -255,6 +269,9 @@ func databaseVerifyRestoreCommand() string {
       fi
     fi
   done
+  dumpdir=/tmp/recovery-dbs
+  export POSTGRES_USER=postgres
+` + miniAppRestoreCommand() + `
 else
   pg_restore --list /tmp/database.dump >/dev/null && pg_restore --no-owner --no-acl -U postgres -d postgres /tmp/database.dump
 fi`
@@ -283,7 +300,10 @@ func retryableVerifierStreamError(err error) bool {
 	return false
 }
 
-func RestorePostgresProvider(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, kubeconfig, namespace, dumpPath string, cnpg bool) error {
+func RestorePostgresProvider(ctx context.Context, run cli.Runner, copy cli.FileInputRunner, kubeconfig, namespace, dumpPath string, cnpg bool, requiredMiniApps ...string) error {
+	if err := RequireMiniAppDatabaseDumps(dumpPath, requiredMiniApps); err != nil {
+		return err
+	}
 	if cnpg {
 		if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("install: recovery-set database artifact is missing or invalid")

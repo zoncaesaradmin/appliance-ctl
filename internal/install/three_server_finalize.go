@@ -33,6 +33,15 @@ func (o *Orchestrator) FinalizeEmbeddedEtcd(ctx context.Context, source Source, 
 	if resolved.Compatibility.DeploymentTopology != clustertopology.EmbeddedEtcdV1 {
 		return nil, checks, errors.New("cluster finalize: signed bundle does not require embedded etcd")
 	}
+	existing, err := state.Load(opts.InstalledStatePath)
+	if err != nil {
+		return nil, checks, err
+	}
+	if existing == nil {
+		opts.Deployment = FreshDeployment(resolved, opts.Deployment)
+	} else {
+		opts.Deployment = DeploymentForReceipt(resolved, opts.Deployment, existing.Deployment)
+	}
 	if _, err := productconfig.DeploymentValues(opts.Deployment, resolved.EffectiveProfile, resolved.ProfileCatalog, resolved.Modules); err != nil {
 		return nil, checks, err
 	}

@@ -60,7 +60,6 @@ type installedFiles struct {
 	controlPlaneDatabaseDir string
 	metadataBundlesDir      string
 	inferenceModelsDir      string
-	miniAppsDataDir         string
 	workspaceRootDir        string
 	workspaceFilePath       string
 	zonctlRealPath          string
@@ -89,7 +88,6 @@ func setupInstalledFiles(t *testing.T) installedFiles {
 		controlPlaneDatabaseDir: filepath.Join(stateDir, "..", "data", "zon", "controlplane-database"),
 		metadataBundlesDir:      filepath.Join(stateDir, "..", "data", "zon", "metadata-bundles"),
 		inferenceModelsDir:      filepath.Join(stateDir, "..", "data", "zon", "inference", "models"),
-		miniAppsDataDir:         filepath.Join(stateDir, "..", "data", "zon", "mini-apps"),
 		workspaceRootDir:        filepath.Join(stateDir, "..", "data", "zon", "workspaces"),
 		zonctlRealPath:          filepath.Join(stateDir, "..", "zonctl-lib", "bin", "zonctl-real"),
 		zonctlLauncherPath:      filepath.Join(stateDir, "..", "bin", "zonctl"),
@@ -136,12 +134,6 @@ func setupInstalledFiles(t *testing.T) installedFiles {
 	if err := os.WriteFile(filepath.Join(f.inferenceModelsDir, "registry.json"), []byte(`{"models":{}}`), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(f.miniAppsDataDir, "pilot-notes"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(f.miniAppsDataDir, "pilot-notes", "notes.json"), []byte(`[]`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(filepath.Dir(f.workspaceFilePath), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +145,7 @@ func setupInstalledFiles(t *testing.T) installedFiles {
 
 func runFactoryResetForTest(t *testing.T, f installedFiles, fake *fakeK3s, recentBackupVerified, dataLossOverride bool) error {
 	t.Helper()
-	_, err := teardown.FactoryReset(context.Background(), fake.ops(), "k3s.service", f.stateDir, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"}, f.dataDir, f.controlPlaneDatabaseDir, f.metadataBundlesDir, f.inferenceModelsDir, f.miniAppsDataDir, f.zonctlRealPath, f.zonctlLauncherPath, recentBackupVerified, dataLossOverride)
+	_, err := teardown.FactoryReset(context.Background(), fake.ops(), "k3s.service", f.stateDir, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"}, f.dataDir, f.controlPlaneDatabaseDir, f.metadataBundlesDir, f.inferenceModelsDir, f.zonctlRealPath, f.zonctlLauncherPath, recentBackupVerified, dataLossOverride)
 	return err
 }
 
@@ -329,9 +321,6 @@ func TestFactoryReset_WipesDataWithVerifiedBackup(t *testing.T) {
 	if _, err := os.Stat(f.inferenceModelsDir); !os.IsNotExist(err) {
 		t.Errorf("expected the inference models directory to be removed, stat err=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(f.miniAppsDataDir, "pilot-notes", "notes.json")); err != nil {
-		t.Errorf("expected app data outside the verified backup to survive, stat err=%v", err)
-	}
 	if _, err := os.Stat(f.workspaceFilePath); err != nil {
 		t.Errorf("expected legacy workspace data to remain untouched, stat err=%v", err)
 	}
@@ -346,9 +335,6 @@ func TestFactoryReset_WipesDataWithExplicitOverride(t *testing.T) {
 	}
 	if _, err := os.Stat(f.dataDir); !os.IsNotExist(err) {
 		t.Errorf("expected the data directory to be removed, stat err=%v", err)
-	}
-	if _, err := os.Stat(f.miniAppsDataDir); !os.IsNotExist(err) {
-		t.Errorf("expected the mini-app data directory to be removed, stat err=%v", err)
 	}
 }
 

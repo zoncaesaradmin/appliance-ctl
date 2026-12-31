@@ -42,6 +42,8 @@ type Components struct {
 
 // MiniAppComponent records the selected workload inputs needed for later verification.
 type MiniAppComponent struct {
+	Storage        string `json:"storage"`
+	ReplicaSafe    bool   `json:"replicaSafe"`
 	ID             string `json:"id"`
 	ImageReference string `json:"imageReference"`
 	RunAsUser      int    `json:"runAsUser"`

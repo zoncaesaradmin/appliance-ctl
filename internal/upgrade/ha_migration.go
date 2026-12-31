@@ -173,7 +173,7 @@ func (m *haMigration) prepareBackup(ctx context.Context, run cli.Runner, opts Op
 	if err != nil {
 		return err
 	}
-	exporter := recoveryset.KubernetesPostgresExporter{Kubeconfig: opts.KubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: true, Image: installed.Components.PostgresImageReference}
+	exporter := recoveryset.KubernetesPostgresExporter{RequiredMiniAppDatabases: recoveryset.MiniAppDatabases(installed.Components.MiniApps), Kubeconfig: opts.KubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: true, Image: installed.Components.PostgresImageReference}
 	provider := recoveryset.KubernetesInfrastructure{Kubeconfig: opts.KubeconfigPath}
 	if _, err := recoveryset.CreateLogicalCheckpoint(ctx, root, filepath.Base(root), installed.InstalledVersion, opts.InstalledStatePath, exporter, provider); err != nil {
 		return fmt.Errorf("HA migration checkpoint: %w", err)
@@ -260,7 +260,7 @@ func (m *haMigration) removeLegacyBroker(ctx context.Context, run cli.Runner, ku
 	return nil
 }
 
-func (m *haMigration) restoreProviders(ctx context.Context, kubeconfig string) error {
+func (m *haMigration) restoreProviders(ctx context.Context, kubeconfig string, replicas int) error {
 	if m.Phase == migrationRestored {
 		return nil
 	}
@@ -272,7 +272,7 @@ func (m *haMigration) restoreProviders(ctx context.Context, kubeconfig string) e
 	if err != nil {
 		return err
 	}
-	if err := provider.Replace(ctx, m.Backup, manifest, m.Blob, m.Messaging, 3); err != nil {
+	if err := provider.Replace(ctx, m.Backup, manifest, m.Blob, m.Messaging, replicas); err != nil {
 		return fmt.Errorf("HA provider restore: %w", err)
 	}
 	// This is the cutover commit point. Once application releases can start,

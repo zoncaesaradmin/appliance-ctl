@@ -122,6 +122,15 @@ func runClusterFinalize(ctx context.Context, opts cliOptions, txnID string, logg
 	if bootstrapMode == "" {
 		bootstrapMode = string(install.BootstrapFresh)
 	}
+	existing, err := state.Load(filepath.Join(opts.stateDir, "installed-state.json"))
+	if err != nil {
+		return finish(result, "failed", 1, "cluster-finalize: "+err.Error(), nil)
+	}
+	if existing == nil {
+		opts.deploymentConfig = install.FreshDeployment(resolved, opts.deploymentConfig)
+	} else {
+		opts.deploymentConfig = install.DeploymentForReceipt(resolved, opts.deploymentConfig, existing.Deployment)
+	}
 	recoveryInputs, err := resolveBootstrapRecoveryInputs(opts, resolved)
 	if err != nil {
 		return finish(result, "failed", 2, "cluster-finalize: "+err.Error(), nil)

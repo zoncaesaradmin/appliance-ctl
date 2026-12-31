@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 )
 
 const MessagingManifestPath = "messaging-streams.json"
@@ -219,7 +220,7 @@ func RestoreMessaging(ctx context.Context, nc *nats.Conn, root string, replicas 
 	if err := loadLogicalManifest(root, MessagingManifestPath, &manifest); err != nil {
 		return err
 	}
-	if replicas != 1 && replicas != 3 {
+	if !clustertopology.QualifiedServerCount(replicas) {
 		return fmt.Errorf("invalid JetStream replica factor")
 	}
 	js, err := nc.JetStream()
@@ -358,9 +359,9 @@ func checkRestoredStream(ctx context.Context, js nats.JetStreamContext, backup s
 	if info.Config.Replicas != replicas || info.State.Msgs != backup.State.Msgs || info.State.Bytes != backup.State.Bytes || info.State.FirstSeq != backup.State.FirstSeq || info.State.LastSeq != backup.State.LastSeq || info.State.Consumers != len(backup.Consumers) {
 		return fmt.Errorf("JetStream restore verification failed for %s", backup.Config.Name)
 	}
-	if replicas == 3 {
-		if info.Cluster == nil || info.Cluster.Leader == "" || len(info.Cluster.Replicas) != 2 {
-			return fmt.Errorf("JetStream stream %s has not formed a three-member group", backup.Config.Name)
+	if replicas > 1 {
+		if info.Cluster == nil || info.Cluster.Leader == "" || len(info.Cluster.Replicas) != replicas-1 {
+			return fmt.Errorf("JetStream stream %s has not formed a %d-member group", backup.Config.Name, replicas)
 		}
 		for _, peer := range info.Cluster.Replicas {
 			if !peer.Current || peer.Offline {
@@ -373,15 +374,15 @@ func checkRestoredStream(ctx context.Context, js nats.JetStreamContext, backup s
 		if err != nil {
 			return err
 		}
-		if replicas == 3 && ci.Config.Replicas == 1 {
+		if replicas > 1 && ci.Config.Replicas > 0 && ci.Config.Replicas < replicas {
 			updated := ci.Config
-			updated.Replicas = 3
+			updated.Replicas = replicas
 			if _, err := js.UpdateConsumer(backup.Config.Name, &updated, nats.Context(ctx)); err != nil {
 				return err
 			}
 			return fmt.Errorf("waiting for consumer %s replica assignment", consumer.Name)
 		}
-		if replicas == 3 && (ci.Cluster == nil || ci.Cluster.Leader == "" || len(ci.Cluster.Replicas) != 2) {
+		if replicas > 1 && (ci.Cluster == nil || ci.Cluster.Leader == "" || len(ci.Cluster.Replicas) != replicas-1) {
 			return fmt.Errorf("consumer %s has not formed a replicated group", consumer.Name)
 		}
 		if (ci.AckFloor.Stream != consumer.AckFloor.Stream || ci.AckFloor.Consumer != consumer.AckFloor.Consumer) || ci.Delivered.Stream != consumer.Delivered.Stream || ci.Delivered.Consumer != consumer.Delivered.Consumer {

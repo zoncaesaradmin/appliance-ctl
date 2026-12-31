@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
@@ -56,18 +57,28 @@ func dependencySignals(ctx context.Context, run cli.Runner, stateDir, nodeName, 
 		sig.EmbeddedEtcdStageErr = stageErr
 	}
 
+	// Local provider storage remains inspectable even when K3s is down or
+	// this server has only an enrollment receipt.
+	if installed != nil {
+		config := installed.Deployment
+		sig.InfrastructureStorage = retainedProviderChecks(hostdirs.RetainedProviderDirs(config.UsesCNPG(), config.UsesRetainedMessaging(), config.UsesRetainedBlob()), os.Lstat)
+	} else if staged := sig.EmbeddedEtcdStage; staged != nil {
+		sig.InfrastructureStorage = retainedProviderChecks(hostdirs.RetainedProviderDirs(staged.CNPGStorageSize != "", strings.Contains(staged.InfrastructurePolicy, "nats:"), strings.Contains(staged.InfrastructurePolicy, "blob:")), os.Lstat)
+	}
 	if installed == nil || !signal.Active {
 		return sig, nil
 	}
 	// Workers have no local control-plane chart, ingress, registry, or DNS
 	// release. Their receipt records the control-plane node explicitly, so do
 	// not misreport those control-plane-only checks as worker failures.
-	if installed.Cluster != nil && installed.Cluster.ControlPlaneNode != "" && installed.Cluster.ControlPlaneNode != nodeName {
+	if installed.Cluster != nil && installed.Cluster.ControlPlaneNode != "" && installed.Cluster.ControlPlaneNode != nodeName && installed.Cluster.DeploymentTopology != state.DeploymentTopologyEmbeddedEtcdV1 {
 		return sig, nil
 	}
-	sig.ApplicationLogs = applicationLogChecks(ctx, run, kubeconfig, os.Stat)
-	sig.GeoSnapshots = geoSnapshotChecks(ctx, run, kubeconfig, os.Stat)
-	sig.MiniApps = miniAppChecks(ctx, run, kubeconfig, installed.Components.MiniApps, os.Lstat)
+	if installed.Cluster == nil || installed.Cluster.ControlPlaneNode == nodeName || installed.Deployment.UsesInventoryPlacement() {
+		sig.ApplicationLogs = applicationLogChecks(ctx, run, kubeconfig, os.Stat)
+		sig.GeoSnapshots = geoSnapshotChecks(ctx, run, kubeconfig, os.Stat)
+		sig.MiniApps = miniAppChecks(ctx, run, kubeconfig, installed.Components.MiniApps, installed.Deployment.DefaultApplicationReplicas(), os.Lstat)
+	}
 	if installed.Cluster != nil {
 		inventory := cluster.ValidateInventory(ctx, run, kubeconfig, installed.Cluster.Nodes)
 		sig.ClusterInventory = diagnostics.ClusterInventoryHealth{Checked: inventory.Checked, Healthy: inventory.Healthy, Message: inventory.Message}
@@ -109,6 +120,24 @@ func dependencySignals(ctx context.Context, run cli.Runner, stateDir, nodeName, 
 	}
 
 	return sig, nil
+}
+
+func retainedProviderChecks(dirs []hostdirs.OwnedDir, stat func(string) (os.FileInfo, error)) []evidence.Check {
+	var checks []evidence.Check
+	for _, dir := range dirs {
+		info, err := stat(dir.Path)
+		check := evidence.Check{ID: dir.CheckID, Category: "storage", Status: evidence.StatusPass, Message: dir.Path + " has the required provider ownership and access mode", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+		// Kubelet may add setgid and group access when applying fsGroup to a
+		// retained volume. Both forms keep access restricted to its service.
+		mounted := dir
+		mounted.Mode = os.FileMode(0o770) | os.ModeSetgid
+		if err != nil || (!matchesOwnedDir(info, dir) && !matchesOwnedDir(info, mounted)) {
+			check.Status = evidence.StatusFail
+			check.Message = fmt.Sprintf("%s must be an owned writable provider directory (%d:%d)", dir.Path, dir.UID, dir.GID)
+		}
+		checks = append(checks, check)
+	}
+	return checks
 }
 
 func runStatus(ctx context.Context, opts cliOptions, logger *slog.Logger, result commandResult) commandResult {

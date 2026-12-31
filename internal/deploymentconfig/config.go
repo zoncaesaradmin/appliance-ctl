@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 )
 
 const DefaultProfile = "single-node-postgres-v1"
@@ -87,7 +89,7 @@ type Database struct {
 }
 
 // Infrastructure selects a stateful provider layout and capacity per member.
-// The three-server inventory determines membership and replication.
+// The verified inventory determines membership and replication.
 type Infrastructure struct {
 	Mode        string `json:"mode"`
 	StorageSize string `json:"storage_size,omitempty"`
@@ -99,15 +101,54 @@ func (c *Config) UsesClusteredMessaging() bool {
 func (c *Config) UsesDistributedBlob() bool {
 	return c != nil && c.BlobStorage != nil && c.BlobStorage.Mode == "distributed"
 }
+
+// Retained storage is selected by the provider policy, independently of its
+// replication mode. Both standalone and replicated providers use the same layout.
+func (c *Config) UsesRetainedMessaging() bool {
+	return c != nil && c.Messaging != nil
+}
+func (c *Config) UsesRetainedBlob() bool {
+	return c != nil && c.BlobStorage != nil
+}
+
+// UsesInventoryPlacement indicates that application state is externalized to
+// the common providers, making every enrolled server eligible for scheduling.
+func (c *Config) UsesInventoryPlacement() bool {
+	return c.UsesCNPG() && c.UsesRetainedBlob()
+}
+func (c *Config) MessagingReplicas(nodes int) int {
+	if c.UsesClusteredMessaging() {
+		return nodes
+	}
+	return 1
+}
+func (c *Config) BlobReplicas(nodes int) int {
+	if c.UsesDistributedBlob() {
+		return nodes
+	}
+	return 1
+}
+
+// RedundantReplicas selects the minimum count for surviving one server loss,
+// bounded by the enrolled inventory.
+func RedundantReplicas(nodes int) int {
+	return min(2, nodes)
+}
+
 func (c *Config) MessagingStorageSize() string {
-	if c.UsesClusteredMessaging() && c.Messaging.StorageSize != "" {
+	if c.UsesRetainedMessaging() && c.Messaging.StorageSize != "" {
 		return c.Messaging.StorageSize
 	}
 	return "2Gi"
 }
 func (c *Config) BlobStorageSize() string {
-	if c.UsesDistributedBlob() && c.BlobStorage.StorageSize != "" {
-		return c.BlobStorage.StorageSize
+	if c.UsesRetainedBlob() {
+		if c.BlobStorage.StorageSize != "" {
+			return c.BlobStorage.StorageSize
+		}
+		if !c.UsesDistributedBlob() {
+			return "8Gi"
+		}
 	}
 	return "100Gi"
 }
@@ -115,10 +156,10 @@ func (c *Config) BlobStorageSize() string {
 // InfrastructurePolicy binds the retained storage layout to a staged node.
 func (c *Config) InfrastructurePolicy() string {
 	var parts []string
-	if c.UsesClusteredMessaging() {
+	if c.UsesRetainedMessaging() {
 		parts = append(parts, "nats:"+c.MessagingStorageSize())
 	}
-	if c.UsesDistributedBlob() {
+	if c.UsesRetainedBlob() {
 		parts = append(parts, "blob:"+c.BlobStorageSize())
 	}
 	return strings.Join(parts, ",")
@@ -131,6 +172,11 @@ func (c *Config) UsesCNPG() bool {
 func (c *Config) DatabaseStorageSize() string {
 	if c != nil && c.Database != nil && c.Database.StorageSize != "" {
 		return c.Database.StorageSize
+	}
+	// The standard retained-provider preset fits the foundation disk baseline.
+	// Older provider receipts retain their existing implicit capacity.
+	if c.UsesRetainedBlob() && !c.UsesDistributedBlob() && c.UsesRetainedMessaging() && !c.UsesClusteredMessaging() {
+		return "8Gi"
 	}
 	return "24Gi"
 }
@@ -212,8 +258,8 @@ func (c *Config) Validate() error {
 	if c.UsesHAAvailability() && !(c.UsesCNPG() && c.UsesClusteredMessaging() && c.UsesDistributedBlob()) {
 		return fmt.Errorf("deployment config: HA availability requires CNPG, clustered messaging, and distributed blob storage")
 	}
-	if c.Ingress != nil && c.Ingress.Replicas != nil && (*c.Ingress.Replicas < 1 || *c.Ingress.Replicas > 3) {
-		return fmt.Errorf("deployment config: ingress replicas must be from 1 to 3")
+	if c.Ingress != nil && c.Ingress.Replicas != nil && (*c.Ingress.Replicas < 1 || *c.Ingress.Replicas > clustertopology.MaxEmbeddedEtcdV1Servers) {
+		return fmt.Errorf("deployment config: ingress replicas must be from 1 to %d", clustertopology.MaxEmbeddedEtcdV1Servers)
 	}
 	if c.LANIngressVIP() != "" {
 		addr, err := netip.ParseAddr(c.LANIngressVIP())
@@ -231,9 +277,6 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("deployment config: environment must be lan or aws")
 	}
 	if c.UsesCNPG() {
-		if c.Environment != "" && c.Environment != "lan" {
-			return fmt.Errorf("deployment config: CNPG candidate currently supports LAN storage")
-		}
 		if c.Database != nil && c.Database.StorageClass != "" && c.Database.StorageClass != CNPGStorageClass {
 			return fmt.Errorf("deployment config: CNPG candidate requires storage class %s", CNPGStorageClass)
 		}
@@ -253,8 +296,8 @@ func (c *Config) Validate() error {
 		if provider.config == nil {
 			continue
 		}
-		if !c.UsesCNPG() || provider.config.Mode != provider.mode {
-			return fmt.Errorf("deployment config: %s requires mode %s with %s", provider.name, provider.mode, CNPGProfile)
+		if !c.UsesCNPG() || (provider.config.Mode != provider.mode && provider.config.Mode != "standalone") {
+			return fmt.Errorf("deployment config: %s requires mode standalone or %s with %s", provider.name, provider.mode, CNPGProfile)
 		}
 		if _, err := quantity(Quantity(provider.size), storageQuantity, map[string]uint64{"Gi": 1 << 30}); err != nil {
 			return fmt.Errorf("deployment config: %s storage_size must be a positive Gi quantity", provider.name)
@@ -276,7 +319,7 @@ func (c *Config) Validate() error {
 		if workload.Replicas != nil {
 			limit := 1
 			if c.UsesCNPG() && scalableWorkload(name) {
-				limit = 3
+				limit = clustertopology.MaxEmbeddedEtcdV1Servers
 			}
 			if *workload.Replicas < 1 || *workload.Replicas > limit {
 				return fmt.Errorf("deployment config: workload %q supports 1 to %d replicas for the selected deployment profile", name, limit)
@@ -306,8 +349,16 @@ func (c *Config) Replicas(name string) int {
 	if c != nil && c.Workloads[name].Replicas != nil {
 		return *c.Workloads[name].Replicas
 	}
-	if c.UsesHAAvailability() && scalableWorkload(name) {
-		return 2
+	if scalableWorkload(name) {
+		return c.DefaultApplicationReplicas()
+	}
+	return 1
+}
+
+// DefaultApplicationReplicas is shared by the platform and managed Zonapps.
+func (c *Config) DefaultApplicationReplicas() int {
+	if c.UsesHAAvailability() {
+		return RedundantReplicas(clustertopology.MaxEmbeddedEtcdV1Servers)
 	}
 	return 1
 }
@@ -316,14 +367,14 @@ func (c *Config) ValidateReplicaCapacity(nodes int) error {
 	if c == nil {
 		return nil
 	}
-	if c.UsesHAAvailability() && nodes != 3 {
-		return fmt.Errorf("deployment config: HA availability requires a qualified three-server inventory")
+	if c.UsesHAAvailability() && (!clustertopology.QualifiedServerCount(nodes) || nodes < 3) {
+		return fmt.Errorf("deployment config: HA availability requires a qualified inventory with quorum redundancy")
 	}
 	if c.IngressReplicas(nodes) > nodes {
 		return fmt.Errorf("deployment config: ingress requests %d replicas but the inventory has %d servers", c.IngressReplicas(nodes), nodes)
 	}
-	if (c.UsesClusteredMessaging() || c.UsesDistributedBlob()) && nodes != 3 {
-		return fmt.Errorf("deployment config: clustered infrastructure requires exactly three enrolled servers")
+	if (c.UsesClusteredMessaging() || c.UsesDistributedBlob()) && (!clustertopology.QualifiedServerCount(nodes) || nodes < 3) {
+		return fmt.Errorf("deployment config: clustered infrastructure requires a qualified inventory with quorum redundancy")
 	}
 	for name := range c.Workloads {
 		if c.Replicas(name) > nodes {
@@ -396,6 +447,14 @@ func quantity(raw Quantity, pattern *regexp.Regexp, units map[string]uint64) (ui
 // Layout reversal or changing an already-allocated volume requires a separate
 // data-placement operation.
 func ValidateInfrastructureTransition(previous, target *Config) error {
+	if (previous.UsesRetainedMessaging() && target.UsesRetainedMessaging() && previous.UsesClusteredMessaging() != target.UsesClusteredMessaging()) ||
+		(previous.UsesRetainedBlob() && target.UsesRetainedBlob() && previous.UsesDistributedBlob() != target.UsesDistributedBlob()) {
+		return fmt.Errorf("changing retained provider membership requires a verified logical recovery")
+	}
+	if (previous != nil && !previous.UsesRetainedMessaging() && target.UsesRetainedMessaging() && !target.UsesClusteredMessaging()) ||
+		(previous != nil && !previous.UsesRetainedBlob() && target.UsesRetainedBlob() && !target.UsesDistributedBlob()) {
+		return fmt.Errorf("changing provider storage layout requires a verified logical recovery")
+	}
 	if previous.InfrastructurePolicy() == target.InfrastructurePolicy() {
 		return nil
 	}

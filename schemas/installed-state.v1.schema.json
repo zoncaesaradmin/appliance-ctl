@@ -49,11 +49,11 @@
         },
         "messaging": {
           "type": "object", "additionalProperties": false, "required": ["mode"],
-          "properties": {"mode": {"const": "clustered"}, "storage_size": {"type": "string", "pattern": "^[1-9][0-9]*Gi$"}}
+          "properties": {"mode": {"enum": ["standalone", "clustered"]}, "storage_size": {"type": "string", "pattern": "^[1-9][0-9]*Gi$"}}
         },
         "blob_storage": {
           "type": "object", "additionalProperties": false, "required": ["mode"],
-          "properties": {"mode": {"const": "distributed"}, "storage_size": {"type": "string", "pattern": "^[1-9][0-9]*Gi$"}}
+          "properties": {"mode": {"enum": ["standalone", "distributed"]}, "storage_size": {"type": "string", "pattern": "^[1-9][0-9]*Gi$"}}
         },
         "environment": {"enum": ["lan", "aws"]},
         "workloads": {
@@ -190,11 +190,13 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "imageReference", "runAsUser"],
+            "required": ["id", "imageReference", "runAsUser", "storage", "replicaSafe"],
             "properties": {
               "id": {"type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"},
               "imageReference": {"type": "string", "pattern": "^registry\\.local/mini-app-[a-z0-9-]+@sha256:[a-f0-9]{64}$"},
-              "runAsUser": {"type": "integer", "minimum": 12000, "maximum": 12999}
+              "runAsUser": {"type": "integer", "minimum": 12000, "maximum": 12999},
+              "storage": {"enum": ["stateless", "postgres"]},
+              "replicaSafe": {"const": true}
             }
           }
         },

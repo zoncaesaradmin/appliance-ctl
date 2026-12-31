@@ -47,11 +47,11 @@ func (r Resolved) includesMiniAppImage(ref string) bool {
 	return false
 }
 
-// MiniAppDirs lists host storage and log directories for the selected apps.
-func (r Resolved) MiniAppDirs() []hostdirs.OwnedDir {
-	dirs := make([]hostdirs.OwnedDir, 0, 2*len(r.MiniApps.Apps))
+// MiniAppLogDirs lists host log directories for the selected apps.
+func (r Resolved) MiniAppLogDirs() []hostdirs.OwnedDir {
+	dirs := make([]hostdirs.OwnedDir, 0, len(r.MiniApps.Apps))
 	for _, app := range r.MiniApps.Apps {
-		dirs = append(dirs, hostdirs.MiniAppDirs(app.ID, app.RunAsUser)...)
+		dirs = append(dirs, hostdirs.MiniAppLogDir(app.ID, app.RunAsUser))
 	}
 	return dirs
 }
@@ -60,7 +60,7 @@ func (r Resolved) MiniAppDirs() []hostdirs.OwnedDir {
 func (r Resolved) MiniAppComponents() []state.MiniAppComponent {
 	apps := make([]state.MiniAppComponent, 0, len(r.MiniApps.Apps))
 	for _, app := range r.MiniApps.Apps {
-		apps = append(apps, state.MiniAppComponent{ID: app.ID, ImageReference: app.ImageReference, RunAsUser: app.RunAsUser})
+		apps = append(apps, state.MiniAppComponent{ID: app.ID, ImageReference: app.ImageReference, RunAsUser: app.RunAsUser, Storage: app.Storage, ReplicaSafe: app.ReplicaSafe})
 	}
 	return apps
 }

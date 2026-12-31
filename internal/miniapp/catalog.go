@@ -27,6 +27,8 @@ type App struct {
 	Version        string   `json:"version" yaml:"version"`
 	Title          string   `json:"title" yaml:"title"`
 	Audiences      []string `json:"audiences" yaml:"audiences"`
+	Storage        string   `json:"storage" yaml:"storage"`
+	ReplicaSafe    bool     `json:"replicaSafe" yaml:"replicaSafe"`
 	RunAsUser      int      `json:"runAsUser" yaml:"runAsUser"`
 	Architecture   string   `json:"architecture" yaml:"-"`
 	ImageReference string   `json:"imageReference" yaml:"imageReference"`
@@ -64,7 +66,7 @@ func Load(path string) (Catalog, error) {
 		prefix := ImagePrefix + app.ID + "@sha256:"
 		if app.APIVersion != "zon.app/v1" || !validID(app.ID) || ids[app.ID] || uids[app.RunAsUser] ||
 			app.RunAsUser < 12000 || app.RunAsUser > 12999 || !versionPattern.MatchString(app.Version) ||
-			!validTitle(app.Title) || !validAudiences(app.Audiences) || (app.Architecture != "arm64" && app.Architecture != "amd64") ||
+			!app.validStorage() || !validTitle(app.Title) || !validAudiences(app.Audiences) || (app.Architecture != "arm64" && app.Architecture != "amd64") ||
 			!strings.HasPrefix(app.ImageReference, prefix) || !digestPattern.MatchString(strings.TrimPrefix(app.ImageReference, prefix)) ||
 			!digestPattern.MatchString(app.ArchiveSHA256) {
 			return Catalog{}, fmt.Errorf("mini-app catalog: invalid or duplicate app %q", app.ID)
@@ -73,6 +75,19 @@ func Load(path string) (Catalog, error) {
 		uids[app.RunAsUser] = true
 	}
 	return catalog, nil
+}
+
+func (a App) validStorage() bool {
+	return a.ReplicaSafe && (a.Storage == "stateless" || a.Storage == "postgres")
+}
+
+// DatabaseName is the isolated logical database and login for this app.
+func (a App) DatabaseName() string {
+	return "zonapp_" + strings.ReplaceAll(a.ID, "-", "_")
+}
+
+func (a App) DatabaseSecretName() string {
+	return "mini-app-" + a.ID + "-database-connection"
 }
 
 func validID(id string) bool { return len(id) >= 2 && len(id) <= 40 && idPattern.MatchString(id) }

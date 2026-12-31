@@ -466,22 +466,6 @@ func (s miniAppUpgradeSource) Resolve(ctx context.Context, profile string) (inst
 }
 
 func TestUpgrade_AppliesResolvedMiniApps(t *testing.T) {
-	t.Run("stops prefixed deployments in ace-apps", func(t *testing.T) {
-		checkMiniAppNamespaceUpgrade(t, "ace-apps", "mini-app-test-notes", false)
-	})
-	t.Run("stops prefixed deployments in the previous mini-app namespace", func(t *testing.T) {
-		checkMiniAppNamespaceUpgrade(t, "ace-mini-apps", "mini-app-test-notes", false)
-	})
-	t.Run("stops unprefixed deployments before switching the claim", func(t *testing.T) {
-		checkMiniAppNamespaceUpgrade(t, "ace-mini-apps", "test-notes", false)
-	})
-	t.Run("stops replacement pods before rollback", func(t *testing.T) {
-		checkMiniAppNamespaceUpgrade(t, "ace-mini-apps", "test-notes", true)
-	})
-}
-
-func checkMiniAppNamespaceUpgrade(t *testing.T, legacyNamespace, legacyDeployment string, failAppsRelease bool) {
-	t.Helper()
 	env := setupEnvironment(t, "2.3.0", "v1.30.0+k3s1", "2.3.0", "core")
 	dir, pub := buildBundle(t, bundleSpec{
 		bundleVersion: "2.4.0", k3sVersion: "v1.30.4+k3s1", chartVersion: "2.4.0",
@@ -489,57 +473,15 @@ func checkMiniAppNamespaceUpgrade(t *testing.T, legacyNamespace, legacyDeploymen
 	})
 	app := miniapp.App{
 		APIVersion: "zon.app/v1", ID: "test-notes", Title: "Test Notes", Version: "1.0.0",
-		Audiences: []string{"customer"}, RunAsUser: 12001,
+		Audiences: []string{"customer"}, RunAsUser: 12001, Storage: "stateless", ReplicaSafe: true,
 		ImageReference: miniapp.ImagePrefix + "test-notes@sha256:" + strings.Repeat("a", 64),
 	}
 	source := miniAppUpgradeSource{OfflineSource: install.OfflineSource{BundleDir: dir, PublicKey: &pub}, app: app}
 	fcli := &fakeCLI{}
 	orch := newUpgradeOrchestrator(&fakeK3s{}, fcli)
-	run := orch.HelmRun
-	orch.HelmRun = func(ctx context.Context, cmd string, args ...string) (string, error) {
-		output, err := run(ctx, cmd, args...)
-		call := strings.Join(args, " ")
-		if cmd == "kubectl" {
-			if strings.Contains(call, "get deployment") && strings.Contains(call, "--ignore-not-found") {
-				source := "--namespace " + legacyNamespace + " get deployment " + legacyDeployment + " --ignore-not-found"
-				target := "--namespace ace-apps-mini get deployment test-notes --ignore-not-found"
-				if strings.Contains(call, source) || strings.Contains(call, target) {
-					return `{"metadata":{"annotations":{"meta.helm.sh/release-name":"appliance-ace-apps","meta.helm.sh/release-namespace":"ace-control"}},"spec":{"replicas":1}}`, nil
-				}
-				return "", nil
-			}
-			if strings.Contains(call, "get pods -l app.kubernetes.io/name=mini-app-test-notes") ||
-				strings.Contains(call, "get pods -l app.kubernetes.io/name=test-notes") {
-				return "", nil
-			}
-		}
-		if failAppsRelease && cmd == "helm" && strings.Contains(call, "upgrade --install appliance-ace-apps") {
-			return "", fmt.Errorf("simulated Helm upgrade failure")
-		}
-		return output, err
-	}
 	updated, checks, err := orch.Upgrade(context.Background(), source, env.options("2.4.0"))
 	callIndex := func(fragment string) int {
 		return slices.IndexFunc(fcli.calls, func(call string) bool { return strings.Contains(call, fragment) })
-	}
-	pause := callIndex("--namespace " + legacyNamespace + " scale deployment " + legacyDeployment + " --replicas=0")
-	stopped := callIndex("--namespace " + legacyNamespace + " get pods -l app.kubernetes.io/name=" + legacyDeployment)
-	apply := callIndex("upgrade --install appliance-ace-apps")
-	if pause < 0 || stopped <= pause || apply <= stopped || strings.Contains(fcli.calls[apply], "--atomic") {
-		t.Fatalf("upgrade must stop legacy mini-app pods before moving their storage: %v", fcli.calls)
-	}
-	if failAppsRelease {
-		if err == nil || !strings.Contains(err.Error(), "simulated Helm upgrade failure") {
-			t.Fatalf("expected Helm upgrade error, got %v", err)
-		}
-		pause := callIndex("--namespace ace-apps-mini scale deployment test-notes --replicas=0")
-		stopped := callIndex("--namespace ace-apps-mini get pods -l app.kubernetes.io/name=test-notes")
-		rollback := callIndex("rollback appliance-ace-apps")
-		restore := callIndex("--namespace " + legacyNamespace + " scale deployment " + legacyDeployment + " --replicas=1")
-		if pause <= apply || stopped <= pause || rollback <= stopped || restore <= rollback {
-			t.Fatalf("rollback must stop new pods before restoring legacy pods: %v", fcli.calls)
-		}
-		return
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -552,18 +494,17 @@ func checkMiniAppNamespaceUpgrade(t *testing.T, legacyNamespace, legacyDeploymen
 			return check.ID == id && check.Status == evidence.StatusPass
 		})
 	}
-	for _, dir := range hostdirs.MiniAppDirs(app.ID, app.RunAsUser) {
-		if !passed(dir.CheckID) {
-			t.Errorf("upgrade did not prepare %s", dir.Path)
-		}
+	logDir := hostdirs.MiniAppLogDir(app.ID, app.RunAsUser)
+	if !passed(logDir.CheckID) {
+		t.Errorf("upgrade did not prepare %s", logDir.Path)
 	}
 	if !passed("mini-app-test-notes-ready") {
 		t.Error("upgrade did not verify mini-app readiness")
 	}
 	if callIndex("--namespace ace-apps-mini get deployment test-notes -o jsonpath") < 0 {
-		t.Fatal("readiness must use the renamed deployment")
+		t.Fatal("readiness must use the signed app deployment")
 	}
-	want := state.MiniAppComponent{ID: app.ID, ImageReference: app.ImageReference, RunAsUser: app.RunAsUser}
+	want := state.MiniAppComponent{ID: app.ID, ImageReference: app.ImageReference, RunAsUser: app.RunAsUser, Storage: app.Storage, ReplicaSafe: app.ReplicaSafe}
 	if apps := updated.Components.MiniApps; len(apps) != 1 || apps[0] != want {
 		t.Fatalf("upgrade receipt mini-apps = %+v, want %+v", apps, want)
 	}

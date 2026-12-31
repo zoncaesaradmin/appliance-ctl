@@ -458,7 +458,7 @@ func ResolveGeoSnapshotPolicy(requested GeoSnapshotConfig, policy *deploymentcon
 		}
 		return GeoSnapshotConfig{}, nil
 	}
-	if !requested.Enabled && policy.UsesDistributedBlob() {
+	if !requested.Enabled && policy.UsesRetainedBlob() {
 		requested = GeoSnapshotConfig{
 			Enabled: true, Managed: true,
 			Endpoint: "http://blob-storage.ace-infra.svc.cluster.local:9000",

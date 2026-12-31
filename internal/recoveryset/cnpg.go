@@ -93,6 +93,7 @@ for database in controlplane geodata provider offering; do
   pg_restore --exit-on-error --clean --if-exists --no-owner --no-acl --role="$owner" --use-list="$dump.list" -U postgres -d "$database" "$dump"
   psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c "REVOKE CONNECT ON DATABASE \"$database\" FROM PUBLIC"
 done
+` + miniAppRestoreCommand() + `
 test "$(psql -At -U postgres -d postgres -c 'SELECT pg_is_in_recovery()')" = f
 `
 }

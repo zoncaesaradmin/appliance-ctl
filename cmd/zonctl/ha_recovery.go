@@ -272,7 +272,7 @@ func runProviderRecoveryRestore(ctx context.Context, opts cliOptions, installed 
 			if err != nil {
 				return fail(err)
 			}
-			exporter := recoveryset.KubernetesPostgresExporter{Kubeconfig: defaultKubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: installed.Deployment.UsesCNPG(), Image: installed.Components.PostgresImageReference}
+			exporter := recoveryset.KubernetesPostgresExporter{RequiredMiniAppDatabases: recoveryset.MiniAppDatabases(installed.Components.MiniApps), Kubeconfig: defaultKubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: installed.Deployment.UsesCNPG(), Image: installed.Components.PostgresImageReference}
 			if err := createRecoverySafetyCheckpoint(ctx, root, opts, installed, exporter, provider); err != nil {
 				return fail(err)
 			}
@@ -292,11 +292,12 @@ func runProviderRecoveryRestore(ctx context.Context, opts cliOptions, installed 
 		if err := recoveryset.VerifyFiles(journal.SafetyBackup, safety); err != nil {
 			return fail(err)
 		}
-		replicas := 1
-		if installed.Deployment.UsesClusteredMessaging() {
-			replicas = 3
+		nodes := 1
+		if installed.Cluster != nil {
+			nodes = len(installed.Cluster.Nodes)
 		}
-		exporter := recoveryset.KubernetesPostgresExporter{Kubeconfig: defaultKubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: installed.Deployment.UsesCNPG(), Image: installed.Components.PostgresImageReference}
+		replicas := installed.Deployment.MessagingReplicas(nodes)
+		exporter := recoveryset.KubernetesPostgresExporter{RequiredMiniAppDatabases: recoveryset.MiniAppDatabases(installed.Components.MiniApps), Kubeconfig: defaultKubeconfigPath, Namespace: "ace-infra", StatefulSet: "platform-postgres", CNPG: installed.Deployment.UsesCNPG(), Image: installed.Components.PostgresImageReference}
 		targetDatabase := set.Database
 		targetDatabase.Path = filepath.Join(opts.recoverySetPath, targetDatabase.Path)
 		if err := exporter.VerifyRestore(ctx, targetDatabase); err != nil {
@@ -313,7 +314,7 @@ func runProviderRecoveryRestore(ctx context.Context, opts cliOptions, installed 
 				return fail(err)
 			}
 		}
-		if err := recoveryset.RestorePostgresProvider(ctx, cli.Exec, cli.ExecFileInput, defaultKubeconfigPath, "ace-infra", filepath.Join(opts.recoverySetPath, set.Database.Path), installed.Deployment.UsesCNPG()); err != nil {
+		if err := recoveryset.RestorePostgresProvider(ctx, cli.Exec, cli.ExecFileInput, defaultKubeconfigPath, "ace-infra", filepath.Join(opts.recoverySetPath, set.Database.Path), installed.Deployment.UsesCNPG(), recoveryset.MiniAppDatabases(installed.Components.MiniApps)...); err != nil {
 			return fail(err)
 		}
 		journal.Phase = "restored"

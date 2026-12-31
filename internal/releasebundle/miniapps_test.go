@@ -130,7 +130,7 @@ func appFixture(t *testing.T) (miniapp.App, []byte) {
 		return app, archive
 	}
 	digest := strings.Repeat("b", 64)
-	app := miniapp.App{APIVersion: "zon.app/v1", ID: "fixture-notes", Title: "Fixture notes", Version: "0.1.0", Audiences: []string{"customer"}, RunAsUser: 12001, Architecture: "amd64", ImageReference: miniapp.ImagePrefix + "fixture-notes@sha256:" + digest}
+	app := miniapp.App{APIVersion: "zon.app/v1", ID: "fixture-notes", Title: "Fixture notes", Version: "0.1.0", Audiences: []string{"customer"}, RunAsUser: 12001, Storage: "stateless", ReplicaSafe: true, Architecture: "amd64", ImageReference: miniapp.ImagePrefix + "fixture-notes@sha256:" + digest}
 	index := fmt.Sprintf(`{"manifests":[{"digest":"sha256:%s","annotations":{"org.opencontainers.image.ref.name":"registry.local/mini-app-fixture-notes:bundled"}}]}`, digest)
 	var archive bytes.Buffer
 	writer := tar.NewWriter(&archive)

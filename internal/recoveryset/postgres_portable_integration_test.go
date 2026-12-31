@@ -30,6 +30,7 @@ func TestPortablePostgresProviderRoundTrip(t *testing.T) {
 		name                   string
 		sourceCNPG, targetCNPG bool
 	}{
+		{"common-cnpg-provider", true, true},
 		{"singleton-to-cnpg", false, true}, {"cnpg-to-singleton", true, false},
 	} {
 		t.Run(pair.name, func(t *testing.T) {
@@ -68,7 +69,7 @@ func TestPortablePostgresProviderRoundTrip(t *testing.T) {
 			query := func(env []string, db, sql string) string {
 				return command(env, filepath.Join(bin, "psql"), "-v", "ON_ERROR_STOP=1", "-At", "-d", db, "-c", sql)
 			}
-			dbs := []string{"controlplane", "provider", "offering"}
+			dbs := []string{"controlplane", "provider", "offering", "zonapp_bills"}
 			for _, env := range [][]string{srcEnv, dstEnv} {
 				for _, db := range dbs {
 					query(env, "postgres", "CREATE ROLE "+db+" LOGIN")
@@ -95,7 +96,16 @@ func TestPortablePostgresProviderRoundTrip(t *testing.T) {
 			if err := os.WriteFile(file, []byte(archive), 0600); err != nil {
 				t.Fatal(err)
 			}
+			if err := RequireMiniAppDatabaseDumps(file, []string{"zonapp_bills"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := RequireMiniAppDatabaseDumps(file, []string{"zonapp_missing"}); err == nil {
+				t.Fatal("missing managed database was accepted")
+			}
 			command(dstEnv, "sh", "-ec", restore)
+			if got := query(dstEnv, "postgres", "SELECT has_database_privilege('zonapp_bills','controlplane','CONNECT')"); got != "f\n" {
+				t.Fatalf("managed app can connect to platform database: %q", got)
+			}
 			for _, db := range dbs {
 				if got := query(dstEnv, db, "SELECT id || ':' || encode(payload,'hex') FROM durable_records"); got != "42:0001deadbeef\n" {
 					t.Fatalf("%s data mismatch: %q", db, got)

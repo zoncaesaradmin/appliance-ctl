@@ -262,6 +262,7 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		delete(values, "miniApps")
 	} else {
 		values["miniApps"] = c.miniApps.Apps
+		values["miniAppReplicas"] = c.deployment.DefaultApplicationReplicas()
 	}
 	delete(config, "applianceCatalog")
 	config["applianceName"] = c.identity.Name
@@ -672,7 +673,7 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		hostAgent = map[string]any{}
 	}
 	hostAgent["enabled"] = c.hostAgentEnabled
-	if c.hostAgentEnabled && len(c.inventoryNodes) > 1 {
+	if c.hostAgentEnabled && len(c.inventoryNodes) > 0 {
 		hostAgent["perNode"] = true
 	}
 	imageConfig, _ := hostAgent["image"].(map[string]any)
@@ -691,11 +692,13 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		values["workloads"] = c.workloadValues
 	}
 	if c.deployment.UsesClusteredMessaging() {
-		values["messaging"] = map[string]any{"replicas": len(c.inventoryNodes)}
+		values["messaging"] = map[string]any{"replicas": c.deployment.MessagingReplicas(len(c.inventoryNodes))}
 	}
-	if c.deployment.UsesDistributedBlob() {
+	if c.deployment.UsesRetainedBlob() {
 		blob := values["blobStorage"].(map[string]any)
-		blob["distributed"] = true
+		blob["distributed"] = c.deployment.UsesDistributedBlob()
+		blob["retainedStorage"] = true
+		blob["replicas"] = c.deployment.BlobReplicas(len(c.inventoryNodes))
 		blob["storageClassName"] = deploymentconfig.BlobStorageClass
 		persistence, _ := blob["persistence"].(map[string]any)
 		if persistence == nil {
@@ -704,16 +707,15 @@ func renderValues(base []byte, c resolvedValuesConfig) ([]byte, error) {
 		persistence["size"] = c.deployment.BlobStorageSize()
 		blob["persistence"] = persistence
 	}
-	if len(c.workloadValues) != 0 || c.deployment.UsesDistributedBlob() || c.hostAgentEnabled {
-		if len(c.inventoryNodes) > 1 {
-			placement, _ := values["placement"].(map[string]any)
-			if placement == nil {
-				placement = map[string]any{}
-			}
-			placement["replicaNodes"] = c.inventoryNodes
-			values["placement"] = placement
+	if len(c.inventoryNodes) > 0 {
+		placement, _ := values["placement"].(map[string]any)
+		if placement == nil {
+			placement = map[string]any{}
 		}
+		placement["replicaNodes"] = c.inventoryNodes
+		values["placement"] = placement
 	}
+
 	rendered, err := yaml.Marshal(values)
 	if err != nil {
 		return nil, fmt.Errorf("product config: render values override: %w", err)
