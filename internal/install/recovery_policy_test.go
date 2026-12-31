@@ -1,0 +1,98 @@
+package install
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
+)
+
+func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *testing.T) {
+	inventory := clustertopology.Inventory{Topology: clustertopology.EmbeddedEtcdV1, BootstrapNode: "server-a", Nodes: []clustertopology.Node{{Name: "server-a", Address: "10.0.0.11"}, {Name: "server-b", Address: "10.0.0.12"}, {Name: "server-c", Address: "10.0.0.13"}}}
+	version := "v1.36.8+k3s1"
+	var nodes []map[string]any
+	for _, node := range inventory.Nodes {
+		nodes = append(nodes, map[string]any{
+			"metadata": map[string]any{"name": node.Name, "uid": "uid-" + node.Name, "labels": map[string]string{"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"}},
+			"spec":     map[string]any{},
+			"status":   map[string]any{"addresses": []map[string]string{{"type": "InternalIP", "address": node.Address}}, "conditions": []map[string]string{{"type": "Ready", "status": "True"}}, "nodeInfo": map[string]string{"kubeletVersion": version}},
+		})
+	}
+	nodeData, _ := json.Marshal(map[string]any{"items": nodes})
+	root := t.TempDir()
+	configPath, unitPath := filepath.Join(root, "config.yaml"), filepath.Join(root, "k3s.service")
+	checkedProviders, restarts, reloads := 0, 0, 0
+	leaseTime := time.Now().UTC()
+	run := func(_ context.Context, _ string, args ...string) (string, error) {
+		command := strings.Join(args, " ")
+		switch {
+		case strings.Contains(command, "get --raw=/readyz"):
+			return "ok", nil
+		case strings.Contains(command, "get nodes -o json"):
+			return string(nodeData), nil
+		case strings.Contains(command, "get lease server-b"):
+			return fmt.Sprintf(`{"spec":{"renewTime":%q}}`, leaseTime.Format(time.RFC3339Nano)), nil
+		case strings.Contains(command, "get clusters.postgresql.cnpg.io"):
+			return `{"items":[{"spec":{"instances":3},"status":{"readyInstances":3,"currentPrimary":"platform-postgres-ha-1"}}]}`, nil
+		case strings.Contains(command, "get statefulsets"):
+			checkedProviders++
+			return `{"items":[{"metadata":{"name":"message-broker"},"spec":{"replicas":3},"status":{"readyReplicas":3}}]}`, nil
+		default:
+			t.Fatalf("unexpected command %s", command)
+			return "", nil
+		}
+	}
+	ops := k3s.Ops{DaemonReload: func() error { reloads++; return nil }, Restart: func(_ string) error {
+		if checkedProviders != (restarts+1)*2-1 {
+			t.Fatalf("restart before provider gate: %d", checkedProviders)
+		}
+		if _, err := os.Stat(k3s.RecoveryPolicyPaths(configPath, unitPath)[0] + ".pending"); err != nil {
+			t.Fatal(err)
+		}
+		restarts++
+		leaseTime = leaseTime.Add(time.Second)
+		return nil
+	}}
+	for _, enabled := range []bool{true, true, false, false} {
+		if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, "k3s.service", enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if restarts != 2 || reloads != 2 || checkedProviders != 4 {
+		t.Fatalf("restarts=%d reloads=%d provider checks=%d", restarts, reloads, checkedProviders)
+	}
+	// A failed policy removal restores the previous healthy HA setting and
+	// retains a pending receipt for an ordinary release retry.
+	if err := k3s.WriteRecoveryPolicy(configPath, unitPath, true); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	ops.Restart = func(string) error {
+		attempts++
+		if attempts == 1 {
+			return fmt.Errorf("simulated restart failure")
+		}
+		leaseTime = leaseTime.Add(time.Second)
+		return nil
+	}
+	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, "k3s.service", false); err == nil {
+		t.Fatal("failed restart was accepted")
+	}
+	changed, err := k3s.RecoveryPolicyChanged(configPath, unitPath, true)
+	if err != nil || changed || attempts != 2 {
+		t.Fatalf("previous HA policy not restored: changed=%v attempts=%d err=%v", changed, attempts, err)
+	}
+	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, "k3s.service", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(k3s.RecoveryPolicyPaths(configPath, unitPath)[0] + ".pending"); !os.IsNotExist(err) {
+		t.Fatal("successful retry retained pending receipt")
+	}
+}

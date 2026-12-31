@@ -39,7 +39,7 @@ func TestMiniAppDatabaseProvisioning(t *testing.T) {
 				service, sslmode = "platform-postgres-ha-rw", "require"
 			}
 			password := strings.Repeat("X", 40)
-			dsn := fmt.Sprintf("postgresql://%s:%s@%s.ace-infra.svc.cluster.local:5432/%s?sslmode=%s", role, password, service, role, sslmode)
+			dsn := fmt.Sprintf("postgresql://%s:%s@%s.ace-infra.svc.cluster.local:5432/%s?sslmode=%s&connect_timeout=3&target_session_attrs=read-write", role, password, service, role, sslmode)
 			secret, err := json.Marshal(map[string]any{"data": map[string][]byte{"username": []byte(role), "password": []byte(password), "dsn": []byte(dsn)}})
 			return string(secret), err
 		default:

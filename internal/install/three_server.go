@@ -443,6 +443,9 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if err := o.K3s.WriteUnit(base.K3sUnitPath, k3s.UnitConfig{BinaryPath: base.K3sBinaryDestPath, ConfigPath: base.K3sConfigPath, Mode: k3s.NodeModeServer}); err != nil {
 		return nil, checks, err
 	}
+	if err := k3s.WriteRecoveryPolicy(base.K3sConfigPath, base.K3sUnitPath, base.Deployment.UsesHAAvailability()); err != nil {
+		return nil, checks, err
+	}
 	if err := o.K3s.InstallBinary(resolved.K3sBinaryPath, base.K3sBinaryDestPath); err != nil {
 		return nil, checks, err
 	}
@@ -616,6 +619,9 @@ func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, sour
 	}
 	if nodeUID != staged.NodeUID {
 		return checks, errors.New("application preload: Kubernetes node identity changed")
+	}
+	if err := ReconcileNodeRecoveryPolicy(ctx, o.K3s, o.HelmRun, inventory, resolved.Compatibility.K3sVersion, base.NodeName, base.KubeconfigPath, base.K3sConfigPath, base.K3sUnitPath, base.K3sUnitName, base.Deployment.UsesHAAvailability()); err != nil {
+		return checks, err
 	}
 	if err := o.PrepareInfrastructureUpgradeNode(ctx, base.Deployment, filepath.Join(filepath.Dir(base.InstalledStatePath), "cluster-bootstrap-state.json")); err != nil {
 		return checks, err

@@ -44,7 +44,9 @@ type Options struct {
 	TargetApplianceVersion string
 	// ApplicationOnly refreshes all application-owned releases and Deployments
 	// in ace-control, ace-core, ace-apps, ace-apps-mini, and enabled ace-app-geo without
-	// reconciling K3s, infrastructure Helm releases, or host infrastructure. It
+	// reconciling infrastructure Helm releases or routine host infrastructure.
+	// The inventory-bound recovery policy is reconciled separately by the
+	// coordinated server stages, only when its drop-ins actually change. It
 	// is deliberately restricted to a same-version coordinated refresh.
 	ApplicationOnly bool
 
@@ -316,6 +318,9 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		)
 		if strings.TrimSpace(opts.ImagePullRegistry.Registry) != "" {
 			return nil, checks, fmt.Errorf("upgrade: coordinated embedded-etcd upgrades do not change the K3s image-pull registry; keep the existing registry configuration unchanged")
+		}
+		if err := install.ReconcileNodeRecoveryPolicy(ctx, o.K3s, o.HelmRun, inventory, resolved.Compatibility.K3sVersion, opts.NodeName, opts.KubeconfigPath, opts.K3sConfigPath, opts.K3sUnitPath, opts.K3sUnitName, opts.Deployment.UsesHAAvailability()); err != nil {
+			return nil, checks, err
 		}
 	}
 	if len(embeddedInventory.Nodes) == 0 {

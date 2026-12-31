@@ -50,7 +50,7 @@ func ProvisionMiniAppDatabases(ctx context.Context, run cli.Runner, input cli.In
 			command = `export PGHOST=/controller/run; exec psql -q -U postgres -d postgres -v ON_ERROR_STOP=1`
 		}
 		role := app.DatabaseName()
-		expectedDSN := fmt.Sprintf("postgresql://%s:%s@%s.%s.svc.cluster.local:5432/%s?sslmode=%s", role, secret.Data["password"], service, namespace, role, sslmode)
+		expectedDSN := productconfig.DatabaseConnectionDSN(role, string(secret.Data["password"]), service, namespace, role, sslmode)
 		if string(secret.Data["dsn"]) != expectedDSN {
 			return fmt.Errorf("invalid %s database endpoint or credentials", app.ID)
 		}

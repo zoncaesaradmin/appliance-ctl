@@ -84,7 +84,13 @@ func removeK3s(ops k3s.Ops, unitName, binaryPath, configPath, registriesPath, un
 	if dir := filepath.Dir(strings.TrimSpace(configPath)); dir != "." && dir != string(filepath.Separator) {
 		tokenPath = filepath.Join(dir, "zon-server-token")
 	}
-	for _, path := range []string{unitPath, binaryPath, configPath, registriesPath, tokenPath} {
+	paths := []string{unitPath, binaryPath, configPath, registriesPath, tokenPath}
+	if configPath != "" && unitPath != "" {
+		policyPaths := k3s.RecoveryPolicyPaths(configPath, unitPath)
+		paths = append(paths, policyPaths...)
+		paths = append(paths, policyPaths[0]+".pending")
+	}
+	for _, path := range paths {
 		if strings.TrimSpace(path) == "" {
 			continue
 		}

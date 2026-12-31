@@ -257,7 +257,7 @@ func (r *RuntimeState) AdaptDatabaseSecrets(cnpg bool) error {
 		if !ok || password != string(s.Data["password"]) {
 			return fmt.Errorf("recovery: inconsistent database credentials for %s", s.Name)
 		}
-		s.Data["dsn"] = []byte(fmt.Sprintf("postgresql://%s:%s@%s.%s.svc.cluster.local:5432/%s?sslmode=%s", role, password, service, s.Namespace, database, sslMode))
+		s.Data["dsn"] = []byte(productconfig.DatabaseConnectionDSN(role, password, service, s.Namespace, database, sslMode))
 		s.Type = "Opaque"
 		if cnpg {
 			s.Type = "kubernetes.io/basic-auth"
