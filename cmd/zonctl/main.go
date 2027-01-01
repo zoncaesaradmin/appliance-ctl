@@ -115,6 +115,8 @@ type cliOptions struct {
 	authServiceOTPDeliveryMode    string
 	deploymentConfig              *deploymentconfig.Config
 	geoSnapshotEnabled            bool
+	geoSnapshotConsumer           bool
+	geoSnapshotSyncInterval       string
 	geoSnapshotEndpoint           string
 	geoSnapshotBucket             string
 	geoSnapshotRegion             string
@@ -272,6 +274,8 @@ func run(args []string) int {
 	deploymentConfig := fs.String("deployment-config", "", "non-secret deployment policy as JSON; omit to preserve current defaults")
 	authServiceOTPDeliveryMode := fs.String("auth-service-otp-delivery-mode", "", "Auth Service OTP delivery mode: event (default) or local (development/test only)")
 	geoSnapshotEnabled := fs.Bool("geo-snapshot-enabled", false, "enable operator-directed Geo-Zone S3 snapshots")
+	geoSnapshotConsumer := fs.Bool("geo-snapshot-consumer", false, "consume a published Geo dataset without local authoring")
+	geoSnapshotSyncInterval := fs.String("geo-snapshot-sync-interval", "", "published Geo synchronization interval (default 24h in consumer mode)")
 	geoSnapshotEndpoint := fs.String("geo-snapshot-endpoint", "", "S3-compatible endpoint for Geo-Zone snapshots")
 	geoSnapshotBucket := fs.String("geo-snapshot-bucket", "", "S3 bucket for Geo-Zone snapshots")
 	geoSnapshotRegion := fs.String("geo-snapshot-region", "", "S3 signing region for Geo-Zone snapshots")
@@ -356,6 +360,8 @@ func run(args []string) int {
 		cloudflareTunnelTokenFile:     *cloudflareTunnelTokenFile,
 		authServiceOTPDeliveryMode:    *authServiceOTPDeliveryMode,
 		geoSnapshotEnabled:            *geoSnapshotEnabled,
+		geoSnapshotConsumer:           *geoSnapshotConsumer,
+		geoSnapshotSyncInterval:       *geoSnapshotSyncInterval,
 		geoSnapshotEndpoint:           *geoSnapshotEndpoint,
 		geoSnapshotBucket:             *geoSnapshotBucket,
 		geoSnapshotRegion:             *geoSnapshotRegion,
@@ -389,7 +395,9 @@ func installTLSSANs(opts cliOptions) []string {
 
 func geoSnapshotConfig(opts cliOptions) productconfig.GeoSnapshotConfig {
 	return productconfig.GeoSnapshotConfig{
-		Enabled:           opts.geoSnapshotEnabled,
+		Enabled:           opts.geoSnapshotEnabled || opts.geoSnapshotConsumer || opts.geoSnapshotSyncInterval != "",
+		Consumer:          opts.geoSnapshotConsumer,
+		SyncInterval:      opts.geoSnapshotSyncInterval,
 		Endpoint:          opts.geoSnapshotEndpoint,
 		Bucket:            opts.geoSnapshotBucket,
 		Region:            opts.geoSnapshotRegion,

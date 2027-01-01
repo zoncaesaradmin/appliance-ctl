@@ -216,7 +216,7 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		if installed.Cluster != nil && installed.Cluster.ControlPlaneNode != "" && installed.Cluster.ControlPlaneNode != opts.nodeName {
 			return finish(result, "failed", 1, "backup: portable host data must be captured on the enrolled bootstrap server", nil)
 		}
-		if installed.GeoSnapshot != nil && installed.GeoSnapshot.Enabled && !installed.GeoSnapshot.Managed {
+		if installed.GeoSnapshot != nil && installed.GeoSnapshot.Enabled && !installed.GeoSnapshot.Managed && !installed.GeoSnapshot.Consumer {
 			return finish(result, "failed", 1, "backup: external Geo snapshot storage requires a verified external recovery adapter", nil)
 		}
 		version := installed.Components.MetadataVersion

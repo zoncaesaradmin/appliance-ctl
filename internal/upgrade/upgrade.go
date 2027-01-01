@@ -399,7 +399,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			geoSwitchAttempted = installed.GeoSnapshot == nil || !productconfig.SameGeoSnapshotLocation(*installed.GeoSnapshot, liveGeo.Policy)
 		}
 	}
-	geoCutover = resolved.GeoEnabled && opts.GeoSnapshot.Enabled && !liveGeo.Policy.Enabled &&
+	geoCutover = resolved.GeoEnabled && opts.GeoSnapshot.Enabled && !opts.GeoSnapshot.Consumer && !liveGeo.Policy.Enabled &&
 		(liveGeo.Exists || installed.GeoSnapshot == nil)
 	if geoCutover || geoReturnLocal || (opts.GeoSnapshot.Managed && (installed.GeoSnapshot == nil || !installed.GeoSnapshot.Managed)) {
 		// The foundation chart must grant Geo the selected blob route before

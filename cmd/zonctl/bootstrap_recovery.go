@@ -125,8 +125,11 @@ func resolveBootstrapRecoveryInputs(opts cliOptions, resolved install.Resolved) 
 			}
 		}
 		if recoveredState.GeoSnapshot != nil && recoveredState.GeoSnapshot.Enabled {
-			if !recoveredState.GeoSnapshot.Managed {
+			if !recoveredState.GeoSnapshot.Managed && !recoveredState.GeoSnapshot.Consumer {
 				return bootstrapRecoveryInputs{}, fmt.Errorf("external Geo snapshot recovery requires its verified adapter")
+			}
+			if recoveredState.GeoSnapshot.Consumer && strings.TrimSpace(opts.geoSnapshotCredentialsFile) == "" {
+				return bootstrapRecoveryInputs{}, fmt.Errorf("published Geo source recovery requires --geo-snapshot-credentials-file")
 			}
 		}
 	}

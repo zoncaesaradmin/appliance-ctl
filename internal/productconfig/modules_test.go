@@ -24,8 +24,8 @@ func TestGeoDataRoutesRequireCapabilityAndPermissions(t *testing.T) {
 			if !ok {
 				return
 			}
-			if len(module.Routes) != 5 {
-				t.Fatalf("routes=%d, want 5", len(module.Routes))
+			if len(module.Routes) != 4 {
+				t.Fatalf("routes=%d, want 4", len(module.Routes))
 			}
 			for _, route := range module.Routes {
 				want := "geo.write"

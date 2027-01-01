@@ -117,7 +117,7 @@ The verifier checks the authenticated contents, source receipt, exact metadata
 digest, provider backup manifests, and enabled runtime asset requirements.
 A successful backup is a recovery point at the time that writers were fenced.
 Later writes require another backup. An unsupported persistent claim or external
-Geo snapshot store causes the portable export to fail, so a successful result
+Geo snapshot store used for authoring causes the portable export to fail. Published Geo consumers back up their local geodata and applied snapshot receipt; recovery requires the original source and separately supplied credentials. A successful result
 cannot silently omit those known dependencies. Diagnostics, logs and ephemeral
 caches are outside the portable data contract.
 

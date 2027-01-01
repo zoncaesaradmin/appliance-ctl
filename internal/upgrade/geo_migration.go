@@ -72,6 +72,10 @@ func inspectGeoSnapshot(ctx context.Context, run cli.Runner, kubeconfig string) 
 				live.Policy.Region = env.Value
 			case "GEO_SNAPSHOT_STORAGE_PREFIX":
 				live.Policy.Prefix = env.Value
+			case "GEO_SNAPSHOT_CONSUMER":
+				live.Policy.Consumer = env.Value == "true"
+			case "GEO_SNAPSHOT_SYNC_INTERVAL":
+				live.Policy.SyncInterval = env.Value
 			}
 		}
 	}

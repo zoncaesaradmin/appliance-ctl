@@ -264,3 +264,20 @@ func TestGeoSnapshotPolicyUsesSharedProviderOnlyForEnabledGeo(t *testing.T) {
 		t.Fatalf("an explicitly configured singleton S3 destination must be preserved: %+v %v", selected, err)
 	}
 }
+
+func TestGeoPublishedConsumerUsesExistingProfilePolicy(t *testing.T) {
+	cfg := productconfig.GeoSnapshotConfig{Consumer: true, Endpoint: "https://s3.example.test", Bucket: "zonities", Region: "ap-south-1", Prefix: "geo/zones", CredentialsSecret: "geo-snapshot-credentials"}
+	policy, err := productconfig.ResolveGeoSnapshotPolicy(cfg, nil, true, 1)
+	if err != nil || !policy.Enabled || !policy.Consumer || policy.Managed || policy.SyncInterval != "24h" {
+		t.Fatalf("consumer policy: %+v %v", policy, err)
+	}
+	cfg.SyncInterval = "bad"
+	if _, err := productconfig.ResolveGeoSnapshotPolicy(cfg, nil, true, 1); err == nil {
+		t.Fatal("invalid interval accepted")
+	}
+	cfg.SyncInterval = "12h"
+	cfg.Consumer = false
+	if _, err := productconfig.ResolveGeoSnapshotPolicy(cfg, nil, true, 1); err == nil {
+		t.Fatal("authoring accepted an automatic consumer interval")
+	}
+}

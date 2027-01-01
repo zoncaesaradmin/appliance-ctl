@@ -76,6 +76,8 @@ func (c *Config) IngressReplicas(nodes int) int {
 type GeoSnapshotPolicy struct {
 	Enabled           bool   `json:"enabled"`
 	Managed           bool   `json:"managed,omitempty"`
+	Consumer          bool   `json:"consumer,omitempty"`
+	SyncInterval      string `json:"syncInterval,omitempty"`
 	Endpoint          string `json:"endpoint"`
 	Bucket            string `json:"bucket"`
 	Region            string `json:"region"`

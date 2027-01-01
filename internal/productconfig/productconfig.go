@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/metadatabundle"
@@ -470,7 +471,7 @@ func CanRecoverLocalGeoSnapshots(source GeoSnapshotConfig, policy *deploymentcon
 // multi-server deployment, or an explicitly configured S3 destination. A
 // standalone single-server deployment defaults to its local snapshot directory.
 func ResolveGeoSnapshotPolicy(requested GeoSnapshotConfig, policy *deploymentconfig.Config, geoEnabled bool, nodes int) (GeoSnapshotConfig, error) {
-	requested.Enabled = requested.Enabled || requested.Endpoint != "" || requested.Bucket != ""
+	requested.Enabled = requested.Enabled || requested.Endpoint != "" || requested.Bucket != "" || requested.Consumer || requested.SyncInterval != ""
 	if !geoEnabled {
 		if requested.Enabled {
 			return GeoSnapshotConfig{}, fmt.Errorf("Geo snapshot configuration requires the Geo capability")
@@ -496,6 +497,20 @@ func ResolveGeoSnapshotPolicy(requested GeoSnapshotConfig, policy *deploymentcon
 	}
 	if requested.Endpoint == "" || requested.Bucket == "" || requested.Region == "" || requested.CredentialsSecret == "" {
 		return GeoSnapshotConfig{}, fmt.Errorf("Geo snapshot configuration requires endpoint, bucket, region and credentials Secret")
+	}
+	if requested.Consumer {
+		if requested.Managed {
+			return GeoSnapshotConfig{}, fmt.Errorf("Geo snapshot consumer requires an explicit published source")
+		}
+		if requested.SyncInterval == "" {
+			requested.SyncInterval = "24h"
+		}
+		interval, err := time.ParseDuration(requested.SyncInterval)
+		if err != nil || interval <= 0 {
+			return GeoSnapshotConfig{}, fmt.Errorf("Geo snapshot synchronization interval must be a positive duration")
+		}
+	} else if requested.SyncInterval != "" {
+		return GeoSnapshotConfig{}, fmt.Errorf("Geo snapshot synchronization interval requires consumer mode")
 	}
 	return requested, nil
 }
@@ -561,6 +576,8 @@ func InjectGeoSnapshotConfig(valuesPath string, config GeoSnapshotConfig) error 
 	}
 	snapshot["enabled"] = true
 	snapshot["managed"] = config.Managed
+	snapshot["consumer"] = config.Consumer
+	snapshot["syncInterval"] = config.SyncInterval
 	snapshot["endpoint"] = strings.TrimRight(strings.TrimSpace(config.Endpoint), "/")
 	snapshot["bucket"] = strings.Trim(strings.TrimSpace(config.Bucket), "/")
 	snapshot["region"] = strings.TrimSpace(config.Region)
