@@ -212,7 +212,7 @@ func TestHAAvailabilityUsesEnabledWorkloadDefaults(t *testing.T) {
 }
 
 func TestGeoSnapshotPolicyUsesSharedProviderOnlyForEnabledGeo(t *testing.T) {
-	standard, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, nil, true)
+	standard, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, nil, true, 1)
 	if err != nil || standard.Enabled {
 		t.Fatalf("standard singleton should use local snapshots: %+v %v", standard, err)
 	}
@@ -220,16 +220,16 @@ func TestGeoSnapshotPolicyUsesSharedProviderOnlyForEnabledGeo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	managed, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, ha, true)
+	managed, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, ha, true, 3)
 	if err != nil || !managed.Enabled || !managed.Managed || managed.Prefix != "geo/zones" {
 		t.Fatalf("managed shared snapshot selection: %+v %v", managed, err)
 	}
-	disabled, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, ha, false)
+	disabled, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, ha, false, 3)
 	if err != nil || disabled.Enabled {
 		t.Fatalf("disabled Geo was enabled: %+v %v", disabled, err)
 	}
 	external := productconfig.GeoSnapshotConfig{Enabled: true, Endpoint: "https://s3.site.test", Bucket: "snapshots", Region: "us-east-1", CredentialsSecret: "geo-snapshot-credentials"}
-	selected, err := productconfig.ResolveGeoSnapshotPolicy(external, ha, true)
+	selected, err := productconfig.ResolveGeoSnapshotPolicy(external, ha, true, 3)
 	if err != nil || selected.Managed || selected.Endpoint != external.Endpoint {
 		t.Fatalf("external selection was replaced: %+v %v", selected, err)
 	}
@@ -237,10 +237,30 @@ func TestGeoSnapshotPolicyUsesSharedProviderOnlyForEnabledGeo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, geoOnly, true); err == nil {
+	if _, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, geoOnly, true, 3); err == nil {
 		t.Fatal("replicated Geo accepted node-local snapshots")
 	}
-	if _, err := productconfig.ResolveGeoSnapshotPolicy(external, geoOnly, true); err != nil {
+	if _, err := productconfig.ResolveGeoSnapshotPolicy(external, geoOnly, true, 3); err != nil {
 		t.Fatal(err)
+	}
+	retained, err := deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","availability":"standard","messaging":{"mode":"standalone"},"blob_storage":{"mode":"standalone"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, retained, true, 1)
+	if err != nil || local.Enabled {
+		t.Fatalf("single-server retained blob storage must keep local Geo snapshots: %+v %v", local, err)
+	}
+	shared, err := productconfig.ResolveGeoSnapshotPolicy(productconfig.GeoSnapshotConfig{}, retained, true, 3)
+	if err != nil || !shared.Managed {
+		t.Fatalf("multi-server retained deployment must keep the shared destination: %+v %v", shared, err)
+	}
+	if !productconfig.CanRecoverLocalGeoSnapshots(managed, retained, 1) || productconfig.CanRecoverLocalGeoSnapshots(managed, retained, 3) ||
+		productconfig.CanRecoverLocalGeoSnapshots(external, retained, 1) || productconfig.CanRecoverLocalGeoSnapshots(managed, ha, 3) {
+		t.Fatal("local recovery must be restricted to an implicit managed singleton destination")
+	}
+	selected, err = productconfig.ResolveGeoSnapshotPolicy(external, retained, true, 1)
+	if err != nil || selected.Managed || selected.Endpoint != external.Endpoint {
+		t.Fatalf("an explicitly configured singleton S3 destination must be preserved: %+v %v", selected, err)
 	}
 }

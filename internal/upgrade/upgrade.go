@@ -351,37 +351,57 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	var liveGeo liveGeoSnapshot
 	geoCutover := false
 	geoSwitchAttempted := false
+	geoReturnLocal := false
+	var previousGeoSnapshot productconfig.GeoSnapshotConfig
 	if resolved.GeoEnabled {
 		liveGeo, err = inspectGeoSnapshot(ctx, o.HelmRun, opts.KubeconfigPath)
 		if err != nil {
 			return nil, checks, fmt.Errorf("upgrade: inspect Geo snapshot target: %w", err)
 		}
-		if !opts.GeoSnapshot.Enabled && opts.GeoSnapshot.Endpoint == "" {
+		if !opts.GeoSnapshot.Enabled && opts.GeoSnapshot.Endpoint == "" && opts.GeoSnapshot.Bucket == "" && strings.TrimSpace(opts.GeoSnapshotCredentialsPath) == "" {
 			if liveGeo.Policy.Enabled {
 				opts.GeoSnapshot = liveGeo.Policy
 			} else if installed.GeoSnapshot != nil {
 				opts.GeoSnapshot = *installed.GeoSnapshot
 			}
+			nodes := len(embeddedInventory.Nodes)
+			if productconfig.CanRecoverLocalGeoSnapshots(opts.GeoSnapshot, opts.Deployment, nodes) &&
+				(installed.GeoSnapshot == nil || productconfig.CanRecoverLocalGeoSnapshots(*installed.GeoSnapshot, opts.Deployment, nodes)) &&
+				(!liveGeo.Policy.Enabled || productconfig.CanRecoverLocalGeoSnapshots(liveGeo.Policy, opts.Deployment, nodes)) {
+				provider := recoveryset.KubernetesInfrastructure{Kubeconfig: opts.KubeconfigPath}
+				empty, err := provider.ManagedGeoSnapshotsEmpty(ctx, opts.GeoSnapshot)
+				if err != nil {
+					return nil, checks, fmt.Errorf("upgrade: verify previous managed Geo snapshot history: %w", err)
+				}
+				if empty {
+					previousGeoSnapshot = opts.GeoSnapshot
+					opts.GeoSnapshot = productconfig.GeoSnapshotConfig{}
+					geoReturnLocal = true
+					geoSwitchAttempted = liveGeo.Exists && !liveGeo.Policy.Enabled
+				}
+			}
 		}
 	}
-	opts.GeoSnapshot, err = productconfig.ResolveGeoSnapshotPolicy(opts.GeoSnapshot, opts.Deployment, resolved.GeoEnabled)
+	opts.GeoSnapshot, err = productconfig.ResolveGeoSnapshotPolicy(opts.GeoSnapshot, opts.Deployment, resolved.GeoEnabled, len(embeddedInventory.Nodes))
 	if err != nil {
 		return nil, checks, err
 	}
-	if resolved.GeoEnabled && installed.GeoSnapshot != nil && !productconfig.SameGeoSnapshotLocation(*installed.GeoSnapshot, opts.GeoSnapshot) {
+	if resolved.GeoEnabled && installed.GeoSnapshot != nil && !geoReturnLocal && !productconfig.SameGeoSnapshotLocation(*installed.GeoSnapshot, opts.GeoSnapshot) {
 		return nil, checks, fmt.Errorf("upgrade: changing the recorded shared Geo snapshot destination requires a verified storage migration")
 	}
 	if resolved.GeoEnabled && liveGeo.Policy.Enabled {
-		if !productconfig.SameGeoSnapshotLocation(liveGeo.Policy, opts.GeoSnapshot) {
+		if !geoReturnLocal && !productconfig.SameGeoSnapshotLocation(liveGeo.Policy, opts.GeoSnapshot) {
 			return nil, checks, fmt.Errorf("upgrade: changing an existing shared Geo snapshot destination requires a verified storage migration")
 		}
 		// A previously interrupted cutover may have started writing to the
 		// shared store before the final installed receipt was saved.
-		geoSwitchAttempted = installed.GeoSnapshot == nil || !productconfig.SameGeoSnapshotLocation(*installed.GeoSnapshot, liveGeo.Policy)
+		if !geoReturnLocal {
+			geoSwitchAttempted = installed.GeoSnapshot == nil || !productconfig.SameGeoSnapshotLocation(*installed.GeoSnapshot, liveGeo.Policy)
+		}
 	}
 	geoCutover = resolved.GeoEnabled && opts.GeoSnapshot.Enabled && !liveGeo.Policy.Enabled &&
 		(liveGeo.Exists || installed.GeoSnapshot == nil)
-	if geoCutover || (opts.GeoSnapshot.Managed && (installed.GeoSnapshot == nil || !installed.GeoSnapshot.Managed)) {
+	if geoCutover || geoReturnLocal || (opts.GeoSnapshot.Managed && (installed.GeoSnapshot == nil || !installed.GeoSnapshot.Managed)) {
 		// The foundation chart must grant Geo the selected blob route before
 		// the local snapshots can be copied.
 		opts.ApplicationOnly = false
@@ -1281,6 +1301,46 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			return nil, checks, vipErr
 		}
 	}
+	geoPaused := false
+	channelPaused := false
+	// A failure before the new applications are applied may safely restore
+	// the old workloads. After cutover begins, resume forward to avoid
+	// accepting external side effects with a superseded storage contract.
+	defer func() {
+		if migration != nil {
+			return
+		}
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if geoPaused && !geoSwitchAttempted && liveGeo.Exists {
+			_ = scaleGeoDeployment(recoveryCtx, o.HelmRun, opts.KubeconfigPath, installed.Deployment.Replicas("geo-data-api"))
+		}
+		if channelPaused && !channelSwitchAttempted {
+			_ = scaleChannelDeployment(recoveryCtx, o.HelmRun, opts.KubeconfigPath, installed.Deployment.Replicas("channel-integration"))
+		}
+	}()
+	if geoReturnLocal {
+		if liveGeo.Exists && liveGeo.Policy.Enabled {
+			geoPaused = true
+			if err := scaleGeoDeployment(ctx, o.HelmRun, opts.KubeconfigPath, 0); err != nil {
+				return nil, checks, err
+			}
+		}
+		if !geoSwitchAttempted {
+			if err := waitGeoQuiesced(ctx, o.HelmRun, opts.KubeconfigPath); err != nil {
+				return nil, checks, err
+			}
+		}
+		provider := recoveryset.KubernetesInfrastructure{Kubeconfig: opts.KubeconfigPath}
+		empty, err := provider.ManagedGeoSnapshotsEmpty(ctx, previousGeoSnapshot)
+		if err != nil {
+			return nil, checks, fmt.Errorf("upgrade: verify quiesced managed Geo snapshot history: %w", err)
+		}
+		if !empty {
+			return nil, checks, fmt.Errorf("upgrade: managed Geo snapshot history is no longer empty; retain the existing storage destination")
+		}
+		checks = append(checks, evidence.Check{ID: "geo-snapshots-local", Category: "storage", Status: evidence.StatusPass, Message: "verified previous managed Geo snapshot namespace is empty before restoring the local snapshot directory", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+	}
 	applier := &helm.Applier{Run: o.HelmRun, Kubeconfig: opts.KubeconfigPath}
 	coordinatedChart := func(rel helm.ChartRelease) helm.ChartRelease {
 		if coordinatedEmbedded {
@@ -1288,7 +1348,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 			rel.Wait = true
 			rel.Timeout = "15m"
 		}
-		if rel.Name == aceAppsRelease.Name && (geoCutover || geoSwitchAttempted || channelCutover || automationCutover || automationSwitchAttempted) {
+		if rel.Name == aceAppsRelease.Name && (geoCutover || geoReturnLocal || geoSwitchAttempted || channelCutover || automationCutover || automationSwitchAttempted) {
 			// Stop pods using the new claims before rolling the chart back.
 			rel.Atomic = false
 		}
@@ -1732,24 +1792,6 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		}
 		checks = append(checks, evidence.Check{ID: "automation-runtime-shared-state", Category: "storage", Status: evidence.StatusPass, Message: "legacy automation database and completed results preserved in shared storage", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 	}
-	geoPaused := false
-	channelPaused := false
-	// A failure before the new applications are applied may safely restore
-	// the old workloads. After cutover begins, resume forward to avoid
-	// accepting external side effects with a superseded storage contract.
-	defer func() {
-		if migration != nil {
-			return
-		}
-		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		defer cancel()
-		if geoPaused && !geoSwitchAttempted && liveGeo.Exists {
-			_ = scaleGeoDeployment(recoveryCtx, o.HelmRun, opts.KubeconfigPath, installed.Deployment.Replicas("geo-data-api"))
-		}
-		if channelPaused && !channelSwitchAttempted {
-			_ = scaleChannelDeployment(recoveryCtx, o.HelmRun, opts.KubeconfigPath, installed.Deployment.Replicas("channel-integration"))
-		}
-	}()
 	if geoCutover {
 		if liveGeo.Exists {
 			geoPaused = true
@@ -1812,7 +1854,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 	}
 	for _, applicationRelease := range applicationReleases {
 		if applicationRelease.release.Name == aceAppsRelease.Name {
-			geoSwitchAttempted = geoSwitchAttempted || geoCutover
+			geoSwitchAttempted = geoSwitchAttempted || geoCutover || geoReturnLocal
 			channelSwitchAttempted = channelSwitchAttempted || channelCutover
 		}
 		if err := applyRelease(applicationRelease.release, applicationRelease.label); err != nil {

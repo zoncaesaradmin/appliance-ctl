@@ -599,7 +599,8 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 	}
 
-	if existing != nil && existing.GeoSnapshot != nil && resolved.GeoEnabled && !opts.GeoSnapshot.Enabled && opts.GeoSnapshot.Endpoint == "" {
+	explicitGeoSnapshot := opts.GeoSnapshot.Enabled || opts.GeoSnapshot.Endpoint != "" || opts.GeoSnapshot.Bucket != "" || strings.TrimSpace(opts.GeoSnapshotCredentialsPath) != ""
+	if existing != nil && existing.GeoSnapshot != nil && resolved.GeoEnabled && !explicitGeoSnapshot {
 		opts.GeoSnapshot = *existing.GeoSnapshot
 	}
 	if opts.BootstrapRuntimeState != nil && resolved.GeoEnabled {
@@ -611,9 +612,19 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		if source != nil && source.Enabled {
 			opts.GeoSnapshot = *source
+			if !explicitGeoSnapshot && existing == nil && opts.BootstrapProviderRestoreRoot != "" &&
+				productconfig.CanRecoverLocalGeoSnapshots(*source, opts.Deployment, len(embeddedInventory.Nodes)) {
+				empty, err := recoveryset.RecoveredGeoSnapshotsEmpty(opts.BootstrapProviderRestoreRoot, *source)
+				if err != nil {
+					return nil, checks, fmt.Errorf("install: verify previous managed Geo snapshot history: %w", err)
+				}
+				if empty {
+					opts.GeoSnapshot = productconfig.GeoSnapshotConfig{}
+				}
+			}
 		}
 	}
-	opts.GeoSnapshot, err = productconfig.ResolveGeoSnapshotPolicy(opts.GeoSnapshot, opts.Deployment, resolved.GeoEnabled)
+	opts.GeoSnapshot, err = productconfig.ResolveGeoSnapshotPolicy(opts.GeoSnapshot, opts.Deployment, resolved.GeoEnabled, len(embeddedInventory.Nodes))
 	if err != nil {
 		return nil, checks, err
 	}

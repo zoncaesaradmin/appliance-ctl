@@ -447,10 +447,29 @@ func InjectImagePullSecrets(valuesPath, secretName string) error {
 // Credentials are provisioned separately from a protected descriptor file.
 type GeoSnapshotConfig = deploymentconfig.GeoSnapshotPolicy
 
-// ResolveGeoSnapshotPolicy selects the shared foundation store when a Geo
-// profile uses distributed blob storage, or retains an explicitly configured
-// external S3 destination. A singleton without either keeps local snapshots.
-func ResolveGeoSnapshotPolicy(requested GeoSnapshotConfig, policy *deploymentconfig.Config, geoEnabled bool) (GeoSnapshotConfig, error) {
+func managedGeoSnapshotPolicy() GeoSnapshotConfig {
+	return GeoSnapshotConfig{
+		Enabled: true, Managed: true,
+		Endpoint: "http://blob-storage.ace-infra.svc.cluster.local:9000",
+		Bucket:   "appliance", Region: "us-east-1", Prefix: "geo/zones",
+		CredentialsSecret: "blob-storage-credentials",
+	}
+}
+
+// CanRecoverLocalGeoSnapshots identifies the incorrectly auto-selected managed
+// destination on a retained, standalone, single-server installation. Callers
+// must separately verify that the managed snapshot prefix contains no objects.
+func CanRecoverLocalGeoSnapshots(source GeoSnapshotConfig, policy *deploymentconfig.Config, nodes int) bool {
+	managed := managedGeoSnapshotPolicy()
+	return nodes <= 1 && policy.UsesRetainedBlob() && !policy.UsesDistributedBlob() &&
+		policy.Replicas("geo-data-api") == 1 && source.Managed &&
+		SameGeoSnapshotLocation(source, managed) && source.Region == managed.Region && source.CredentialsSecret == managed.CredentialsSecret
+}
+
+// ResolveGeoSnapshotPolicy selects the shared foundation store for a retained
+// multi-server deployment, or an explicitly configured S3 destination. A
+// standalone single-server deployment defaults to its local snapshot directory.
+func ResolveGeoSnapshotPolicy(requested GeoSnapshotConfig, policy *deploymentconfig.Config, geoEnabled bool, nodes int) (GeoSnapshotConfig, error) {
 	requested.Enabled = requested.Enabled || requested.Endpoint != "" || requested.Bucket != ""
 	if !geoEnabled {
 		if requested.Enabled {
@@ -458,13 +477,8 @@ func ResolveGeoSnapshotPolicy(requested GeoSnapshotConfig, policy *deploymentcon
 		}
 		return GeoSnapshotConfig{}, nil
 	}
-	if !requested.Enabled && policy.UsesRetainedBlob() {
-		requested = GeoSnapshotConfig{
-			Enabled: true, Managed: true,
-			Endpoint: "http://blob-storage.ace-infra.svc.cluster.local:9000",
-			Bucket:   "appliance", Region: "us-east-1", Prefix: "geo/zones",
-			CredentialsSecret: "blob-storage-credentials",
-		}
+	if !requested.Enabled && (policy.UsesDistributedBlob() || (nodes > 1 && policy.UsesRetainedBlob())) {
+		requested = managedGeoSnapshotPolicy()
 	}
 	if policy.Replicas("geo-data-api") > 1 && !requested.Enabled {
 		return GeoSnapshotConfig{}, fmt.Errorf("Geo data API replicas require distributed blob storage or a configured shared S3 snapshot target")

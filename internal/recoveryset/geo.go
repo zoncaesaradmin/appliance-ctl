@@ -4,15 +4,68 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
-	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
-	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/minio/minio-go/v7"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 )
 
 const geoMigrationPod = "zon-geo-snapshot-migration"
+
+// ManagedGeoSnapshotsEmpty checks the old managed namespace without creating
+// a bucket or modifying its contents. An absent bucket is also empty.
+func (k KubernetesInfrastructure) ManagedGeoSnapshotsEmpty(ctx context.Context, config productconfig.GeoSnapshotConfig) (bool, error) {
+	empty := false
+	checkCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	err := k.withBlob(checkCtx, func(client *minio.Client) error {
+		var err error
+		empty, err = managedGeoSnapshotsEmpty(checkCtx, client, config)
+		return err
+	})
+	return empty, err
+}
+
+func managedGeoSnapshotsEmpty(ctx context.Context, client *minio.Client, config productconfig.GeoSnapshotConfig) (bool, error) {
+	exists, err := client.BucketExists(ctx, config.Bucket)
+	if err != nil || !exists {
+		return !exists && err == nil, err
+	}
+	listCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for object := range client.ListObjects(listCtx, config.Bucket, minio.ListObjectsOptions{Prefix: strings.Trim(config.Prefix, "/") + "/", Recursive: true}) {
+		if object.Err != nil {
+			return false, object.Err
+		}
+		return false, nil
+	}
+	return true, ctx.Err()
+}
+
+// RecoveredGeoSnapshotsEmpty checks the already verified logical blob manifest
+// of a portable recovery set before selecting the restored local snapshot path.
+func RecoveredGeoSnapshotsEmpty(root string, config productconfig.GeoSnapshotConfig) (bool, error) {
+	var manifest blobManifest
+	if err := loadLogicalManifest(root, BlobManifestPath, &manifest); err != nil {
+		return false, err
+	}
+	prefix := strings.Trim(config.Prefix, "/") + "/"
+	for _, bucket := range manifest.Buckets {
+		if bucket.Name != config.Bucket {
+			continue
+		}
+		for _, object := range bucket.Objects {
+			if strings.HasPrefix(object.Key, prefix) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
 
 func geoMigrationManifest(node, image string, config productconfig.GeoSnapshotConfig) ([]byte, error) {
 	env := []map[string]string{

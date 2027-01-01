@@ -121,6 +121,13 @@ Geo snapshot store causes the portable export to fail, so a successful result
 cannot silently omit those known dependencies. Diagnostics, logs and ephemeral
 caches are outside the portable data contract.
 
+On a single-server standard deployment, Geo snapshots use the retained local
+directory `/data/zon/geo/snapshots` unless an external S3 destination is
+explicitly configured. Older installers could select the managed blob provider
+for this topology. Upgrade and portable recovery select the local directory
+again only after verifying the previously selected managed snapshot prefix is
+empty. Any existing shared snapshot history retains its recorded destination.
+
 ## Recover onto a fresh appliance
 
 Use the original signed release version, matching mini-app and metadata inputs,
