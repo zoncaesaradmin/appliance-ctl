@@ -43,6 +43,8 @@ func TestRenderOriginUnitUsesScopedLocalRedirect(t *testing.T) {
 		"chain=ZON-CLOUDFLARED-ORIGIN",
 		"post_chain=ZON-CLOUDFLARED-ORIGIN-POST",
 		"kubernetes.io/service-name=traefik",
+		"systemctl is-active --quiet k3s.service",
+		"--request-timeout=2s get --raw /readyz",
 		`nodeName}{"|"}{.conditions.ready}`,
 		"-d 127.0.0.1 --dport 80 -m owner --uid-owner cloudflared -j DNAT",
 		"--to-destination $ip:$port",
@@ -75,10 +77,17 @@ func TestLocalOriginSurvivesPeerFailureAndRecovers(t *testing.T) {
 	}
 	write("step", "1")
 	write("kubectl", `#!/bin/sh
+case "$*" in
+    *"get --raw /readyz")
+        case $(cat "$FIXTURE/step") in
+            10|12|14) exit 1 ;; # local API loses datastore readiness
+            *) printf 'ok\n'; exit 0 ;;
+        esac ;;
+esac
 case $(cat "$FIXTURE/step") in
     3) exit 1 ;;  # temporary API outage, keep the healthy local route
     6|7|8) printf 'P|8000\nE|peer|true|false|10.44.2.5\nE|local|false|true|10.44.1.5\n' ;;
-    9) printf 'P|8001\nE|local|true||10.44.1.9\n' ;;
+    9|10|11|12|13|14|15) printf 'P|8001\nE|local|true||10.44.1.9\n' ;;
     *) printf 'P|8000\nE|peer|true|false|10.44.2.5\nE|local|true|false|10.44.1.5\n' ;;
 esac
 `)
@@ -98,7 +107,12 @@ cat >> "$FIXTURE/nat"
 	write("systemctl", `#!/bin/sh
 case "$1" in
     is-enabled) exit 0 ;;
-    is-active) test -f "$FIXTURE/active" ;;
+    is-active)
+        if [ "$*" = 'is-active --quiet k3s.service' ]; then
+            [ "$(cat "$FIXTURE/step")" != 11 ]
+        else
+            test -f "$FIXTURE/active"
+        fi ;;
     --no-block)
         printf '%s %s\n' "$2" "$(cat "$FIXTURE/step")" >> "$FIXTURE/actions"
         case "$2" in start) touch "$FIXTURE/active" ;; stop) rm -f "$FIXTURE/active" ;; esac ;;
@@ -106,7 +120,7 @@ esac
 `)
 	write("sleep", `#!/bin/sh
 step=$(cat "$FIXTURE/step")
-if [ "$step" -eq 9 ]; then exit 42; fi
+if [ "$step" -eq 15 ]; then exit 42; fi
 printf '%s\n' "$((step+1))" > "$FIXTURE/step"
 `)
 	script := strings.NewReplacer(
@@ -131,7 +145,7 @@ printf '%s\n' "$((step+1))" > "$FIXTURE/step"
 		}
 		return string(contents)
 	}
-	if actions := read("actions"); actions != "start 1\nstop 8\nstart 9\n" {
+	if actions := read("actions"); actions != "start 1\nstop 8\nstart 9\nstop 12\nstart 13\n" {
 		t.Fatalf("unexpected connector transitions: %q", actions)
 	}
 	nat := read("nat")

@@ -67,8 +67,9 @@ WantedBy=multi-user.target
 `
 	// The fixed loopback origin is scoped to the connector UID. Discover the
 	// local Ready Traefik endpoint directly, bypassing the ServiceLB's
-	// cluster-wide destination selection. A brief API or probe failure must
-	// not withdraw an otherwise reachable ingress.
+	// cluster-wide destination selection. Require the local server API to
+	// remain ready so an isolated Traefik listener cannot advertise an
+	// unusable origin. Debounce transient API or transport failures.
 	originScript = `#!/bin/sh
 set -eu
 
@@ -97,6 +98,15 @@ node=$2
 connector=$3
 "$iptables" -w 5 -t nat -N "$chain" 2>/dev/null || true
 "$iptables" -w 5 -t nat -N "$post_chain" 2>/dev/null || true
+
+# The K3s kubeconfig addresses the local server, and /readyz includes its
+# datastore readiness. A reachable Traefik socket alone cannot establish
+# that this server still has a usable control plane during a partition.
+local_api_ready() {
+    systemctl is-active --quiet k3s.service || return 1
+    health=$(KUBECONFIG=/etc/rancher/k3s/k3s.yaml "$kubectl" --request-timeout=2s get --raw /readyz) || return 1
+    [ "$health" = ok ]
+}
 
 # EndpointSlice ports are resolved target ports. Only a ready, non-terminating
 # IPv4 endpoint on this node may become the connector's origin.
@@ -154,17 +164,20 @@ last_target=""
 failures=0
 while :; do
     target=""
-    if candidates=$(local_endpoints); then
-        # Keep the current endpoint through rollout when it is still ready.
-        if [ -n "$last_target" ] && printf '%s\n' "$candidates" | grep -Fxq "$last_target"; then
-            target=$last_target
+    if local_api_ready; then
+        if candidates=$(local_endpoints); then
+            # Keep the current endpoint through rollout when it is still ready.
+            if [ -n "$last_target" ] && printf '%s\n' "$candidates" | grep -Fxq "$last_target"; then
+                target=$last_target
+            else
+                target=$(printf '%s\n' "$candidates" | head -n 1)
+            fi
+            if [ -z "$target" ]; then last_target=""; fi
         else
-            target=$(printf '%s\n' "$candidates" | head -n 1)
+            # Preserve a reachable route through a transient discovery failure
+            # only while this server's API is still ready.
+            target=$last_target
         fi
-        if [ -z "$target" ]; then last_target=""; fi
-    else
-        # A local API timeout does not invalidate the last known route.
-        target=$last_target
     fi
     if [ -n "$target" ]; then
         if [ "$target" != "$last_target" ] || ! route_is_current "$target"; then
