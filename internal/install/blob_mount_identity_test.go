@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
 )
 
 func TestBlobMountIdentitiesRequireDistinctEnrolledFilesystems(t *testing.T) {
@@ -129,5 +130,30 @@ func TestBlobFilesystemMarkerRejectsWrongIdentityAndSymlink(t *testing.T) {
 	}
 	if err := ensureBlobFilesystemMarker(linkDir, uuid); err == nil {
 		t.Fatal("symlink into a different filesystem was accepted")
+	}
+}
+
+func TestBlobMarkerKubeletFSGroupPermissions(t *testing.T) {
+	if !validBlobMarkerPermissions(0o664, hostdirs.ApplianceSharedFSGID) {
+		t.Fatal("kubelet shared-filesystem ownership transition was rejected")
+	}
+	if validBlobMarkerPermissions(0o664, 1234) || validBlobMarkerPermissions(0o666, hostdirs.ApplianceSharedFSGID) {
+		t.Fatal("unsafe group or world-writable marker was accepted")
+	}
+	mount := t.TempDir()
+	const uuid = "6dd1e231-950e-4aeb-a65f-aa4d54ffec0a"
+	if err := ensureBlobFilesystemMarker(mount, uuid); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(mount, blobMountMarker)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureBlobFilesystemMarker(mount, uuid); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o444 {
+		t.Fatalf("marker permission not normalized: %v %v", info, err)
 	}
 }

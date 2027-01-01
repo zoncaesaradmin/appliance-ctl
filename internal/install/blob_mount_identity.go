@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -83,25 +84,45 @@ func recordBlobFilesystemIdentity(ctx context.Context, hostRun, kubeRun cli.Runn
 func ensureBlobFilesystemMarker(mountPath, uuid string) error {
 	path := filepath.Join(mountPath, blobMountMarker)
 	expected := uuid + "\n"
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		if err := lifecycle.WriteFileAtomic(path, []byte(expected), 0o444); err != nil {
 			return err
 		}
-		info, err = os.Lstat(path)
+	} else if err != nil {
+		return err
 	}
+	// Open without following a symlink and validate the actual inode.
+	// Kubernetes may apply fsGroup to a local volume at first mount,
+	// adding owner/group write permission and the fixed shared GID.
+	// Accept only that known transition and normalize after verifying
+	// ownership and the exact UUID; never rewrite a different marker.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
 	if err != nil {
 		return err
 	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o444 || !ok || int(owner.Uid) != os.Geteuid() {
-		return errors.New("distributed blob filesystem marker is not an installer-owned read-only file")
+	if !info.Mode().IsRegular() || !ok || int(owner.Uid) != os.Geteuid() || !validBlobMarkerPermissions(info.Mode().Perm(), int(owner.Gid)) {
+		return errors.New("distributed blob filesystem marker is not a protected installer-owned file")
 	}
-	body, err := os.ReadFile(path)
+	body, err := io.ReadAll(io.LimitReader(file, int64(len(expected)+1)))
 	if err != nil || string(body) != expected {
 		return errors.New("distributed blob filesystem marker differs from the retained UUID")
 	}
+	if info.Mode().Perm() != 0o444 {
+		if err := file.Chmod(0o444); err != nil {
+			return fmt.Errorf("normalize retained blob filesystem marker: %w", err)
+		}
+	}
 	return nil
+}
+
+func validBlobMarkerPermissions(mode os.FileMode, gid int) bool {
+	return mode == 0o444 || mode == 0o644 || (mode == 0o664 && gid == hostdirs.ApplianceSharedFSGID)
 }
 
 func prepareBlobMountIdentities(ctx context.Context, run cli.Runner, kubeconfig string, inventory clustertopology.Inventory) error {
