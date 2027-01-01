@@ -36,12 +36,47 @@ type jetStreamResponse struct {
 	DeliverSubject string             `json:"deliver_subject,omitempty"`
 }
 
+const jetStreamRequestTimeout = 30 * time.Second
+
+// A read-only request issued during an election or reconnect can lose its
+// response even after the broker has recovered. Do not give individual reads
+// the entire recovery-set deadline while application writers are stopped.
+func readJetStreamInfo[T any](ctx context.Context, read func(context.Context) (T, error)) (T, error) {
+	for attempt := 0; ; attempt++ {
+		requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		result, err := read(requestCtx)
+		cancel()
+		retryable := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) ||
+			errors.Is(err, nats.ErrNoResponders) || errors.Is(err, nats.ErrDisconnected)
+		if !retryable || ctx.Err() != nil || attempt == 2 {
+			return result, err
+		}
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func inspectStream(ctx context.Context, js nats.JetStreamContext, name string) (*nats.StreamInfo, error) {
+	return readJetStreamInfo(ctx, func(requestCtx context.Context) (*nats.StreamInfo, error) {
+		return js.StreamInfo(name, nats.Context(requestCtx))
+	})
+}
+
+func inspectConsumer(ctx context.Context, js nats.JetStreamContext, stream, name string) (*nats.ConsumerInfo, error) {
+	return readJetStreamInfo(ctx, func(requestCtx context.Context) (*nats.ConsumerInfo, error) {
+		return js.ConsumerInfo(stream, name, nats.Context(requestCtx))
+	})
+}
+
 func requestJetStream(ctx context.Context, nc *nats.Conn, subject string, value any, response any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	requestCtx, cancel := context.WithTimeout(ctx, jetStreamRequestTimeout)
 	defer cancel()
 	msg, err := nc.RequestWithContext(requestCtx, subject, data)
 	if err != nil {
@@ -84,14 +119,19 @@ func requestStreamRestore(ctx context.Context, nc *nats.Conn, name string, confi
 }
 
 func streamNames(ctx context.Context, nc *nats.Conn, subject, field string) ([]string, error) {
+	type namePage struct {
+		Total     int      `json:"total"`
+		Streams   []string `json:"streams"`
+		Consumers []string `json:"consumers"`
+	}
 	var names []string
 	for {
-		var page struct {
-			Total     int      `json:"total"`
-			Streams   []string `json:"streams"`
-			Consumers []string `json:"consumers"`
-		}
-		if err := requestJetStream(ctx, nc, subject, map[string]int{"offset": len(names)}, &page); err != nil {
+		page, err := readJetStreamInfo(ctx, func(requestCtx context.Context) (namePage, error) {
+			var page namePage
+			err := requestJetStream(requestCtx, nc, subject, map[string]int{"offset": len(names)}, &page)
+			return page, err
+		})
+		if err != nil {
 			return nil, err
 		}
 		values := page.Streams
@@ -127,9 +167,9 @@ func ExportMessaging(ctx context.Context, nc *nats.Conn, root string) ([]Artifac
 		return nil, err
 	}
 	for index, name := range names {
-		info, err := js.StreamInfo(name, nats.Context(ctx))
+		info, err := inspectStream(ctx, js, name)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("inspect JetStream stream %s for backup: %w", name, err)
 		}
 		if info.Config.Storage != nats.FileStorage {
 			return nil, fmt.Errorf("JetStream stream %s uses memory storage and cannot be snapshotted", name)
@@ -140,9 +180,9 @@ func ExportMessaging(ctx context.Context, nc *nats.Conn, root string) ([]Artifac
 		}
 		backup := streamBackup{Path: fmt.Sprintf("messaging-streams/%06d.snapshot", index)}
 		for _, consumer := range consumers {
-			ci, err := js.ConsumerInfo(name, consumer, nats.Context(ctx))
+			ci, err := inspectConsumer(ctx, js, name, consumer)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("inspect JetStream consumer %s/%s for backup: %w", name, consumer, err)
 			}
 			backup.Consumers = append(backup.Consumers, *ci)
 		}
@@ -237,13 +277,16 @@ func RestoreMessaging(ctx context.Context, nc *nats.Conn, root string, replicas 
 		if err := verifyLogicalArtifact(root, backup.Path, backup.SHA256, backup.Size); err != nil {
 			return err
 		}
-		if _, err := js.StreamInfo(name, nats.Context(ctx)); err == nil {
+		if _, err := inspectStream(ctx, js, name); err == nil {
 			if err := verifyRestoredStream(ctx, js, backup, replicas); err != nil {
 				return err
 			}
 			config := backup.Config
 			config.Replicas = replicas
-			if _, err := js.UpdateStream(&config, nats.Context(ctx)); err != nil {
+			requestCtx, cancel := context.WithTimeout(ctx, jetStreamRequestTimeout)
+			_, err := js.UpdateStream(&config, nats.Context(requestCtx))
+			cancel()
+			if err != nil {
 				return err
 			}
 			continue
@@ -269,7 +312,10 @@ func RestoreMessaging(ctx context.Context, nc *nats.Conn, root string, replicas 
 			return err
 		}
 		original.Replicas = replicas
-		if _, err := js.UpdateStream(&original, nats.Context(ctx)); err != nil {
+		requestCtx, cancel := context.WithTimeout(ctx, jetStreamRequestTimeout)
+		_, err = js.UpdateStream(&original, nats.Context(requestCtx))
+		cancel()
+		if err != nil {
 			return err
 		}
 	}
@@ -335,24 +381,25 @@ func streamRestoreChunks(ctx context.Context, nc *nats.Conn, subject, path strin
 }
 
 func verifyRestoredStream(ctx context.Context, js nats.JetStreamContext, backup streamBackup, replicas int) error {
-	deadline := time.Now().Add(45 * time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	var err error
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil {
 		err = checkRestoredStream(ctx, js, backup, replicas)
 		if err == nil {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("wait for restored JetStream stream %s: %w", backup.Config.Name, err)
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return err
+	return errors.Join(ctx.Err(), err)
 }
 
 func checkRestoredStream(ctx context.Context, js nats.JetStreamContext, backup streamBackup, replicas int) error {
-	info, err := js.StreamInfo(backup.Config.Name, nats.Context(ctx))
+	info, err := inspectStream(ctx, js, backup.Config.Name)
 	if err != nil {
 		return err
 	}
@@ -370,14 +417,17 @@ func checkRestoredStream(ctx context.Context, js nats.JetStreamContext, backup s
 		}
 	}
 	for _, consumer := range backup.Consumers {
-		ci, err := js.ConsumerInfo(backup.Config.Name, consumer.Name, nats.Context(ctx))
+		ci, err := inspectConsumer(ctx, js, backup.Config.Name, consumer.Name)
 		if err != nil {
 			return err
 		}
 		if replicas > 1 && ci.Config.Replicas > 0 && ci.Config.Replicas < replicas {
 			updated := ci.Config
 			updated.Replicas = replicas
-			if _, err := js.UpdateConsumer(backup.Config.Name, &updated, nats.Context(ctx)); err != nil {
+			requestCtx, cancel := context.WithTimeout(ctx, jetStreamRequestTimeout)
+			_, err := js.UpdateConsumer(backup.Config.Name, &updated, nats.Context(requestCtx))
+			cancel()
+			if err != nil {
 				return err
 			}
 			return fmt.Errorf("waiting for consumer %s replica assignment", consumer.Name)
@@ -404,7 +454,10 @@ func resetMessaging(ctx context.Context, nc *nats.Conn) error {
 		return err
 	}
 	for _, name := range names {
-		if err := js.DeleteStream(name, nats.Context(ctx)); err != nil {
+		requestCtx, cancel := context.WithTimeout(ctx, jetStreamRequestTimeout)
+		err := js.DeleteStream(name, nats.Context(requestCtx))
+		cancel()
+		if err != nil {
 			return err
 		}
 	}
