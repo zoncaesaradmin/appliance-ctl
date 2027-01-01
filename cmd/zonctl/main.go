@@ -105,6 +105,7 @@ type cliOptions struct {
 	configurationArchiveKeyFile   string
 	replaceConfiguration          bool
 	recoverySetPath               string
+	recoveryMetadataArchive       string
 	preparedConfigurationArchive  string
 	recoveryDataOnly              bool
 	portableRecovery              bool
@@ -136,11 +137,13 @@ var commands = []commandSpec{
 	{"status", false},
 	{"verify", false},
 	{"verify-bundle", false},
+	{"verify-recovery-set", false},
 	{"cluster-ha-check", false},
 	{"cluster-server-stage", true},
 	{"cluster-server-enrollment-create", true},
 	{"cluster-finalize", true},
 	{"backup", true},
+	{"backup-fence-recover", true},
 	{"restore", true},
 	{"upgrade", true},
 	{"repair", true},
@@ -259,6 +262,7 @@ func run(args []string) int {
 	configurationArchiveKeyFile := fs.String("configuration-archive-key-file", "", "protected file containing the 32-byte or base64-encoded archive encryption key")
 	replaceConfiguration := fs.Bool("replace-configuration", false, "configuration-import only: explicitly replace the active desired configuration")
 	recoverySetPath := fs.String("recovery-set", "", "empty destination directory for a PostgreSQL recovery set (required by backup on PostgreSQL installations)")
+	recoveryMetadataArchive := fs.String("recovery-metadata-archive", "", "original signed metadata archive for independent portable recovery-set verification")
 	preparedConfigurationArchive := fs.String("prepared-configuration-archive", "", "internal: sealed configuration archive supplied by the host-agent backup operation")
 	recoveryDataOnly := fs.Bool("recovery-data-only", false, "internal: create a clean-reinstall recovery set without the separate configuration archive")
 	portableRecovery := fs.Bool("portable-recovery", false, "create an encrypted full-appliance recovery set for fresh inventory recovery; requires --configuration-archive-key-file")
@@ -343,6 +347,7 @@ func run(args []string) int {
 		configurationArchiveKeyFile:   *configurationArchiveKeyFile,
 		replaceConfiguration:          *replaceConfiguration,
 		recoverySetPath:               *recoverySetPath,
+		recoveryMetadataArchive:       *recoveryMetadataArchive,
 		preparedConfigurationArchive:  *preparedConfigurationArchive,
 		recoveryDataOnly:              *recoveryDataOnly,
 		portableRecovery:              *portableRecovery,

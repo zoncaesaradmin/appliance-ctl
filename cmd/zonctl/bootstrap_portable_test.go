@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,8 +10,10 @@ import (
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/install"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/metadatabundle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/recoveryset"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/verify"
 )
 
 func TestPortableBootstrapAcceptsVerifiedSingleAndClusteredProviders(t *testing.T) {
@@ -60,6 +63,16 @@ func TestPortableBootstrapAcceptsVerifiedSingleAndClusteredProviders(t *testing.
 				}
 			}
 			receipt.Cluster = &cluster
+			metadata := filepath.Join(t.TempDir(), "appliance-metadata-bundle-2.4.0.0.tar.zst")
+			if err := metadatabundle.WriteProfileCatalogArchive(metadata, "2.4.0.0", map[string][]string{"core": {"base"}}); err != nil {
+				t.Fatal(err)
+			}
+			metadataDigest, err := verify.Digest(metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt.Components.MetadataVersion = "2.4.0.0"
+			receipt.Components.MetadataDigest = metadataDigest
 			if err := state.Save(filepath.Join(source, "installed-state.json"), receipt); err != nil {
 				t.Fatal(err)
 			}
@@ -118,8 +131,14 @@ func TestPortableBootstrapAcceptsVerifiedSingleAndClusteredProviders(t *testing.
 			if err := os.WriteFile(keyPath, key, 0600); err != nil {
 				t.Fatal(err)
 			}
+			output, code := captureStdout(t, func() int {
+				return run([]string{"verify-recovery-set", "--output", "json", "--recovery-set", destination, "--configuration-archive-key-file", keyPath, "--recovery-metadata-archive", metadata})
+			})
+			if code != 0 || !json.Valid([]byte(output)) || !containsAll(output, `"status":"succeeded"`, `"releaseId":"test-release"`, `"clusterId":"source-cluster"`) {
+				t.Fatalf("off-cluster recovery verification failed: %s (exit %d)", output, code)
+			}
 			opts := cliOptions{bootstrapMode: "restore-recovery-set", confirm: "restore-recovery-set", applianceName: "zon", dnsZone: "example.test", recoverySetPath: destination, configurationArchiveKeyFile: keyPath, deploymentConfig: deployment}
-			resolved := install.Resolved{BundleVersion: version, ReleaseID: "test-release", EffectiveProfile: "core", PostgresImageReference: pg, CNPGPostgresImageReference: cnpg}
+			resolved := install.Resolved{BundleVersion: version, ReleaseID: "test-release", EffectiveProfile: "core", PostgresImageReference: pg, CNPGPostgresImageReference: cnpg, MetadataBundleArchivePath: metadata}
 			got, err := resolveBootstrapRecoveryInputs(opts, resolved)
 			if err != nil {
 				t.Fatal(err)

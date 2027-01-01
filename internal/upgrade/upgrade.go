@@ -319,7 +319,24 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		if strings.TrimSpace(opts.ImagePullRegistry.Registry) != "" {
 			return nil, checks, fmt.Errorf("upgrade: coordinated embedded-etcd upgrades do not change the K3s image-pull registry; keep the existing registry configuration unchanged")
 		}
-		if err := install.ReconcileNodeRecoveryPolicy(ctx, o.K3s, o.HelmRun, inventory, resolved.Compatibility.K3sVersion, opts.NodeName, opts.KubeconfigPath, opts.K3sConfigPath, opts.K3sUnitPath, opts.K3sDataDir, opts.K3sUnitName, opts.Deployment.UsesHAAvailability()); err != nil {
+		if installed.Deployment.UsesDistributedBlob() {
+			if err := k3s.EnsureBlobMountGuard(ctx, cli.Exec, opts.K3sUnitPath, hostdirs.HABlobStorageDataDir); err != nil {
+				return nil, checks, err
+			}
+			if err := o.K3s.DaemonReload(); err != nil {
+				return nil, checks, err
+			}
+		}
+		if installed.Deployment.UsesDistributedBlob() {
+			if err := install.RecordBlobFilesystemIdentity(ctx, cli.Exec, o.HelmRun, opts.KubeconfigPath, opts.K3sUnitPath, opts.NodeName, recordedUIDs[opts.NodeName]); err != nil {
+				return nil, checks, err
+			}
+		}
+		expectedBlobReplicas := 0
+		if installed.Deployment.UsesRetainedBlob() {
+			expectedBlobReplicas = installed.Deployment.BlobReplicas(len(inventory.Nodes))
+		}
+		if err := install.ReconcileNodeRecoveryPolicy(ctx, o.K3s, o.HelmRun, inventory, resolved.Compatibility.K3sVersion, opts.NodeName, opts.KubeconfigPath, opts.K3sConfigPath, opts.K3sUnitPath, opts.K3sDataDir, opts.K3sUnitName, opts.Deployment.UsesHAAvailability(), expectedBlobReplicas); err != nil {
 			return nil, checks, err
 		}
 	}
@@ -1290,7 +1307,8 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 		installer := install.NewOrchestrator()
 		installer.EnsureOwnedDir = o.EnsureOwnedDir
 		installer.DetectHost = o.DetectHost
-		if err := installer.PrepareInfrastructureUpgradeNode(ctx, opts.Deployment, filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json")); err != nil {
+		installer.K3s = o.K3s
+		if err := installer.PrepareInfrastructureUpgradeNode(ctx, opts.Deployment, filepath.Join(filepath.Dir(opts.InstalledStatePath), "cluster-bootstrap-state.json"), opts.K3sUnitPath); err != nil {
 			return nil, checks, err
 		}
 	}

@@ -27,31 +27,39 @@ type KubernetesInfrastructure struct {
 	Kubeconfig string
 }
 
-func (k KubernetesInfrastructure) withBlob(ctx context.Context, fn func(*minio.Client) error) error {
+func (k KubernetesInfrastructure) blobCredentials(ctx context.Context) (string, string, error) {
 	output, err := cli.Exec(ctx, "kubectl", "--kubeconfig", k.Kubeconfig, "-n", "ace-infra", "get", "secret", "blob-storage-credentials", "-o", "json")
 	if err != nil {
-		return fmt.Errorf("read blob storage credentials failed")
+		return "", "", fmt.Errorf("read blob storage credentials failed")
 	}
 	var secret struct {
 		Data map[string]string `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(output), &secret); err != nil {
-		return fmt.Errorf("invalid blob storage credentials")
+		return "", "", fmt.Errorf("invalid blob storage credentials")
 	}
 	access, err := base64.StdEncoding.DecodeString(secret.Data["accessKey"])
 	if err != nil || len(access) == 0 {
-		return fmt.Errorf("invalid blob access key")
+		return "", "", fmt.Errorf("invalid blob access key")
 	}
 	key, err := base64.StdEncoding.DecodeString(secret.Data["secretKey"])
 	if err != nil || len(key) == 0 {
-		return fmt.Errorf("invalid blob secret key")
+		return "", "", fmt.Errorf("invalid blob secret key")
+	}
+	return string(access), string(key), nil
+}
+
+func (k KubernetesInfrastructure) withBlob(ctx context.Context, fn func(*minio.Client) error) error {
+	access, key, err := k.blobCredentials(ctx)
+	if err != nil {
+		return err
 	}
 	address, closeForward, err := k.forward(ctx, "service/blob-storage", 9000)
 	if err != nil {
 		return err
 	}
 	defer closeForward()
-	client, err := minio.New(address, &minio.Options{Creds: credentials.NewStaticV4(string(access), string(key), ""), Secure: false, Region: "us-east-1"})
+	client, err := minio.New(address, &minio.Options{Creds: credentials.NewStaticV4(access, key, ""), Secure: false, Region: "us-east-1"})
 	if err != nil {
 		return err
 	}

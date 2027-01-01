@@ -12,6 +12,31 @@ import (
 
 const CatalogVersionV1Alpha1 = "appliance.catalog/v1alpha1"
 
+// LoadMetadataCatalogs is shared by signed installation and portable backup
+// validation. Older fixture archives use the same existing module fallback.
+func LoadMetadataCatalogs(archive string) (ProfileCatalog, []ModuleDescriptor, error) {
+	definitions, err := metadatabundle.LoadProfileCatalogArchive(archive)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load profile catalog from metadata bundle: %w", err)
+	}
+	profiles, err := ProfileCatalogFromMetadata(definitions)
+	if err != nil {
+		return nil, nil, fmt.Errorf("convert profile catalog from metadata bundle: %w", err)
+	}
+	metadataModules, err := metadatabundle.LoadModuleCatalogArchive(archive)
+	if err != nil && strings.Contains(err.Error(), "archive has no modules/catalog.yaml") {
+		return profiles, BuiltInModuleCatalog(), nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("load module catalog from metadata bundle: %w", err)
+	}
+	modules, err := ModuleCatalogFromMetadata(metadataModules)
+	if err != nil {
+		return nil, nil, fmt.Errorf("convert module catalog from metadata bundle: %w", err)
+	}
+	return profiles, modules, nil
+}
+
 type CatalogDocument struct {
 	Version  string           `json:"version"`
 	Profiles []CatalogProfile `json:"profiles"`

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "command": "verify-recovery-set",
+  "applianceVersion": "2.4.0",
+  "startedAt": "2026-07-06T00:00:00Z",
+  "completedAt": "2026-07-06T00:00:05Z",
+  "status": "succeeded",
+  "exitCode": 0,
+  "message": "authenticated portable recovery set and signed runtime asset policy verified",
+  "data": {
+    "recoverySetId": "recovery-fixture",
+    "platformVersion": "2.4.0",
+    "releaseId": "release-2.4.0",
+    "clusterId": "cluster-fixture",
+    "applianceInstanceId": "appliance-fixture"
+  }
+}

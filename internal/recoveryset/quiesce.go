@@ -17,6 +17,7 @@ import (
 type DeploymentScale struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
+	UID       string `json:"uid,omitempty"`
 	Replicas  int    `json:"replicas"`
 }
 
@@ -72,8 +73,8 @@ func CaptureApplicationScales(ctx context.Context, run cli.Runner, kubeconfig st
 	var list struct {
 		Items []struct {
 			Metadata struct {
-				Name, Namespace string
-				Annotations     map[string]string
+				Name, Namespace, UID string
+				Annotations          map[string]string
 			}
 			Spec struct{ Replicas *int }
 		}
@@ -97,7 +98,7 @@ func CaptureApplicationScales(ctx context.Context, run cli.Runner, kubeconfig st
 			if item.Spec.Replicas != nil {
 				replicas = *item.Spec.Replicas
 			}
-			scales = append(scales, DeploymentScale{Namespace: item.Metadata.Namespace, Name: item.Metadata.Name, Replicas: replicas})
+			scales = append(scales, DeploymentScale{Namespace: item.Metadata.Namespace, Name: item.Metadata.Name, UID: item.Metadata.UID, Replicas: replicas})
 		}
 	}
 	pods, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "get", "pods", "-A", "-o", "json")
@@ -142,7 +143,7 @@ func QuiesceApplications(ctx context.Context, run cli.Runner, kubeconfig string,
 		writerNamespaces[scale.Namespace] = true
 	}
 	for _, deployment := range scales {
-		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "-n", deployment.Namespace, "scale", "deployment", deployment.Name, "--replicas=0"); err != nil {
+		if err := setApplicationScale(ctx, run, kubeconfig, deployment, 0); err != nil {
 			return err
 		}
 	}
@@ -217,9 +218,40 @@ func activeApplicationPod(ctx context.Context, run cli.Runner, kubeconfig string
 func ResumeApplications(ctx context.Context, run cli.Runner, kubeconfig string, scales []DeploymentScale) error {
 	var failures []error
 	for _, deployment := range scales {
-		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "-n", deployment.Namespace, "scale", "deployment", deployment.Name, "--replicas="+strconv.Itoa(deployment.Replicas)); err != nil {
+		if err := setApplicationScale(ctx, run, kubeconfig, deployment, deployment.Replicas); err != nil {
 			failures = append(failures, fmt.Errorf("resume %s/%s: %w", deployment.Namespace, deployment.Name, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// New durable fences pin deployment identity as well as replicas. Refuse to
+// restore a replacement workload or overwrite an unrelated scale change. The
+// resourceVersion precondition closes the read-to-scale race. Legacy local
+// journals without UIDs retain their original recovery behavior.
+func setApplicationScale(ctx context.Context, run cli.Runner, kubeconfig string, deployment DeploymentScale, replicas int) error {
+	base := []string{"--kubeconfig", kubeconfig, "-n", deployment.Namespace}
+	args := append(base, "scale", "deployment", deployment.Name, "--replicas="+strconv.Itoa(replicas))
+	if deployment.UID != "" {
+		out, err := run(ctx, "kubectl", append(base, "get", "deployment", deployment.Name, "-o", "json")...)
+		if err != nil {
+			return err
+		}
+		var current struct {
+			Metadata struct{ UID, ResourceVersion string }
+			Spec     struct{ Replicas *int }
+		}
+		if err := json.Unmarshal([]byte(out), &current); err != nil || current.Metadata.UID != deployment.UID || current.Metadata.ResourceVersion == "" || current.Spec.Replicas == nil {
+			return fmt.Errorf("writer fence deployment identity changed: %s/%s", deployment.Namespace, deployment.Name)
+		}
+		if *current.Spec.Replicas == replicas {
+			return nil
+		}
+		if *current.Spec.Replicas != 0 && *current.Spec.Replicas != deployment.Replicas {
+			return fmt.Errorf("writer fence deployment replica count changed: %s/%s", deployment.Namespace, deployment.Name)
+		}
+		args = append(args, "--resource-version="+current.Metadata.ResourceVersion, "--current-replicas="+strconv.Itoa(*current.Spec.Replicas))
+	}
+	_, err := run(ctx, "kubectl", args...)
+	return err
 }

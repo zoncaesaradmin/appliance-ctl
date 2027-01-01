@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
@@ -15,13 +16,14 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/lifecycle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/recoveryset"
 )
 
 // ReconcileNodeRecoveryPolicy is called on each enrolled server, sequentially
 // by the release coordinator. A completed local restart must leave the whole
 // inventory and its current stateful providers ready before another can begin.
 // Policy selection is independent of the inventory size.
-func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runner, inventory clustertopology.Inventory, version, nodeName, kubeconfig, configPath, unitPath, dataDir, unitName string, enabled bool) error {
+func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runner, inventory clustertopology.Inventory, version, nodeName, kubeconfig, configPath, unitPath, dataDir, unitName string, enabled bool, expectedBlobReplicas int) error {
 	changed, err := k3s.RecoveryPolicyChanged(configPath, unitPath, dataDir, enabled)
 	if err != nil {
 		return err
@@ -72,6 +74,7 @@ func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runne
 		}
 		return nil
 	}
+	var blobReplicas int
 	ready := func(ctx context.Context) error {
 		if h := cluster.ValidateEmbeddedEtcdAPIEndpoints(ctx, run, kubeconfig, inventory); !h.Healthy {
 			return errors.New(h.Message)
@@ -79,13 +82,25 @@ func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runne
 		if h := cluster.ValidateEmbeddedEtcdNodeReadiness(ctx, run, kubeconfig, inventory, version, nil); !h.Healthy {
 			return errors.New(h.Message)
 		}
-		return currentProvidersReady(ctx, run, kubeconfig)
+		if err := currentProvidersReady(ctx, run, kubeconfig, inventory, &blobReplicas); err != nil {
+			return err
+		}
+		if blobReplicas < expectedBlobReplicas {
+			return errors.New("retained blob provider membership is missing or below the enrolled replica count")
+		}
+		return nil
+	}
+	verifyBlob := func() error {
+		return requireBlobRestartProof(ctx, blobReplicas, (recoveryset.KubernetesInfrastructure{Kubeconfig: kubeconfig}).VerifyBlobRedundancy)
 	}
 	// Check the existing cluster before touching a second server. The
 	// provider counts come from the live resources, so infrastructure
 	// upgrades can still prepare a different target configuration later.
 	if err := waitRecoveryPolicyReady(ctx, ready); err != nil {
 		return fmt.Errorf("node recovery policy preflight: %w", err)
+	}
+	if err := verifyBlob(); err != nil {
+		return err
 	}
 	leaseBefore, err := readNodeLease(ctx, run, kubeconfig, nodeName)
 	if err != nil {
@@ -131,7 +146,25 @@ func ReconcileNodeRecoveryPolicy(ctx context.Context, ops k3s.Ops, run cli.Runne
 	}); err != nil {
 		return fmt.Errorf("node recovery policy convergence: %w", err)
 	}
+	if err := verifyBlob(); err != nil {
+		return err
+	}
 	return os.Remove(pending)
+}
+
+func requireBlobRestartProof(ctx context.Context, replicas int, verifyRedundancy func(context.Context, int) error) error {
+	if replicas < 3 {
+		return nil
+	}
+	// The all-drive audit may take substantially longer than Kubernetes
+	// readiness checks. Bound the operation and retain the pending restart
+	// receipt if any shard cannot be verified.
+	scanCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	if err := verifyRedundancy(scanCtx, replicas); err != nil {
+		return fmt.Errorf("distributed blob redundancy has not converged: %w", err)
+	}
+	return nil
 }
 
 func waitRecoveryPolicyReady(ctx context.Context, ready func(context.Context) error) error {
@@ -174,7 +207,8 @@ func readNodeLease(ctx context.Context, run cli.Runner, kubeconfig, nodeName str
 	return lease.Spec, nil
 }
 
-func currentProvidersReady(ctx context.Context, run cli.Runner, kubeconfig string) error {
+func currentProvidersReady(ctx context.Context, run cli.Runner, kubeconfig string, inventory clustertopology.Inventory, blobReplicas *int) error {
+	*blobReplicas = 0
 	base := []string{"--kubeconfig", kubeconfig, "-n", productconfig.InfrastructureNamespace}
 	out, err := run(ctx, "kubectl", append(base, "get", "clusters.postgresql.cnpg.io", "-o", "json")...)
 	if err != nil {
@@ -182,7 +216,8 @@ func currentProvidersReady(ctx context.Context, run cli.Runner, kubeconfig strin
 	}
 	var databases struct {
 		Items []struct {
-			Spec struct {
+			Metadata struct{ Name string } `json:"metadata"`
+			Spec     struct {
 				Instances int `json:"instances"`
 			} `json:"spec"`
 			Status struct {
@@ -197,6 +232,11 @@ func currentProvidersReady(ctx context.Context, run cli.Runner, kubeconfig strin
 	for _, db := range databases.Items {
 		if db.Status.ReadyInstances != db.Spec.Instances || db.Status.CurrentPrimary == "" {
 			return errors.New("PostgreSQL members have not converged")
+		}
+		if db.Spec.Instances > 1 {
+			if err := currentPostgresReplication(ctx, run, base, inventory, db.Metadata.Name, db.Status.CurrentPrimary, db.Spec.Instances); err != nil {
+				return err
+			}
 		}
 	}
 	out, err = run(ctx, "kubectl", append(base, "get", "statefulsets", "-o", "json")...)
@@ -228,6 +268,53 @@ func currentProvidersReady(ctx context.Context, run cli.Runner, kubeconfig strin
 				return err
 			}
 		}
+		if provider.Metadata.Name == "blob-storage" {
+			*blobReplicas = provider.Spec.Replicas
+		}
+	}
+	return nil
+}
+
+func currentPostgresReplication(ctx context.Context, run cli.Runner, base []string, inventory clustertopology.Inventory, name, primary string, replicas int) error {
+	if name == "" || replicas != len(inventory.Nodes) {
+		return errors.New("CNPG membership differs from the enrolled inventory")
+	}
+	out, err := run(ctx, "kubectl", append(base, "get", "pods", "-l", "cnpg.io/cluster="+name+",cnpg.io/podRole=instance", "-o", "json")...)
+	if err != nil {
+		return err
+	}
+	pods, err := verifyCNPGLocalAPIPods(out, inventory, "postgres", replicas)
+	if err != nil || !slices.Contains(pods, primary) {
+		return errors.New("CNPG primary and ready replica placements are not fully verified")
+	}
+	const query = `SELECT json_build_object('primary', NOT pg_is_in_recovery(), 'replicas', coalesce(json_agg(json_build_object('name', application_name, 'state', state, 'sync', sync_state, 'current', replay_lsn IS NOT NULL AND sent_lsn IS NOT NULL AND replay_lsn >= sent_lsn)), '[]'::json)) FROM pg_stat_replication`
+	out, err = run(ctx, "kubectl", append(base, "exec", primary, "-c", "postgres", "--", "env", "PGHOST=/controller/run", "psql", "-U", "postgres", "-d", "postgres", "-qAt", "-c", query)...)
+	if err != nil {
+		return fmt.Errorf("inspect active PostgreSQL replication: %w", err)
+	}
+	var status struct {
+		Primary  bool `json:"primary"`
+		Replicas []struct {
+			Name, State, Sync string
+			Current           bool
+		} `json:"replicas"`
+	}
+	if err := json.Unmarshal([]byte(out), &status); err != nil || !status.Primary || len(status.Replicas) != replicas-1 {
+		return errors.New("PostgreSQL primary does not report every expected streaming standby")
+	}
+	seen := map[string]bool{}
+	synchronous := 0
+	for _, replica := range status.Replicas {
+		if replica.Name == primary || !slices.Contains(pods, replica.Name) || seen[replica.Name] || replica.State != "streaming" || !replica.Current {
+			return errors.New("PostgreSQL replication members are not fully caught up")
+		}
+		seen[replica.Name] = true
+		if replica.Sync == "sync" || replica.Sync == "quorum" {
+			synchronous++
+		}
+	}
+	if synchronous < replicas/2 {
+		return errors.New("PostgreSQL synchronous replication quorum has not converged")
 	}
 	return nil
 }

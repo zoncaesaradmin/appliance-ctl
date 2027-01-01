@@ -89,6 +89,43 @@ func resumePendingLogicalBackup(ctx context.Context, opts cliOptions) error {
 		return err
 	}
 	path := filepath.Join(opts.stateDir, "ha-backup.json")
+	identity, err := sharedBackupIdentity(opts)
+	if err != nil {
+		return err
+	}
+	if identity != nil {
+		store := liveBackupFenceStore()
+		_, record, err := store.read(ctx)
+		if err != nil {
+			return err
+		}
+		if record != nil {
+			if !record.matches(*identity) {
+				return fmt.Errorf("cluster backup writer fence identity differs from enrollment")
+			}
+			if record.Phase != "released" {
+				// The host-wide installer lock is already held by dispatch. Only
+				// the original enrolled host can recover automatically; a lease
+				// timeout or a NotReady node never proves coordinator death.
+				if record.Phase != "quiescing" || !record.localOwner(*identity) {
+					return fmt.Errorf("cluster backup fence is held by %s (owner %s, phase %s); reconcile it before another backup", record.OwnerNode, record.OwnerID, record.Phase)
+				}
+				return resumeSharedBackup(ctx, store, *record, path)
+			}
+			if data, err := os.ReadFile(path); err == nil {
+				var local backupFenceRecord
+				if json.Unmarshal(data, &local) != nil || local.OwnerID != record.OwnerID {
+					return fmt.Errorf("stale local backup writer fence requires reconciliation")
+				}
+				return removeBackupJournal(path)
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+			return nil
+		}
+	}
+	// Older local-only array journals remain recoverable on their original
+	// host. A new shared journal missing its cluster record fails closed.
 	if data, err := os.ReadFile(path); err == nil {
 		var prior []recoveryset.DeploymentScale
 		if err := json.Unmarshal(data, &prior); err != nil {
@@ -106,19 +143,34 @@ func resumePendingLogicalBackup(ctx context.Context, opts cliOptions) error {
 	return nil
 }
 
-func beginLogicalBackup(ctx context.Context, opts cliOptions, portable ...bool) ([]recoveryset.DeploymentScale, string, error) {
+func beginLogicalBackup(ctx context.Context, opts cliOptions, portable ...bool) ([]recoveryset.DeploymentScale, string, *backupFenceRecord, error) {
 	if err := resumePendingLogicalBackup(ctx, opts); err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	path := filepath.Join(opts.stateDir, "ha-backup.json")
 	scales, err := recoveryset.CaptureApplicationScales(ctx, cli.Exec, defaultKubeconfigPath, portable...)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
+	}
+	identity, err := sharedBackupIdentity(opts)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if identity != nil {
+		store := liveBackupFenceStore()
+		record, err := store.claim(ctx, *identity, scales)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		if err := writeRecoveryJournal(path, record); err != nil {
+			return nil, "", nil, err
+		}
+		return scales, path, &record, nil
 	}
 	if err := writeRecoveryJournal(path, scales); err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	return scales, path, nil
+	return scales, path, nil, nil
 }
 
 // Older pre-broker receipts can still use a raw singleton blob archive.

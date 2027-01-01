@@ -67,10 +67,54 @@ resume their recorded replica counts. The release runner's
 copies, per-server dry runs and signed restore automatically. Ordinary backups
 resume application writers after capture.
 
+### Recover an interrupted writer fence
+
+For a three-server backup, the writer fence is recorded in the cluster's
+`kube-system/zon-portable-backup-fence` ConfigMap, with the enrolled
+coordinator identity, operation token, exact deployment UIDs and replica
+counts. Status and verification report an unreleased fence. A normal retry
+on the original coordinator reconciles its own fence under the lifecycle
+lock.
+
+If the coordinator is permanently unavailable, first fence that host outside
+Kubernetes (for example, power it off and prevent it from restarting). Verify
+that its backup and storage requests cannot continue. A NotReady node alone
+does not establish that fact. On a surviving enrolled server with a healthy
+local API, inspect the recorded owner token and run:
+
+```bash
+sudo zonctl backup-fence-recover \
+  --cluster-inventory /secure/source-inventory.json \
+  --node-name SURVIVING_NODE \
+  --confirm fenced-backup-owner:OWNER_TOKEN
+```
+
+Use the exact owner token reported by diagnostics. The recovery command claims
+the shared record with resource-version and enrolled UID checks, reconciles
+the original replica counts and marks the record released. A failed recovery
+can be retried by the same surviving owner. A pending portable cutover is
+reserved for the verified cutover recovery/reset workflow. Never manually
+erase the ConfigMap or change its replica receipt. A completed backup cleanup
+removes protected local staging. Interrupted staging is journaled by exact
+directory identity and removed on a safe retry; when a host is permanently
+lost, protect and account for its encrypted volume as part of retirement.
+
 Keep a copy of the enrolled source inventory JSON (the release runner generates
 `/tmp/appliance-embedded-etcd-inventory-<version>.json` on the bootstrap host).
 Store the entire recovery-set directory, original signed release packs and
 metadata/application inputs off the appliance. Store the key separately.
+On the independent recovery machine, use the original receipt-pinned metadata
+archive to authenticate the recovery set before accepting it as a checkpoint:
+
+```bash
+zonctl verify-recovery-set \
+  --recovery-set /secure/recovery-set \
+  --configuration-archive-key-file /secure/recovery.key \
+  --recovery-metadata-archive /secure/appliance-metadata-bundle-VERSION.tar.zst
+```
+
+The verifier checks the authenticated contents, source receipt, exact metadata
+digest, provider backup manifests, and enabled runtime asset requirements.
 A successful backup is a recovery point at the time that writers were fenced.
 Later writes require another backup. An unsupported persistent claim or external
 Geo snapshot store causes the portable export to fail, so a successful result

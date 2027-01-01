@@ -230,30 +230,38 @@ func TestStageThreeServerBootstrapsWithoutClaimingInstallation(t *testing.T) {
 	}
 }
 
-func TestStageAcceptsNominalFourGiBCloudHost(t *testing.T) {
-	orch, source, opts, _ := threeServerFixture(t, "server-a")
-	orch.DetectHost = func(host.Options) (host.Facts, error) {
-		return host.Facts{
-			OS:                         "ubuntu",
-			OSVersion:                  "24.04",
-			Arch:                       "amd64",
-			KernelRelease:              "6.8.0",
-			CPUCount:                   2,
-			MemTotalBytes:              3924176 * 1024,
-			CgroupVersion:              2,
-			UserNamespacesEnabled:      true,
-			IPv4ForwardingEnabled:      true,
-			DataDirFilesystem:          "ext4",
-			DataDirFreeBytes:           100 << 30,
-			DataDirFreeInodes:          1_000_000,
-			TimeSyncActive:             true,
-			Hostname:                   "server-a",
-			HostnameResolvesInternally: true,
-			PortsInUse:                 map[int]string{},
-		}, nil
-	}
-	if _, _, err := orch.StageEmbeddedEtcd(context.Background(), source, opts); err != nil {
-		t.Fatalf("nominal 4 GiB cloud host was rejected: %v", err)
+func TestStageCloudHostCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cpus      int
+		memory    uint64
+		wantError string
+	}{
+		{name: "nominal 2 GiB", cpus: 2, memory: 1792 << 20},
+		{name: "nominal 4 GiB", cpus: 2, memory: 3924176 * 1024},
+		{name: "below usable memory floor", cpus: 2, memory: (1792 << 20) - 1, wantError: "memory-min"},
+		{name: "single CPU", cpus: 1, memory: 1792 << 20, wantError: "at least 2 CPUs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orch, source, opts, _ := threeServerFixture(t, "server-a")
+			detectHost := orch.DetectHost
+			orch.DetectHost = func(options host.Options) (host.Facts, error) {
+				facts, err := detectHost(options)
+				facts.CPUCount = tc.cpus
+				facts.MemTotalBytes = tc.memory
+				return facts, err
+			}
+			_, _, err := orch.StageEmbeddedEtcd(context.Background(), source, opts)
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatalf("cloud host was rejected: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected %q, got %v", tc.wantError, err)
+			}
+		})
 	}
 }
 

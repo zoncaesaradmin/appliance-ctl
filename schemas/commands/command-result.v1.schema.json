@@ -80,6 +80,9 @@
       "$ref": "#/$defs/dataFor/verify-bundle"
     },
     {
+      "$ref": "#/$defs/dataFor/verify-recovery-set"
+    },
+    {
       "$ref": "#/$defs/dataFor/backup"
     },
     {
@@ -116,11 +119,13 @@
         "status",
         "verify",
         "verify-bundle",
+        "verify-recovery-set",
         "cluster-ha-check",
         "cluster-server-stage",
         "cluster-server-enrollment-create",
         "cluster-finalize",
         "backup",
+        "backup-fence-recover",
         "restore",
         "upgrade",
         "repair",
@@ -249,6 +254,9 @@
       },
       "verify-bundle": {
         "$ref": "#/$defs/commandDataShape/verify-bundle"
+      },
+      "verify-recovery-set": {
+        "$ref": "#/$defs/commandDataShape/verify-recovery-set"
       },
       "backup": {
         "$ref": "#/$defs/commandDataShape/backup"
@@ -586,6 +594,30 @@
                   "type": "string",
                   "minLength": 1
                 }
+              }
+            }
+          }
+        }
+      },
+      "verify-recovery-set": {
+        "if": {
+          "properties": {
+            "command": {"const": "verify-recovery-set"}
+          },
+          "required": ["command"]
+        },
+        "then": {
+          "properties": {
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["recoverySetId", "platformVersion", "releaseId", "clusterId", "applianceInstanceId"],
+              "properties": {
+                "recoverySetId": {"type": "string", "minLength": 1},
+                "platformVersion": {"type": "string", "minLength": 1},
+                "releaseId": {"type": "string", "minLength": 1},
+                "clusterId": {"type": "string"},
+                "applianceInstanceId": {"type": "string", "minLength": 1}
               }
             }
           }

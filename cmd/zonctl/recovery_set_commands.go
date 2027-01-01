@@ -20,6 +20,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/configarchive"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/metadatabundle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/recoveryset"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 )
@@ -179,6 +180,9 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		if err := resumePendingLogicalBackup(ctx, opts); err != nil {
 			return finish(result, "failed", 1, "backup: "+err.Error(), nil)
 		}
+		if err := cleanupPortableBackupStaging(opts.stateDir); err != nil {
+			return finish(result, "failed", 1, "backup: abandoned protected staging: "+err.Error(), nil)
+		}
 	}
 	if strings.TrimSpace(opts.recoverySetPath) == "" {
 		return finish(result, "failed", 1, "backup: PostgreSQL requires --recovery-set <empty destination directory>; legacy K3s-directory backups are not valid", nil)
@@ -202,6 +206,7 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 	}
 	portable := opts.portableRecovery
 	var recoveryKey []byte
+	var validateRuntimeAssets func(recoveryset.RuntimeState) error
 	if portable {
 		var err error
 		recoveryKey, err = readPortableRecoveryKey(opts.configurationArchiveKeyFile)
@@ -213,6 +218,18 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		}
 		if installed.GeoSnapshot != nil && installed.GeoSnapshot.Enabled && !installed.GeoSnapshot.Managed {
 			return finish(result, "failed", 1, "backup: external Geo snapshot storage requires a verified external recovery adapter", nil)
+		}
+		version := installed.Components.MetadataVersion
+		if version == "" || filepath.Base(version) != version || version == "." || version == ".." {
+			return finish(result, "failed", 1, "backup: original signed metadata version required for portable recovery", nil)
+		}
+		archive := filepath.Join(opts.stateDir, "metadata-bundles", metadatabundle.DirectoryName(version)+".tar.zst")
+		policy, err := portableAssetPolicy(installed, archive)
+		if err != nil {
+			return finish(result, "failed", 1, "backup: signed runtime asset policy: "+err.Error(), nil)
+		}
+		validateRuntimeAssets = func(runtime recoveryset.RuntimeState) error {
+			return validatePortableAssets(policy, runtime)
 		}
 	}
 	if opts.dryRun {
@@ -229,11 +246,15 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 	}
 	root := destination
 	if portable {
-		root, err = os.MkdirTemp(filepath.Dir(destination), ".zon-recovery-plaintext-")
+		root, err = portableBackupStaging(opts.stateDir, destination)
 		if err != nil {
 			return finish(result, "failed", 1, "backup: prepare protected staging: "+err.Error(), nil)
 		}
-		defer os.RemoveAll(root)
+		defer func() {
+			if err := cleanupPortableBackupStaging(opts.stateDir); err != nil {
+				out = finish(result, "failed", 1, "backup: protected plaintext cleanup: "+err.Error(), nil)
+			}
+		}()
 	}
 	id, err := newRecoverySetID()
 	if err != nil {
@@ -272,17 +293,25 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		}
 	}
 
+	var sharedFence *backupFenceRecord
 	{
-		scales, journal, err := beginLogicalBackup(ctx, opts, portable)
+		scales, journal, fence, err := beginLogicalBackup(ctx, opts, portable)
 		if err != nil {
 			return finish(result, "failed", 1, "backup: "+err.Error(), nil)
 		}
+		sharedFence = fence
 		defer func() {
 			if opts.keepWritersFenced && out.Status == "succeeded" {
 				return // The verified set owns the durable writer fence until reset.
 			}
 			resumeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
+			if sharedFence != nil {
+				if err := resumeSharedBackup(resumeCtx, liveBackupFenceStore(), *sharedFence, journal); err != nil {
+					out = finish(result, "failed", 1, "backup: resume shared writer fence: "+err.Error(), nil)
+				}
+				return
+			}
 			if err := recoveryset.ResumeApplications(resumeCtx, cli.Exec, defaultKubeconfigPath, scales); err != nil {
 				out = finish(result, "failed", 1, "backup: resume applications: "+err.Error(), nil)
 				return
@@ -377,8 +406,12 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		}
 	}
 	if portable {
-		if _, err := recoveryset.LoadRuntime(root, manifest, installed); err != nil {
+		runtime, err := recoveryset.LoadRuntime(root, manifest, installed)
+		if err != nil {
 			return finish(result, "failed", 1, "backup: runtime validation: "+err.Error(), nil)
+		}
+		if err := validateRuntimeAssets(runtime); err != nil {
+			return finish(result, "failed", 1, "backup: signed runtime asset validation: "+err.Error(), nil)
 		}
 		if err := recoveryset.SealPortable(destination, root, manifest, recoveryKey); err != nil {
 			return finish(result, "failed", 1, "backup: seal portable recovery set: "+err.Error(), nil)
@@ -387,6 +420,11 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		return finish(result, "failed", 1, "backup: "+err.Error(), nil)
 	}
 	if opts.keepWritersFenced {
+		if sharedFence != nil {
+			if err := liveBackupFenceStore().transition(ctx, sharedFence.OwnerID, "quiescing", "cutover", id); err != nil {
+				return finish(result, "failed", 1, "backup: persist cluster cutover fence: "+err.Error(), nil)
+			}
+		}
 		if err := writeRecoveryJournal(filepath.Join(opts.stateDir, portableCutoverJournal), id); err != nil {
 			return finish(result, "failed", 1, "backup: persist planned reset fence: "+err.Error(), nil)
 		}

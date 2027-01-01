@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cluster"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
@@ -28,14 +29,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/state"
 )
 
-const (
-	minEmbeddedEtcdCPUCount = 2
-	// Cloud VM classes reserve a small amount of memory for the hypervisor and
-	// kernel. A nominal 4 GiB instance such as AWS t3.medium exposes about
-	// 3.74 GiB through /proc/meminfo, so 3.5 GiB is the usable floor for the
-	// supported 4 GiB host class.
-	minEmbeddedEtcdMemoryBytes = 3584 * 1024 * 1024
-)
+const minEmbeddedEtcdCPUCount = 2
 
 // EmbeddedEtcdStageOptions adds protected server enrollment inputs to the
 // ordinary host paths. The bootstrap server has no enrollment artifact;
@@ -357,10 +351,10 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 	if baseline.Status != evidence.StatusPass {
 		return nil, checks, errors.New("cluster server stage: host does not match signed bundle baseline")
 	}
-	if facts.CPUCount < minEmbeddedEtcdCPUCount || facts.MemTotalBytes < minEmbeddedEtcdMemoryBytes {
-		return nil, checks, errors.New("cluster server stage: each active etcd/server node needs at least 2 CPUs and a nominal 4 GiB RAM class before profile capacity is evaluated")
+	if facts.CPUCount < minEmbeddedEtcdCPUCount {
+		return nil, checks, errors.New("cluster server stage: each active etcd/server node needs at least 2 CPUs before profile capacity is evaluated")
 	}
-	if err := o.prepareInfrastructureHostDirectories(ctx, base.Deployment); err != nil {
+	if err := o.prepareInfrastructureHostDirectories(ctx, base.Deployment, base.K3sUnitPath); err != nil {
 		return nil, checks, err
 	}
 	for _, volume := range []struct {
@@ -500,6 +494,18 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 		staged.NodeUID = nodeUID
 		staged.Phase = clustertopology.PhaseJoined
 	}
+	if base.Deployment.UsesDistributedBlob() {
+		nodeUID := staged.NodeUID
+		if nodeUID == "" {
+			nodeUID, err = waitForEmbeddedEtcdNodeUID(ctx, o.HelmRun, base.KubeconfigPath, base.NodeName)
+			if err != nil {
+				return nil, checks, err
+			}
+		}
+		if err := RecordBlobFilesystemIdentity(ctx, cli.Exec, o.HelmRun, base.KubeconfigPath, base.K3sUnitPath, base.NodeName, nodeUID); err != nil {
+			return nil, checks, err
+		}
+	}
 	staged.UpdatedAt = time.Now().UTC()
 	if err := clustertopology.SaveBootstrapState(stagePath, *staged); err != nil {
 		return nil, checks, err
@@ -620,11 +626,28 @@ func (o *Orchestrator) PreloadEmbeddedEtcdApplications(ctx context.Context, sour
 	if nodeUID != staged.NodeUID {
 		return checks, errors.New("application preload: Kubernetes node identity changed")
 	}
-	if err := ReconcileNodeRecoveryPolicy(ctx, o.K3s, o.HelmRun, inventory, resolved.Compatibility.K3sVersion, base.NodeName, base.KubeconfigPath, base.K3sConfigPath, base.K3sUnitPath, base.K3sDataDir, base.K3sUnitName, base.Deployment.UsesHAAvailability()); err != nil {
+	if base.Deployment.UsesDistributedBlob() && strings.Contains(staged.InfrastructurePolicy, "blob:") {
+		if err := k3s.EnsureBlobMountGuard(ctx, cli.Exec, base.K3sUnitPath, hostdirs.HABlobStorageDataDir); err != nil {
+			return checks, err
+		}
+		if err := o.K3s.DaemonReload(); err != nil {
+			return checks, err
+		}
+	}
+	expectedBlobReplicas := 0
+	if strings.Contains(staged.InfrastructurePolicy, "blob:") {
+		expectedBlobReplicas = base.Deployment.BlobReplicas(len(inventory.Nodes))
+	}
+	if err := ReconcileNodeRecoveryPolicy(ctx, o.K3s, o.HelmRun, inventory, resolved.Compatibility.K3sVersion, base.NodeName, base.KubeconfigPath, base.K3sConfigPath, base.K3sUnitPath, base.K3sDataDir, base.K3sUnitName, base.Deployment.UsesHAAvailability(), expectedBlobReplicas); err != nil {
 		return checks, err
 	}
-	if err := o.PrepareInfrastructureUpgradeNode(ctx, base.Deployment, filepath.Join(filepath.Dir(base.InstalledStatePath), "cluster-bootstrap-state.json")); err != nil {
+	if err := o.PrepareInfrastructureUpgradeNode(ctx, base.Deployment, filepath.Join(filepath.Dir(base.InstalledStatePath), "cluster-bootstrap-state.json"), base.K3sUnitPath); err != nil {
 		return checks, err
+	}
+	if base.Deployment.UsesDistributedBlob() {
+		if err := RecordBlobFilesystemIdentity(ctx, cli.Exec, o.HelmRun, base.KubeconfigPath, base.K3sUnitPath, base.NodeName, nodeUID); err != nil {
+			return checks, err
+		}
 	}
 	if err := o.prepareReplicaMetadata(base, resolved); err != nil {
 		return checks, err

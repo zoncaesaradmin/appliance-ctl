@@ -16,8 +16,10 @@ const (
 	// Resource minimums. These are the initial v1 baseline figures; they
 	// may be revised as product sizing guidance from appliance-code lands,
 	// but a value must be pinned here for preflight to be well-defined.
-	MinCPUCount          = 1
-	MinMemoryBytes       = 2 * 1024 * 1024 * 1024  // 2 GiB
+	MinCPUCount = 1
+	// A nominal 2 GiB VM reserves some memory for the hypervisor and kernel.
+	// Compare Linux's reported MemTotal against the usable-memory floor.
+	MinMemoryBytes       = 1792 * 1024 * 1024      // 1.75 GiB usable
 	MinDataDirFreeBytes  = 20 * 1024 * 1024 * 1024 // 20 GiB
 	MinDataDirFreeInodes = 200_000
 )

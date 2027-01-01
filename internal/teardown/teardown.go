@@ -88,7 +88,7 @@ func removeK3s(ops k3s.Ops, unitName, binaryPath, configPath, registriesPath, un
 	if configPath != "" && unitPath != "" {
 		policyPaths := k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)
 		paths = append(paths, policyPaths...)
-		paths = append(paths, policyPaths[0]+".pending")
+		paths = append(paths, policyPaths[0]+".pending", k3s.BlobMountGuardPath(unitPath))
 	}
 	for _, path := range paths {
 		if strings.TrimSpace(path) == "" {

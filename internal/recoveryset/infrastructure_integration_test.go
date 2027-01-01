@@ -1,10 +1,13 @@
 package recoveryset
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -277,6 +280,42 @@ func TestNativeJetStreamMigration(t *testing.T) {
 		}
 	}
 }
+
+// Explicit repairs are exclusively used on disposable fixture data. The
+// installer itself performs the separately certified read-only audit.
+func repairLocalBlobFixture(ctx context.Context, admin blobAdmin) error {
+	var started struct {
+		Token string `json:"clientToken"`
+	}
+	opts := []byte(`{"recursive":true,"dryRun":false,"remove":false,"scanMode":2}`)
+	if err := admin.request(ctx, http.MethodPost, "/heal/", nil, opts, &started); err != nil {
+		return err
+	}
+	if started.Token == "" {
+		return fmt.Errorf("repair did not start")
+	}
+	for {
+		var result struct {
+			Summary string `json:"summary"`
+			Detail  string `json:"detail"`
+		}
+		if err := admin.request(ctx, http.MethodPost, "/heal/", url.Values{"clientToken": {started.Token}}, nil, &result); err != nil {
+			return err
+		}
+		if result.Detail != "" || (result.Summary != "finished" && result.Summary != "running" && result.Summary != "not started") {
+			return fmt.Errorf("fixture repair did not finish")
+		}
+		if result.Summary == "finished" {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func TestLogicalBlobMigration(t *testing.T) {
 	binary := os.Getenv("ZON_TEST_MINIO")
 	if binary == "" {
@@ -352,6 +391,41 @@ func TestLogicalBlobMigration(t *testing.T) {
 	if err := RestoreBlobObjects(ctx, target, backup); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
+	t.Run("authoritative-drive-inventory", func(t *testing.T) {
+		admin := blobAdmin{endpoint: fmt.Sprintf("127.0.0.1:%d", ports[0]), access: "zon-test-user", secret: "zon-test-secret-local", client: &http.Client{Timeout: 30 * time.Second}}
+		operation, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		if err := admin.verifyDrives(operation, 3); err != nil {
+			t.Fatal(err)
+		}
+	})
+	auditAdmin := blobAdmin{endpoint: fmt.Sprintf("127.0.0.1:%d", ports[0]), access: "zon-test-user", secret: "zon-test-secret-local", client: &http.Client{Timeout: 30 * time.Second}}
+	patchVersion, err := exec.Command(binary, "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	isPatched := strings.Contains(string(patchVersion), minioAuditCommit)
+	t.Run("certified-read-only-audit", func(t *testing.T) {
+		operation, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		err := auditAdmin.verifyRedundancy(operation, 3)
+		if !isPatched {
+			if err == nil || !strings.Contains(err.Error(), "reviewed dry-run audit patch") {
+				t.Fatalf("unqualified provider was not rejected before scan: %v", err)
+			}
+			return
+		}
+		if err != nil {
+			// A quorum-ready initial restore can leave a missing shard while
+			// the last fixture member is joining. Repair, then require proof.
+			if err := repairLocalBlobFixture(operation, auditAdmin); err != nil {
+				t.Fatal(err)
+			}
+			if err := auditAdmin.verifyRedundancy(operation, 3); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	object, err := target.GetObject(ctx, "appliance", "files/a b.txt", minio.GetObjectOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -390,9 +464,96 @@ func TestLogicalBlobMigration(t *testing.T) {
 		}
 		return nil
 	}
+	t.Run("offline-member-blocks-maintenance", func(sub *testing.T) {
+		if err := minioMembers[0].Process.Kill(); err != nil {
+			sub.Fatal(err)
+		}
+		_ = minioMembers[0].Wait()
+		survivor := client(ports[1])
+		waitLocal(sub, func() error { return verifyObjects(survivor) })
+		const key, value = "failover/drive-inventory", "acknowledged-while-member-offline"
+		waitLocal(sub, func() error {
+			operation, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			_, err := survivor.PutObject(operation, "appliance", key, strings.NewReader(value), int64(len(value)), minio.PutObjectOptions{})
+			return err
+		})
+		expectedObjects[key] = value
+		admin := blobAdmin{endpoint: fmt.Sprintf("127.0.0.1:%d", ports[1]), access: "zon-test-user", secret: "zon-test-secret-local", client: &http.Client{Timeout: 15 * time.Second}}
+		operation, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if err := admin.verifyDrives(operation, 3); err == nil {
+			cancel()
+			sub.Fatal("provider with one missing member was accepted for maintenance")
+		}
+		cancel()
+		minioMembers[0] = startLocal(t, binary, env, minioArgs[0]...)
+		waitLocal(sub, func() error { return verifyObjects(client(ports[0])) })
+		// The drive inventory is an availability observation, never proof
+		// that every degraded-write shard has been reconstructed.
+		sub.Log("acknowledged offline write survived; absent member rejected by drive inventory")
+	})
+	t.Run("healthy-drives-with-missing-shards", func(t *testing.T) {
+		if !isPatched {
+			t.Skip("requires the reviewed patched MinIO binary")
+		}
+		repairContext, stopRepair := context.WithTimeout(ctx, 90*time.Second)
+		defer stopRepair()
+		if err := repairLocalBlobFixture(repairContext, auditAdmin); err != nil {
+			t.Fatal(err)
+		}
+		const key, value = "audit-test-object", "synthetic read-only audit fixture"
+		if _, err := target.PutObject(ctx, "appliance", key, strings.NewReader(value), int64(len(value)), minio.PutObjectOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		shard := func(i int) string { return filepath.Join(root, fmt.Sprintf("disk%d", i), "appliance", key, "xl.meta") }
+		preserved := filepath.Join(root, "saved-audit-shard")
+		if err := os.Rename(shard(0), preserved); err != nil {
+			t.Fatal(err)
+		}
+		operation, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		// A scan with all pods and drives healthy must still reject an
+		// object missing a local shard. The scan must not repair it either.
+		if err := auditAdmin.verifyDrives(operation, 3); err != nil {
+			t.Fatal(err)
+		}
+		if err := auditAdmin.verifyRedundancy(operation, 3); err == nil {
+			t.Fatal("missing object shard authorized another restart")
+		}
+		if _, err := os.Stat(shard(0)); !os.IsNotExist(err) {
+			t.Fatalf("read-only audit unexpectedly modified missing shard: %v", err)
+		}
+		last, err := os.ReadFile(shard(2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		preservedSecond := filepath.Join(root, "saved-second-audit-shard")
+		if err := os.Rename(shard(1), preservedSecond); err != nil {
+			t.Fatal(err)
+		}
+		if err := auditAdmin.verifyRedundancy(operation, 3); err == nil {
+			t.Fatal("loss of object quorum authorized another restart")
+		}
+		after, err := os.ReadFile(shard(2))
+		if err != nil || !bytes.Equal(last, after) {
+			t.Fatalf("read-only audit changed the last surviving object metadata: %v", err)
+		}
+		// Fault injection is confined to this disposable fixture. Restore
+		// the exact original metadata to demonstrate the audit can pass.
+		if err := os.Rename(preserved, shard(0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(preservedSecond, shard(1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := auditAdmin.verifyRedundancy(operation, 3); err != nil {
+			t.Fatalf("complete shard set was not accepted: %v", err)
+		}
+		expectedObjects[key] = value
+	})
 	t.Run("sequential-member-failover", func(sub *testing.T) {
 		healClient := os.Getenv("ZON_TEST_MINIO_HEAL_CLIENT")
-		if healClient == "" {
+		if healClient == "" && !isPatched {
 			sub.Skip("set ZON_TEST_MINIO_HEAL_CLIENT to a compatible client with recursive healing support")
 		}
 		for i := range minioMembers {
@@ -419,13 +580,27 @@ func TestLogicalBlobMigration(t *testing.T) {
 			// have been rebuilt. Heal the test bucket and confirm the restored
 			// member has its local shard metadata before the next fault.
 			operation, cancel := context.WithTimeout(ctx, 90*time.Second)
-			heal := exec.CommandContext(operation, healClient, "admin", "heal", "--recursive", "--force", "--json", "qualification/appliance")
-			heal.Env = append(os.Environ(), "MC_CONFIG_DIR="+t.TempDir(), fmt.Sprintf("MC_HOST_qualification=http://zon-test-user:zon-test-secret-local@127.0.0.1:%d", ports[i]))
-			output, err := heal.CombinedOutput()
-			cancel()
-			if err != nil {
-				t.Fatalf("heal member %d: %v: %s", i, err, output)
+			if isPatched {
+				admin := auditAdmin
+				admin.endpoint = fmt.Sprintf("127.0.0.1:%d", ports[i])
+				if err := repairLocalBlobFixture(operation, admin); err != nil {
+					cancel()
+					t.Fatalf("heal member %d: %v", i, err)
+				}
+				if err := admin.verifyRedundancy(operation, 3); err != nil {
+					cancel()
+					t.Fatalf("member %d redundancy audit: %v", i, err)
+				}
+			} else {
+				heal := exec.CommandContext(operation, healClient, "admin", "heal", "--recursive", "--force", "--json", "qualification/appliance")
+				heal.Env = append(os.Environ(), "MC_CONFIG_DIR="+t.TempDir(), fmt.Sprintf("MC_HOST_qualification=http://zon-test-user:zon-test-secret-local@127.0.0.1:%d", ports[i]))
+				output, err := heal.CombinedOutput()
+				if err != nil {
+					cancel()
+					t.Fatalf("heal member %d: %v: %s", i, err, output)
+				}
 			}
+			cancel()
 			waitLocal(t, func() error {
 				for key := range expectedObjects {
 					if _, err := os.Stat(filepath.Join(root, fmt.Sprintf("disk%d", i), "appliance", key, "xl.meta")); err != nil {

@@ -65,6 +65,15 @@ func dependencySignals(ctx context.Context, run cli.Runner, stateDir, nodeName, 
 	} else if staged := sig.EmbeddedEtcdStage; staged != nil {
 		sig.InfrastructureStorage = retainedProviderChecks(hostdirs.RetainedProviderDirs(staged.CNPGStorageSize != "", strings.Contains(staged.InfrastructurePolicy, "nats:"), strings.Contains(staged.InfrastructurePolicy, "blob:")), os.Lstat)
 	}
+	if signal.Active && ((installed != nil && installed.Cluster != nil && installed.Cluster.DeploymentTopology == state.DeploymentTopologyEmbeddedEtcdV1 && len(installed.Cluster.Nodes) > 1) || sig.EmbeddedEtcdStage != nil) {
+		_, record, fenceErr := (backupFenceStore{run: run, kubeconfig: kubeconfig}).read(ctx)
+		sig.BackupFence = diagnostics.ChartHealth{Checked: true, Healthy: fenceErr == nil && (record == nil || record.Phase == "released"), Message: "no interrupted cluster backup writer fence"}
+		if fenceErr != nil {
+			sig.BackupFence.Message = "cluster backup writer fence could not be inspected"
+		} else if record != nil && record.Phase != "released" {
+			sig.BackupFence.Message = fmt.Sprintf("backup writer fence owner %s (%s), phase %s", record.OwnerID, record.OwnerNode, record.Phase)
+		}
+	}
 	if installed == nil || !signal.Active {
 		return sig, nil
 	}
@@ -231,6 +240,13 @@ func runStatus(ctx context.Context, opts cliOptions, logger *slog.Logger, result
 		entry := map[string]any{"name": "cluster-inventory", "healthy": sig.ClusterInventory.Healthy}
 		if !sig.ClusterInventory.Healthy {
 			entry["detail"] = sig.ClusterInventory.Message
+		}
+		componentHealth = append(componentHealth, entry)
+	}
+	if sig.BackupFence.Checked {
+		entry := map[string]any{"name": "backup-writer-fence", "healthy": sig.BackupFence.Healthy}
+		if !sig.BackupFence.Healthy {
+			entry["detail"] = sig.BackupFence.Message
 		}
 		componentHealth = append(componentHealth, entry)
 	}

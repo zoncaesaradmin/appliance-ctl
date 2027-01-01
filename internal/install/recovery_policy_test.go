@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,14 +19,24 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 	inventory := clustertopology.Inventory{Topology: clustertopology.EmbeddedEtcdV1, BootstrapNode: "server-a", Nodes: []clustertopology.Node{{Name: "server-a", Address: "10.0.0.11"}, {Name: "server-b", Address: "10.0.0.12"}, {Name: "server-c", Address: "10.0.0.13"}}}
 	version := "v1.36.8+k3s1"
 	var nodes []map[string]any
-	for _, node := range inventory.Nodes {
+	var postgresPods []map[string]any
+	for i, node := range inventory.Nodes {
 		nodes = append(nodes, map[string]any{
 			"metadata": map[string]any{"name": node.Name, "uid": "uid-" + node.Name, "labels": map[string]string{"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"}},
 			"spec":     map[string]any{},
 			"status":   map[string]any{"addresses": []map[string]string{{"type": "InternalIP", "address": node.Address}}, "conditions": []map[string]string{{"type": "Ready", "status": "True"}}, "nodeInfo": map[string]string{"kubeletVersion": version}},
 		})
+		postgresPods = append(postgresPods, map[string]any{
+			"metadata": map[string]any{"name": fmt.Sprintf("platform-postgres-ha-%d", i+1)},
+			"spec": map[string]any{"nodeName": node.Name, "containers": []map[string]any{{"name": "postgres", "env": []map[string]any{
+				{"name": "KUBERNETES_SERVICE_HOST", "valueFrom": map[string]any{"fieldRef": map[string]string{"fieldPath": "status.hostIP"}}},
+				{"name": "KUBERNETES_SERVICE_PORT", "value": cnpgLocalAPIPort},
+			}}}},
+			"status": map[string]any{"hostIP": node.Address, "conditions": []map[string]string{{"type": "Ready", "status": "True"}}},
+		})
 	}
 	nodeData, _ := json.Marshal(map[string]any{"items": nodes})
+	podData, _ := json.Marshal(map[string]any{"items": postgresPods})
 	root := t.TempDir()
 	configPath, unitPath := filepath.Join(root, "config.yaml"), filepath.Join(root, "k3s.service")
 	dataDir := filepath.Join(root, "data")
@@ -68,7 +79,11 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 		case strings.Contains(command, "get lease server-b"):
 			return fmt.Sprintf(`{"spec":{"renewTime":%q,"leaseDurationSeconds":%d}}`, leaseTime.Format(time.RFC3339Nano), leaseDuration), nil
 		case strings.Contains(command, "get clusters.postgresql.cnpg.io"):
-			return `{"items":[{"spec":{"instances":3},"status":{"readyInstances":3,"currentPrimary":"platform-postgres-ha-1"}}]}`, nil
+			return `{"items":[{"metadata":{"name":"platform-postgres-ha"},"spec":{"instances":3},"status":{"readyInstances":3,"currentPrimary":"platform-postgres-ha-1"}}]}`, nil
+		case strings.Contains(command, "get pods -l cnpg.io/cluster=platform-postgres-ha"):
+			return string(podData), nil
+		case strings.Contains(command, "pg_stat_replication"):
+			return `{"primary":true,"replicas":[{"name":"platform-postgres-ha-2","state":"streaming","sync":"quorum","current":true},{"name":"platform-postgres-ha-3","state":"streaming","sync":"quorum","current":true}]}`, nil
 		case strings.Contains(command, "wget -qO- http://127.0.0.1:8222/healthz"):
 			return `{"status":"ok"}`, nil
 		case strings.Contains(command, "wget -qO- http://127.0.0.1:8222/jsz"):
@@ -93,7 +108,7 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 		return nil
 	}}
 	for _, enabled := range []bool{true, true, false, false} {
-		if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", enabled); err != nil {
+		if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", enabled, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -114,17 +129,38 @@ func TestReconcileRecoveryPolicyRequiresInventoryConvergenceAndIsIdempotent(t *t
 		renewLease()
 		return nil
 	}
-	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", false); err == nil {
+	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", false, 0); err == nil {
 		t.Fatal("failed restart was accepted")
 	}
 	changed, err := k3s.RecoveryPolicyChanged(configPath, unitPath, dataDir, true)
 	if err != nil || changed || attempts != 2 {
 		t.Fatalf("previous HA policy not restored: changed=%v attempts=%d err=%v", changed, attempts, err)
 	}
-	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", false); err != nil {
+	if err := ReconcileNodeRecoveryPolicy(context.Background(), ops, run, inventory, version, "server-b", "kubeconfig", configPath, unitPath, dataDir, "k3s.service", false, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(k3s.RecoveryPolicyPaths(configPath, unitPath, dataDir)[0] + ".pending"); !os.IsNotExist(err) {
 		t.Fatal("successful retry retained pending receipt")
+	}
+}
+
+func TestDistributedBlobRestartRequiresVerifiedRedundancy(t *testing.T) {
+	called := false
+	verify := func(_ context.Context, replicas int) error {
+		called = true
+		if replicas != 3 {
+			t.Fatal("wrong inventory")
+		}
+		return errors.New("missing shard")
+	}
+	if err := requireBlobRestartProof(context.Background(), 3, verify); err == nil || !called || !strings.Contains(err.Error(), "missing shard") {
+		t.Fatalf("incomplete scan authorized member restart: %v", err)
+	}
+	if err := requireBlobRestartProof(context.Background(), 3, func(context.Context, int) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	called = false
+	if err := requireBlobRestartProof(context.Background(), 1, verify); err != nil || called {
+		t.Fatal("distributed gate was applied to singleton blob")
 	}
 }

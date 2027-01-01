@@ -89,8 +89,8 @@ func checkMemory(f host.Facts) result {
 	}
 	return result{
 		StatusOperatorAction,
-		fmt.Sprintf("%d bytes of memory available, below the %d byte minimum", f.MemTotalBytes, MinMemoryBytes),
-		fmt.Sprintf("provision at least %d bytes (%d GiB) of memory for this host", MinMemoryBytes, MinMemoryBytes/(1024*1024*1024)),
+		fmt.Sprintf("%d bytes of total usable memory, below the %d byte minimum", f.MemTotalBytes, MinMemoryBytes),
+		fmt.Sprintf("provision a host with at least %d MiB of usable memory (nominal 2 GiB RAM class)", MinMemoryBytes/(1024*1024)),
 	}
 }
 

@@ -40,6 +40,7 @@ type Signals struct {
 	DNSHealth             ChartHealth
 	IngressHealth         IngressHealth
 	ClusterInventory      ClusterInventoryHealth
+	BackupFence           ChartHealth
 	InfrastructureStorage []evidence.Check
 	ApplicationLogs       []evidence.Check
 	GeoSnapshots          []evidence.Check
@@ -199,6 +200,13 @@ func Evaluate(sig Signals) []evidence.Check {
 		})
 	}
 
+	if sig.BackupFence.Checked {
+		status := evidence.StatusPass
+		if !sig.BackupFence.Healthy {
+			status = evidence.StatusOperatorAction
+		}
+		checks = append(checks, evidence.Check{ID: "cluster-backup-writer-fence", Category: "k3s", Status: status, Message: sig.BackupFence.Message, Timestamp: now, Idempotent: true, SecretsRedacted: true})
+	}
 	checks = append(checks, sig.InfrastructureStorage...)
 	checks = append(checks, sig.ApplicationLogs...)
 	checks = append(checks, sig.GeoSnapshots...)

@@ -206,28 +206,9 @@ func (s OfflineSource) Resolve(ctx context.Context, requestedProfile string) (Re
 	if err != nil {
 		return Resolved{}, checks, fmt.Errorf("install: %w", err)
 	}
-	metadataProfiles, err := metadatabundle.LoadProfileCatalogArchive(metadataBundleArchivePath)
+	profileCatalog, moduleCatalog, err := productconfig.LoadMetadataCatalogs(metadataBundleArchivePath)
 	if err != nil {
-		return Resolved{}, checks, fmt.Errorf("install: load profile catalog from metadata bundle: %w", err)
-	}
-	profileCatalog, err := productconfig.ProfileCatalogFromMetadata(metadataProfiles)
-	if err != nil {
-		return Resolved{}, checks, fmt.Errorf("install: convert profile catalog from metadata bundle: %w", err)
-	}
-	metadataModules, err := metadatabundle.LoadModuleCatalogArchive(metadataBundleArchivePath)
-	var moduleCatalog []productconfig.ModuleDescriptor
-	if err != nil && strings.Contains(err.Error(), "archive has no modules/catalog.yaml") {
-		// Legacy fixture bundles predate the signed module catalog. Real
-		// releases generated with the current metadata bundle always take the
-		// manifest-driven path below.
-		moduleCatalog = productconfig.BuiltInModuleCatalog()
-	} else if err != nil {
-		return Resolved{}, checks, fmt.Errorf("install: load module catalog from metadata bundle: %w", err)
-	} else {
-		moduleCatalog, err = productconfig.ModuleCatalogFromMetadata(metadataModules)
-		if err != nil {
-			return Resolved{}, checks, fmt.Errorf("install: convert module catalog from metadata bundle: %w", err)
-		}
+		return Resolved{}, checks, fmt.Errorf("install: %w", err)
 	}
 	effectiveProfile, err := productconfig.ResolveApplianceProfileWithCatalog(requestedProfile, "", profileCatalog)
 	if err != nil {

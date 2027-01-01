@@ -201,16 +201,6 @@ func validatePortableCatalog(source *state.InstalledState, resolved install.Reso
 			return fmt.Errorf("recovery set base metadata differs from signed bundle")
 		}
 	}
-	for _, requirement := range []struct {
-		enabled bool
-		name    string
-	}{{resolved.GeoEnabled, "geo-database-connection"}, {resolved.ProviderManagementEnabled, "provider-database-connection"}, {resolved.OfferingEnabled(), "offering-database-connection"}} {
-		if requirement.enabled {
-			if _, ok := r.Secret("ace-infra", requirement.name); !ok {
-				return fmt.Errorf("recovery set lacks provider Secret %s", requirement.name)
-			}
-		}
-	}
 	expected := resolved.MiniAppComponents()
 	actual := slices.Clone(source.Components.MiniApps)
 	sortApps := func(apps []state.MiniAppComponent) {
@@ -220,6 +210,22 @@ func validatePortableCatalog(source *state.InstalledState, resolved install.Reso
 	sortApps(actual)
 	if !slices.Equal(actual, expected) {
 		return fmt.Errorf("recovery set mini-app catalog differs from the signed bundle")
+	}
+	return validatePortableAssets(resolved, r)
+}
+
+// The backup producer and the recovery consumer enforce the same required
+// runtime assets derived from the original signed profile and module policy.
+func validatePortableAssets(resolved install.Resolved, r recoveryset.RuntimeState) error {
+	for _, requirement := range []struct {
+		enabled bool
+		name    string
+	}{{resolved.GeoEnabled, "geo-database-connection"}, {resolved.ProviderManagementEnabled, "provider-database-connection"}, {resolved.OfferingEnabled(), "offering-database-connection"}} {
+		if requirement.enabled {
+			if _, ok := r.Secret("ace-infra", requirement.name); !ok {
+				return fmt.Errorf("recovery set lacks provider Secret %s", requirement.name)
+			}
+		}
 	}
 	if resolved.ApplicationIdentityEnabled {
 		if _, ok := r.Secret("ace-apps", "application-identity-secrets"); !ok {

@@ -76,6 +76,8 @@ func dispatch(spec commandSpec, opts cliOptions, logger *slog.Logger) commandRes
 			return runVerify(context.Background(), opts, logger, result)
 		case "verify-bundle":
 			return runVerifyBundle(opts, logger, result)
+		case "verify-recovery-set":
+			return runVerifyRecoverySet(opts, result)
 		case "cluster-ha-check":
 			return runClusterHACheck(context.Background(), opts, result)
 		case "support-bundle":
@@ -141,6 +143,10 @@ func dispatch(spec commandSpec, opts cliOptions, logger *slog.Logger) commandRes
 		return finish(result, "failed", 1, err.Error(), nil)
 	}
 	logger.Info("began transaction", "transactionId", txn.ID, "command", spec.name, "dryRun", opts.dryRun)
+	if err := requireNoSharedBackupFence(context.Background(), opts, spec.name); err != nil {
+		_ = journal.Fail(txn)
+		return finish(result, "failed", 1, err.Error(), nil)
+	}
 
 	switch spec.name {
 	case "install":
@@ -155,6 +161,8 @@ func dispatch(spec commandSpec, opts cliOptions, logger *slog.Logger) commandRes
 		result = runRepair(context.Background(), opts, logger, result)
 	case "backup":
 		result = runBackup(context.Background(), opts, logger, result)
+	case "backup-fence-recover":
+		result = runBackupFenceRecover(context.Background(), opts, result)
 	case "restore":
 		result = runRestore(context.Background(), opts, logger, result)
 	case "upgrade":
@@ -720,7 +728,7 @@ func finish(result commandResult, status string, exitCode int, message string, d
 
 func allowsInterruptedRecovery(command string) bool {
 	switch command {
-	case "repair", "uninstall", "factory-reset":
+	case "repair", "uninstall", "factory-reset", "backup-fence-recover":
 		return true
 	default:
 		return false

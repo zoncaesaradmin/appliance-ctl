@@ -16,6 +16,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/helm"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/host"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 )
 
@@ -27,6 +28,11 @@ func PrepareInfrastructureStorage(ctx context.Context, run cli.Runner, kubeconfi
 			return err
 		}
 	}
+	if config.UsesDistributedBlob() {
+		if err := prepareBlobMountIdentities(ctx, run, kubeconfig, inventory); err != nil {
+			return err
+		}
+	}
 	if config.UsesRetainedBlob() {
 		if err := prepareRetainedLocalStorage(ctx, run, kubeconfig, inventory, deploymentconfig.BlobStorageClass, "zon-blob-", "blob-storage", hostdirs.HABlobStorageDataDir, config.BlobStorageSize()); err != nil {
 			return err
@@ -35,17 +41,17 @@ func PrepareInfrastructureStorage(ctx context.Context, run cli.Runner, kubeconfi
 	return nil
 }
 
-func (o *Orchestrator) prepareInfrastructureHostDirectories(ctx context.Context, config *deploymentconfig.Config) error {
+func (o *Orchestrator) prepareInfrastructureHostDirectories(ctx context.Context, config *deploymentconfig.Config, unitPath string) error {
 	for _, dir := range hostdirs.RetainedProviderDirs(false, config.UsesRetainedMessaging(), config.UsesRetainedBlob()) {
 		if err := validateLocalVolumeDirectory(dir.Path); err != nil {
 			return err
 		}
 		if dir.Path == hostdirs.HABlobStorageDataDir && config.UsesDistributedBlob() {
-			// A missing dedicated disk must never become a directory on the OS disk.
-			output, err := cli.Exec(ctx, "findmnt", "--noheadings", "--output", "TARGET,FSTYPE", "--target", dir.Path)
-			fields := strings.Fields(output)
-			if err != nil || len(fields) != 2 || fields[0] != dir.Path || fields[1] != "xfs" {
-				return fmt.Errorf("distributed blob storage requires a dedicated XFS mount at %s", dir.Path)
+			if err := k3s.EnsureBlobMountGuard(ctx, cli.Exec, unitPath, dir.Path); err != nil {
+				return err
+			}
+			if err := o.K3s.DaemonReload(); err != nil {
+				return err
 			}
 		}
 		if err := o.EnsureOwnedDir(dir.Path, dir.UID, dir.GID, dir.Mode); err != nil {
@@ -107,7 +113,28 @@ func BrokerRelease(resolved Resolved, config *deploymentconfig.Config, inventory
 
 func WaitBlobProvider(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory) (evidence.Check, error) {
 	if config.UsesRetainedBlob() {
-		return helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready", config.BlobReplicas(len(inventory.Nodes)))
+		want := config.BlobReplicas(len(inventory.Nodes))
+		check, err := helm.WaitStatefulSetReplicas(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready", want)
+		if err != nil || !config.UsesDistributedBlob() {
+			return check, err
+		}
+		// OnDelete prevents Helm from restarting a sequence of storage
+		// members just because they reached quorum readiness. A pending
+		// revision cannot be reported as a completed provider update.
+		out, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "-n", productconfig.InfrastructureNamespace, "get", "statefulset", "blob-storage", "-o", "json")
+		var provider struct {
+			Spec   struct{ UpdateStrategy struct{ Type string } }
+			Status struct {
+				CurrentRevision, UpdateRevision string
+				UpdatedReplicas                 int
+			}
+		}
+		if err != nil || json.Unmarshal([]byte(out), &provider) != nil || provider.Spec.UpdateStrategy.Type != "OnDelete" || provider.Status.CurrentRevision == "" || provider.Status.CurrentRevision != provider.Status.UpdateRevision || provider.Status.UpdatedReplicas != want {
+			check.Status = evidence.StatusFail
+			check.Message = "distributed blob provider has a pending or unverified member revision; explicit redundancy-qualified maintenance is required"
+			return check, fmt.Errorf("%s", check.Message)
+		}
+		return check, nil
 	}
 	return helm.WaitDeploymentAvailable(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready")
 }
@@ -130,7 +157,7 @@ func WaitBrokerProvider(ctx context.Context, run cli.Runner, kubeconfig string, 
 
 // PrepareInfrastructureUpgradeNode prepares only newly enabled local volumes
 // and fences the staged receipt against incompatible future policies.
-func (o *Orchestrator) PrepareInfrastructureUpgradeNode(ctx context.Context, config *deploymentconfig.Config, receiptPath string) error {
+func (o *Orchestrator) PrepareInfrastructureUpgradeNode(ctx context.Context, config *deploymentconfig.Config, receiptPath, unitPath string) error {
 	staged, err := clustertopology.LoadBootstrapState(receiptPath)
 	if err != nil {
 		return err
@@ -158,7 +185,7 @@ func (o *Orchestrator) PrepareInfrastructureUpgradeNode(ctx context.Context, con
 			}
 		}
 	}
-	if err := o.prepareInfrastructureHostDirectories(ctx, config); err != nil {
+	if err := o.prepareInfrastructureHostDirectories(ctx, config, unitPath); err != nil {
 		return err
 	}
 	if merged == previous {
