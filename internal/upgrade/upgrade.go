@@ -1328,7 +1328,7 @@ func (o *Orchestrator) Upgrade(ctx context.Context, source install.Source, opts 
 				checks = append(checks, rollbackChecks...)
 				return nil, checks, failErr
 			}
-			operatorChecks, operatorErr := install.WaitCNPGOperator(ctx, o.HelmRun, opts.KubeconfigPath)
+			operatorChecks, operatorErr := install.WaitCNPGOperator(ctx, o.HelmRun, opts.KubeconfigPath, cnpg.Inventory)
 			checks = append(checks, operatorChecks...)
 			if operatorErr != nil {
 				rollbackChecks, failErr := failUpgrade(operatorErr, rollback)

@@ -1479,7 +1479,7 @@ func (o *Orchestrator) Install(ctx context.Context, source Source, opts Options)
 		}
 		// Do not uninstall the operator during rollback after a database has
 		// been provisioned; the retained local volumes require its lifecycle.
-		operatorChecks, err := WaitCNPGOperator(ctx, o.HelmRun, opts.KubeconfigPath)
+		operatorChecks, err := WaitCNPGOperator(ctx, o.HelmRun, opts.KubeconfigPath, cnpg.Inventory)
 		checks = append(checks, operatorChecks...)
 		if err != nil {
 			return nil, checks, failInstall(err, cleanupOnFailure())

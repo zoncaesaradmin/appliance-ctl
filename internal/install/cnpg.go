@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,8 @@ import (
 const CNPGNamespace = "cnpg-system"
 const CNPGReleaseName = "appliance-cnpg"
 const CNPGClusterName = "platform-postgres-ha"
+const cnpgOperatorDeployment = "cnpg-controller-manager"
+const cnpgLocalAPIPort = "6443"
 const cnpgHAPrimaryLeaseSeconds = 10
 const cnpgHAWALRetrieveRetryInterval = "2s"
 
@@ -188,19 +191,34 @@ func prepareRetainedLocalStorage(ctx context.Context, run cli.Runner, kubeconfig
 
 // CNPGOperatorRelease returns the signed upstream chart with the pinned local
 // image identity. The operator itself is replicated for the multi-node
-// candidate; its leader election handles controller failover.
+// candidate; its leader election handles controller failover. Each controller
+// uses its own server's API so a partitioned server cannot keep renewing the
+// controller lease through a reachable peer's API service endpoint.
 func CNPGOperatorRelease(c *CNPGSelection) (helm.ChartRelease, func(), error) {
 	digest := strings.TrimPrefix(c.OperatorImage, "registry.local/cnpg-operator@")
 	replicas := deploymentconfig.RedundantReplicas(len(c.Inventory.Nodes))
 	values := map[string]any{
-		"fullnameOverride": "cnpg-controller-manager", "replicaCount": replicas,
+		"fullnameOverride": cnpgOperatorDeployment, "replicaCount": replicas,
 		"image":                    map[string]any{"repository": "registry.local/cnpg-operator", "tag": "bundled@" + digest, "pullPolicy": "IfNotPresent"},
 		"containerSecurityContext": map[string]any{"runAsUser": 10031, "runAsGroup": 10031},
 		"podSecurityContext":       map[string]any{"runAsNonRoot": true, "runAsUser": 10031, "runAsGroup": 10031, "fsGroup": 10031, "fsGroupChangePolicy": "OnRootMismatch"},
-
-		"affinity": map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{
-			map[string]any{"labelSelector": map[string]any{"matchLabels": map[string]string{"app.kubernetes.io/name": "cloudnative-pg"}}, "topologyKey": "kubernetes.io/hostname"},
-		}}},
+		"additionalEnv": []any{
+			map[string]any{"name": "KUBERNETES_SERVICE_HOST", "valueFrom": map[string]any{"fieldRef": map[string]string{"fieldPath": "status.hostIP"}}},
+			map[string]string{"name": "KUBERNETES_SERVICE_PORT", "value": cnpgLocalAPIPort},
+		},
+		// Required anti-affinity can fill every eligible node. Roll one
+		// controller at a time without requiring a spare placement slot.
+		"updateStrategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]int{"maxSurge": 0, "maxUnavailable": 1}},
+		"affinity": map[string]any{
+			"nodeAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{"nodeSelectorTerms": []any{
+				map[string]any{"matchExpressions": []any{
+					map[string]any{"key": "kubernetes.io/hostname", "operator": "In", "values": c.Inventory.NodeNames()},
+				}},
+			}}},
+			"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{
+				map[string]any{"labelSelector": map[string]any{"matchLabels": map[string]string{"app.kubernetes.io/name": "cloudnative-pg"}}, "topologyKey": "kubernetes.io/hostname"},
+			}},
+		},
 	}
 	payload, err := json.Marshal(values)
 	if err != nil {
@@ -390,17 +408,117 @@ func EnsureInventoryCoreDNS(ctx context.Context, run cli.Runner, kubeconfig stri
 	return []evidence.Check{check}, nil
 }
 
-func WaitCNPGOperator(ctx context.Context, run cli.Runner, kubeconfig string) ([]evidence.Check, error) {
-	check, err := helm.WaitDeploymentAvailable(ctx, run, kubeconfig, CNPGNamespace, "cnpg-controller-manager", "cnpg-operator-ready")
-	if err != nil {
+func WaitCNPGOperator(ctx context.Context, run cli.Runner, kubeconfig string, inventory clustertopology.Inventory) ([]evidence.Check, error) {
+	check := evidence.Check{ID: "cnpg-operator-ready", Category: "chart", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
+	fail := func(err error) ([]evidence.Check, error) {
+		check.Status, check.Message = evidence.StatusFail, err.Error()
 		return []evidence.Check{check}, err
+	}
+	// Available replicas can still refer to the previous revision during an
+	// upgrade. Wait for the rollout before accepting the new API routing policy.
+	base := []string{"--kubeconfig", kubeconfig, "--namespace", CNPGNamespace}
+	if _, err := run(ctx, "kubectl", append(append([]string{}, base...), "rollout", "status", "deployment/"+cnpgOperatorDeployment, "--timeout=120s")...); err != nil {
+		return fail(fmt.Errorf("CNPG operator rollout: %w", err))
+	}
+	out, err := run(ctx, "kubectl", append(append([]string{}, base...), "get", "pods", "-l", "app.kubernetes.io/name=cloudnative-pg,app.kubernetes.io/instance="+CNPGReleaseName, "-o", "json")...)
+	if err != nil {
+		return fail(fmt.Errorf("CNPG operator pods: %w", err))
+	}
+	if _, err := verifyCNPGLocalAPIPods(out, inventory, "manager", deploymentconfig.RedundantReplicas(len(inventory.Nodes))); err != nil {
+		return fail(err)
 	}
 	for _, crd := range []string{"clusters", "databases", "imagecatalogs"} {
 		if _, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "wait", "--for=condition=Established", "crd/"+crd+".postgresql.cnpg.io", "--timeout=120s"); err != nil {
-			return []evidence.Check{check}, fmt.Errorf("CNPG API %s not established: %w", crd, err)
+			return fail(fmt.Errorf("CNPG API %s not established: %w", crd, err))
 		}
 	}
+	check.Status = evidence.StatusPass
+	check.Message = fmt.Sprintf("CNPG has %d ready controllers on distinct inventory servers using their local authenticated API endpoints", deploymentconfig.RedundantReplicas(len(inventory.Nodes)))
 	return []evidence.Check{check}, nil
+}
+
+// verifyCNPGLocalAPIPods confirms the effective pod revision for both the
+// controller lease owner and each PostgreSQL instance manager.
+func verifyCNPGLocalAPIPods(raw string, inventory clustertopology.Inventory, containerName string, want int) ([]string, error) {
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name              string
+				DeletionTimestamp *time.Time
+			}
+			Spec struct {
+				NodeName    string
+				HostNetwork bool
+				Containers  []struct {
+					Name string
+					Env  []struct {
+						Name, Value string
+						ValueFrom   *struct {
+							FieldRef *struct{ FieldPath string }
+						}
+					}
+				}
+			}
+			Status struct {
+				HostIP     string
+				Conditions []struct{ Type, Status string }
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), &pods); err != nil {
+		return nil, fmt.Errorf("decode CNPG pods: %w", err)
+	}
+	addresses := make(map[string]string, len(inventory.Nodes))
+	for _, node := range inventory.Nodes {
+		addresses[node.Name] = node.Address
+	}
+	seen := make(map[string]bool)
+	var readyPods []string
+	for _, pod := range pods.Items {
+		if pod.Metadata.DeletionTimestamp != nil {
+			continue
+		}
+		address, enrolled := addresses[pod.Spec.NodeName]
+		if !enrolled || seen[pod.Spec.NodeName] || pod.Status.HostIP != address || pod.Spec.HostNetwork {
+			return nil, fmt.Errorf("CNPG pod %s is not on a distinct verified server with the expected local API address", pod.Metadata.Name)
+		}
+		ready := false
+		for _, condition := range pod.Status.Conditions {
+			ready = ready || (condition.Type == "Ready" && condition.Status == "True")
+		}
+		if !ready {
+			return nil, fmt.Errorf("CNPG pod %s is not ready", pod.Metadata.Name)
+		}
+		hostBindings, portBindings := 0, 0
+		for _, container := range pod.Spec.Containers {
+			if container.Name != containerName {
+				continue
+			}
+			for _, env := range container.Env {
+				switch env.Name {
+				case "KUBERNETES_SERVICE_HOST":
+					if env.Value != "" || env.ValueFrom == nil || env.ValueFrom.FieldRef == nil || env.ValueFrom.FieldRef.FieldPath != "status.hostIP" {
+						return nil, fmt.Errorf("CNPG pod %s does not use its host IP for the API", pod.Metadata.Name)
+					}
+					hostBindings++
+				case "KUBERNETES_SERVICE_PORT":
+					if env.Value != cnpgLocalAPIPort || env.ValueFrom != nil {
+						return nil, fmt.Errorf("CNPG pod %s does not use the server API port", pod.Metadata.Name)
+					}
+					portBindings++
+				}
+			}
+		}
+		if hostBindings != 1 || portBindings != 1 {
+			return nil, fmt.Errorf("CNPG pod %s is missing an unambiguous local API binding", pod.Metadata.Name)
+		}
+		seen[pod.Spec.NodeName] = true
+		readyPods = append(readyPods, pod.Metadata.Name)
+	}
+	if len(seen) != want {
+		return nil, fmt.Errorf("CNPG has %d ready %s pods on distinct verified servers, expected %d", len(seen), containerName, want)
+	}
+	return readyPods, nil
 }
 
 func WaitPostgresProvider(ctx context.Context, run cli.Runner, kubeconfig string, resolved Resolved, c *CNPGSelection) (evidence.Check, error) {
@@ -453,68 +571,47 @@ func WaitPostgresProvider(ctx context.Context, run cli.Runner, kubeconfig string
 			return check, err
 		}
 	}
-	out, err := run(waitCtx, "kubectl", append(append([]string{}, base...), "get", "cluster.postgresql.cnpg.io/"+CNPGClusterName, "-o", "json")...)
-	var cluster struct {
-		Spec struct {
-			Instances int `json:"instances"`
-		} `json:"spec"`
-		Status struct {
-			ReadyInstances int    `json:"readyInstances"`
-			CurrentPrimary string `json:"currentPrimary"`
-		} `json:"status"`
-	}
-	if err == nil {
-		err = json.Unmarshal([]byte(out), &cluster)
-	}
-	if err != nil || cluster.Spec.Instances != len(c.Inventory.Nodes) || cluster.Status.ReadyInstances != len(c.Inventory.Nodes) || cluster.Status.CurrentPrimary == "" {
-		check.Status = evidence.StatusFail
-		check.Message = "CNPG instance count or primary does not match the validated inventory"
-		return check, fmt.Errorf("%s", check.Message)
-	}
-	out, err = run(waitCtx, "kubectl", append(append([]string{}, base...), "get", "pods", "-l", "cnpg.io/cluster="+CNPGClusterName+",cnpg.io/podRole=instance", "-o", "json")...)
-	var pods struct {
-		Items []struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-			Spec struct {
-				NodeName string `json:"nodeName"`
-			} `json:"spec"`
+	// Applying the Cluster environment can trigger a rolling reconciliation.
+	// Observe the current primary and every effective ready pod together;
+	// a Ready condition from the previous revision is insufficient.
+	if err := waitRecoveryPolicyReady(waitCtx, func(ctx context.Context) error {
+		out, err := run(ctx, "kubectl", append(append([]string{}, base...), "get", "cluster.postgresql.cnpg.io/"+CNPGClusterName, "-o", "json")...)
+		if err != nil {
+			return err
+		}
+		var cluster struct {
+			Spec   struct{ Instances int }
 			Status struct {
-				Conditions []struct {
-					Type   string `json:"type"`
-					Status string `json:"status"`
-				} `json:"conditions"`
-			} `json:"status"`
-		} `json:"items"`
-	}
-	if err == nil {
-		err = json.Unmarshal([]byte(out), &pods)
-	}
-	nodes := make(map[string]bool)
-	var readyPods []string
-	primaryReady := false
-	if err == nil {
-		for _, pod := range pods.Items {
-			for _, condition := range pod.Status.Conditions {
-				if condition.Type == "Ready" && condition.Status == "True" && c.Inventory.HasNode(pod.Spec.NodeName) {
-					nodes[pod.Spec.NodeName] = true
-					readyPods = append(readyPods, pod.Metadata.Name)
-					primaryReady = primaryReady || pod.Metadata.Name == cluster.Status.CurrentPrimary
-					break
-				}
+				ReadyInstances int
+				CurrentPrimary string
+				Conditions     []struct{ Type, Status string }
 			}
 		}
-	}
-	if len(nodes) != len(c.Inventory.Nodes) || !primaryReady {
-		check.Status = evidence.StatusFail
-		check.Message = "CNPG ready instances are not distributed across the validated inventory"
-		return check, fmt.Errorf("%s", check.Message)
-	}
-	if c.FastRecovery {
-		// A Ready condition can precede the configuration reload. Check the
-		// running PostgreSQL setting on every ready inventory instance.
-		if err := waitRecoveryPolicyReady(waitCtx, func(ctx context.Context) error {
+		if err := json.Unmarshal([]byte(out), &cluster); err != nil {
+			return err
+		}
+		want := len(c.Inventory.Nodes)
+		clusterReady := false
+		for _, condition := range cluster.Status.Conditions {
+			clusterReady = clusterReady || (condition.Type == "Ready" && condition.Status == "True")
+		}
+		if !clusterReady || cluster.Spec.Instances != want || cluster.Status.ReadyInstances != want || cluster.Status.CurrentPrimary == "" {
+			return fmt.Errorf("CNPG instance count or primary does not match the validated inventory")
+		}
+		out, err = run(ctx, "kubectl", append(append([]string{}, base...), "get", "pods", "-l", "cnpg.io/cluster="+CNPGClusterName+",cnpg.io/podRole=instance", "-o", "json")...)
+		if err != nil {
+			return err
+		}
+		readyPods, err := verifyCNPGLocalAPIPods(out, c.Inventory, "postgres", want)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(readyPods, cluster.Status.CurrentPrimary) {
+			return fmt.Errorf("CNPG current primary is not among the verified ready instances")
+		}
+		if c.FastRecovery {
+			// A Ready condition can precede the configuration reload. Check
+			// the running PostgreSQL setting on each effective instance.
 			for _, pod := range readyPods {
 				args := append(append([]string{}, base...), "exec", pod, "-c", "postgres", "--",
 					"env", "PGHOST=/controller/run", "psql", "-U", "postgres", "-d", "postgres", "-qAt", "-c", "SHOW wal_retrieve_retry_interval")
@@ -526,15 +623,15 @@ func WaitPostgresProvider(ctx context.Context, run cli.Runner, kubeconfig string
 					return fmt.Errorf("CNPG instance %s WAL retry interval is %q, expected %s", pod, got, cnpgHAWALRetrieveRetryInterval)
 				}
 			}
-			return nil
-		}); err != nil {
-			check.Status = evidence.StatusFail
-			check.Message = fmt.Sprintf("CNPG WAL retry policy: %v", err)
-			return check, fmt.Errorf("%s", check.Message)
 		}
+		return nil
+	}); err != nil {
+		check.Status = evidence.StatusFail
+		check.Message = fmt.Sprintf("CNPG instance recovery policy: %v", err)
+		return check, fmt.Errorf("%s", check.Message)
 	}
 	check.Status = evidence.StatusPass
-	check.Message = fmt.Sprintf("CNPG has %d ready instances on distinct inventory nodes and a ready primary", cluster.Status.ReadyInstances)
+	check.Message = fmt.Sprintf("CNPG has %d ready instances using their local authenticated API endpoints on distinct inventory nodes and a ready primary", len(c.Inventory.Nodes))
 	return check, nil
 }
 
