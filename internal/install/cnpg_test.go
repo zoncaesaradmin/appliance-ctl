@@ -531,3 +531,67 @@ func TestFreshDeploymentUsesInventoryProviderPolicy(t *testing.T) {
 		t.Fatal("provider membership changes need a verified logical recovery")
 	}
 }
+
+func TestDistributedBlobPlacementOnDelete(t *testing.T) {
+	configuration, err := deploymentconfig.Parse(`{"profile":"cnpg-postgres-v1","availability":"ha","messaging":{"mode":"clustered"},"blob_storage":{"mode":"distributed"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory := cnpgOperatorFixture(3, "", false).Inventory
+	const current = `{"metadata":{"generation":2},"spec":{"replicas":3,"updateStrategy":{"type":"OnDelete"}},"status":{"observedGeneration":2,"replicas":3,"readyReplicas":3,"updatedReplicas":3,"currentRevision":"rev","updateRevision":"rev"}}`
+	for _, scenario := range []struct {
+		name, revision string
+		colocated      bool
+		success        bool
+	}{
+		{"current", current, false, true},
+		{"stale generation", strings.Replace(current, `"observedGeneration":2`, `"observedGeneration":1`, 1), false, false},
+		{"pending member", strings.Replace(current, `"updatedReplicas":3`, `"updatedReplicas":2`, 1), false, false},
+		{"pending revision", strings.Replace(current, `"updateRevision":"rev"`, `"updateRevision":"next"`, 1), false, false},
+		{"unready member", strings.Replace(current, `"readyReplicas":3`, `"readyReplicas":2`, 1), false, false},
+		{"colocated pods", current, true, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			run := func(_ context.Context, _ string, args ...string) (string, error) {
+				command := strings.Join(args, " ")
+				switch {
+				case strings.Contains(command, "rollout status statefulset/blob-storage"):
+					t.Fatal("OnDelete StatefulSets do not support rollout status")
+				case strings.Contains(command, "get statefulset blob-storage -o json") && !strings.Contains(command, "jsonpath"):
+					return scenario.revision, nil
+				case strings.Contains(command, "rollout status"):
+					return "success", nil
+				case strings.Contains(command, "jsonpath={.spec.replicas}"):
+					if strings.Contains(command, "get statefulset") {
+						return "3", nil
+					}
+					return strconv.Itoa(configuration.Replicas(args[len(args)-3])), nil
+				case strings.Contains(command, "get pods"):
+					count := 2
+					if strings.Contains(command, "name=message-broker") || strings.Contains(command, "name=blob-storage") {
+						count = 3
+					}
+					pods := make([]map[string]any, 0, count)
+					for i := 0; i < count; i++ {
+						node := inventory.Nodes[i].Name
+						if scenario.colocated && strings.Contains(command, "name=blob-storage") {
+							node = inventory.Nodes[0].Name
+						}
+						pods = append(pods, map[string]any{
+							"spec":   map[string]any{"nodeName": node},
+							"status": map[string]any{"conditions": []map[string]string{{"type": "Ready", "status": "True"}}},
+						})
+					}
+					out, err := json.Marshal(map[string]any{"items": pods})
+					return string(out), err
+				}
+				t.Fatalf("unexpected command: %s", command)
+				return "", nil
+			}
+			checks, err := VerifyApplicationReplicaPlacement(context.Background(), run, "fixture", configuration, inventory, Resolved{EffectiveProfile: "core"})
+			if (err == nil) != scenario.success || len(checks) == 0 || checks[len(checks)-1].ID != "blob-storage-replica-placement" {
+				t.Fatalf("checks=%+v error=%v", checks, err)
+			}
+		})
+	}
+}

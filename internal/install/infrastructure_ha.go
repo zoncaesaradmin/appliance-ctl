@@ -118,25 +118,48 @@ func WaitBlobProvider(ctx context.Context, run cli.Runner, kubeconfig string, co
 		if err != nil || !config.UsesDistributedBlob() {
 			return check, err
 		}
-		// OnDelete prevents Helm from restarting a sequence of storage
-		// members just because they reached quorum readiness. A pending
-		// revision cannot be reported as a completed provider update.
-		out, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "-n", productconfig.InfrastructureNamespace, "get", "statefulset", "blob-storage", "-o", "json")
-		var provider struct {
-			Spec   struct{ UpdateStrategy struct{ Type string } }
-			Status struct {
-				CurrentRevision, UpdateRevision string
-				UpdatedReplicas                 int
-			}
-		}
-		if err != nil || json.Unmarshal([]byte(out), &provider) != nil || provider.Spec.UpdateStrategy.Type != "OnDelete" || provider.Status.CurrentRevision == "" || provider.Status.CurrentRevision != provider.Status.UpdateRevision || provider.Status.UpdatedReplicas != want {
+		if err := verifyDistributedBlobRevision(ctx, run, kubeconfig, want); err != nil {
 			check.Status = evidence.StatusFail
-			check.Message = "distributed blob provider has a pending or unverified member revision; explicit redundancy-qualified maintenance is required"
-			return check, fmt.Errorf("%s", check.Message)
+			check.Message = err.Error()
+			return check, err
 		}
 		return check, nil
 	}
 	return helm.WaitDeploymentAvailable(ctx, run, kubeconfig, productconfig.InfrastructureNamespace, "blob-storage", "appliance-blob-storage-ready")
+}
+
+// OnDelete protects storage members from automatic sequential restarts.
+// Require the controller to have observed the desired generation and every
+// member to be ready on the desired revision before accepting an update.
+func verifyDistributedBlobRevision(ctx context.Context, run cli.Runner, kubeconfig string, want int) error {
+	out, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "--namespace", productconfig.InfrastructureNamespace, "get", "statefulset", "blob-storage", "-o", "json")
+	if err != nil {
+		return err
+	}
+	var provider struct {
+		Metadata struct{ Generation int64 }
+		Spec     struct {
+			Replicas       int
+			UpdateStrategy struct{ Type string }
+		}
+		Status struct {
+			ObservedGeneration                       int64
+			CurrentRevision, UpdateRevision          string
+			Replicas, ReadyReplicas, UpdatedReplicas int
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &provider); err != nil {
+		return fmt.Errorf("read distributed blob StatefulSet status: %w", err)
+	}
+	if provider.Spec.UpdateStrategy.Type != "OnDelete" ||
+		provider.Metadata.Generation <= 0 ||
+		provider.Status.ObservedGeneration != provider.Metadata.Generation ||
+		provider.Spec.Replicas != want || provider.Status.Replicas != want ||
+		provider.Status.ReadyReplicas != want || provider.Status.UpdatedReplicas != want ||
+		provider.Status.CurrentRevision == "" || provider.Status.CurrentRevision != provider.Status.UpdateRevision {
+		return fmt.Errorf("distributed blob provider has a pending or unverified member revision; explicit redundancy-qualified maintenance is required")
+	}
+	return nil
 }
 
 func WaitBrokerProvider(ctx context.Context, run cli.Runner, kubeconfig string, config *deploymentconfig.Config, inventory clustertopology.Inventory) (evidence.Check, error) {

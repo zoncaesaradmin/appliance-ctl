@@ -304,7 +304,11 @@ func VerifyApplicationReplicaPlacement(ctx context.Context, run cli.Runner, kube
 		check := evidence.Check{ID: workload.name + "-replica-placement", Category: "chart", Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true}
 		verify := func() error {
 			base := []string{"--kubeconfig", kubeconfig, "--namespace", workload.namespace}
-			if _, err := run(ctx, "kubectl", append(append([]string{}, base...), "rollout", "status", workload.kind+"/"+workload.deployment, "--timeout=120s")...); err != nil {
+			if workload.name == "blob-storage" && config.UsesDistributedBlob() {
+				if err := verifyDistributedBlobRevision(ctx, run, kubeconfig, count); err != nil {
+					return err
+				}
+			} else if _, err := run(ctx, "kubectl", append(append([]string{}, base...), "rollout", "status", workload.kind+"/"+workload.deployment, "--timeout=120s")...); err != nil {
 				return err
 			}
 			actual, err := run(ctx, "kubectl", append(append([]string{}, base...), "get", workload.kind, workload.deployment, "-o", "jsonpath={.spec.replicas}")...)
