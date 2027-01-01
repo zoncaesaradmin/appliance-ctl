@@ -294,11 +294,32 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 				return nil, checks, err
 			}
 		}
-		if renewRelease && staged.Phase != clustertopology.PhaseFinalized && staged.Phase != clustertopology.PhaseJoined {
-			staged.ReleaseID = resolved.ReleaseID
-			staged.BundleVersion = resolved.BundleVersion
-			staged.UpdatedAt = time.Now().UTC()
-			if err := clustertopology.SaveBootstrapState(stagePath, *staged); err != nil {
+		// An interrupted first deployment may resume with a rebuilt signed
+		// candidate. Prove its exact image pins on every already-staged
+		// server before any receipt can advance to the new release.
+		if renewRelease && staged.Phase != clustertopology.PhaseFinalized {
+			importer := &images.Importer{Run: o.ImagesRun, Namespace: "k8s.io"}
+			if err := importer.WaitReady(ctx, containerdReadyTimeout, containerdReadyPollInterval); err != nil {
+				return nil, checks, err
+			}
+			preloaded, err := importer.PreloadAll(ctx, append(append([]images.Image{}, resolved.K3sImages...), resolved.FilterOCIImages(resolved.OCIImages)...))
+			checks = append(checks, preloaded.Checks...)
+			if err != nil {
+				return nil, checks, err
+			}
+		}
+		// When a signed fresh-stage retry introduces stricter mount
+		// evidence, every already enrolled server must record it as well.
+		// Do not restart the substrate or modify any retained data.
+		if base.Deployment.UsesDistributedBlob() && staged.Phase != clustertopology.PhaseFinalized {
+			nodeUID, err := waitForEmbeddedEtcdNodeUID(ctx, o.HelmRun, base.KubeconfigPath, base.NodeName)
+			if err != nil {
+				return nil, checks, err
+			}
+			if staged.NodeUID != "" && staged.NodeUID != nodeUID {
+				return nil, checks, errors.New("cluster server stage: enrolled Kubernetes node identity changed")
+			}
+			if err := RecordBlobFilesystemIdentity(ctx, cli.Exec, o.HelmRun, base.KubeconfigPath, base.K3sUnitPath, base.NodeName, nodeUID); err != nil {
 				return nil, checks, err
 			}
 		}
@@ -317,6 +338,14 @@ func (o *Orchestrator) StageEmbeddedEtcd(ctx context.Context, source Source, opt
 		}
 		if err := o.reconcilePeerHostAgent(resolved, base, inventory); err != nil {
 			return nil, checks, err
+		}
+		if renewRelease && staged.Phase != clustertopology.PhaseFinalized && staged.Phase != clustertopology.PhaseJoined {
+			staged.ReleaseID = resolved.ReleaseID
+			staged.BundleVersion = resolved.BundleVersion
+			staged.UpdatedAt = time.Now().UTC()
+			if err := clustertopology.SaveBootstrapState(stagePath, *staged); err != nil {
+				return nil, checks, err
+			}
 		}
 		return staged, checks, nil
 	}

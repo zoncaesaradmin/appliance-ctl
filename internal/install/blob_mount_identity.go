@@ -7,43 +7,54 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/lifecycle"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
 )
 
-const BlobMountIdentityAnnotation = "zonited.io/blob-filesystem-id"
-const BlobMountIdentityConfigMap = "zon-blob-mount-identities"
+const BlobMountIdentityAnnotation = "zonited.io/blob-filesystem-identity"
+const BlobMountIdentityConfigMap = "zon-blob-mount-identities-v2"
+const blobMountMarker = ".zon-blob-filesystem-uuid"
 
-var filesystemIDPattern = regexp.MustCompile(`^[0-9a-f]{1,32}$`)
+var blobFilesystemUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-func validFilesystemID(id string) bool {
-	return filesystemIDPattern.MatchString(id) && strings.Trim(id, "0") != ""
+// RecordBlobFilesystemIdentity binds a verified host filesystem UUID to the
+// enrolled node. Linux device numbers can coincide across machines or change
+// after reboot. A marker on the mounted filesystem allows the unprivileged
+// provider init container to check the expected UUID.
+func RecordBlobFilesystemIdentity(ctx context.Context, hostRun, kubeRun cli.Runner, kubeconfig, unitPath, nodeName, expectedUID string) error {
+	return recordBlobFilesystemIdentity(ctx, hostRun, kubeRun, kubeconfig, unitPath, hostdirs.HABlobStorageDataDir, nodeName, expectedUID)
 }
 
-// RecordBlobFilesystemIdentity binds the host's already verified XFS mount to
-// the actual enrolled Kubernetes node. Linux statfs exposes the same filesystem
-// ID inside a local PV's bind mount. The chart consumes that node-specific ID
-// to reject a missing or incorrect backing disk even while K3s is still active.
-func RecordBlobFilesystemIdentity(ctx context.Context, hostRun, kubeRun cli.Runner, kubeconfig, unitPath, nodeName, expectedUID string) error {
-	if err := k3s.EnsureBlobMountGuard(ctx, hostRun, unitPath, hostdirs.HABlobStorageDataDir); err != nil {
+func recordBlobFilesystemIdentity(ctx context.Context, hostRun, kubeRun cli.Runner, kubeconfig, unitPath, mountPath, nodeName, expectedUID string) error {
+	if err := k3s.EnsureBlobMountGuard(ctx, hostRun, unitPath, mountPath); err != nil {
 		return err
 	}
-	out, err := hostRun(ctx, "stat", "-f", "-c", "%i", hostdirs.HABlobStorageDataDir)
-	id := strings.TrimSpace(out)
-	if err != nil || !validFilesystemID(id) {
-		return errors.New("could not prove the distributed blob filesystem ID")
-	}
-	if err := k3s.EnsureBlobMountGuard(ctx, hostRun, unitPath, hostdirs.HABlobStorageDataDir); err != nil {
+	uuid, err := k3s.BlobMountUUID(ctx, hostRun, mountPath)
+	if err != nil {
 		return err
+	}
+	if err := ensureBlobFilesystemMarker(mountPath, uuid); err != nil {
+		return err
+	}
+	// A mount change between the marker write and enrollment must fail closed.
+	if err := k3s.EnsureBlobMountGuard(ctx, hostRun, unitPath, mountPath); err != nil {
+		return err
+	}
+	actualUUID, err := k3s.BlobMountUUID(ctx, hostRun, mountPath)
+	if err != nil || actualUUID != uuid {
+		return errors.New("distributed blob filesystem changed before recording identity")
 	}
 	base := []string{"--kubeconfig", kubeconfig}
-	out, err = kubeRun(ctx, "kubectl", append(base, "get", "node", nodeName, "-o", "json")...)
+	out, err := kubeRun(ctx, "kubectl", append(base, "get", "node", nodeName, "-o", "json")...)
 	if err != nil {
 		return err
 	}
@@ -57,13 +68,40 @@ func RecordBlobFilesystemIdentity(ctx context.Context, hostRun, kubeRun cli.Runn
 		return errors.New("distributed blob mount identity requires the verified Kubernetes node UID")
 	}
 	if prior := node.Metadata.Annotations[BlobMountIdentityAnnotation]; prior != "" {
-		if prior != id {
+		if prior != uuid {
 			return errors.New("distributed blob filesystem ID differs from the enrolled node; explicit member recovery required")
 		}
 		return nil
 	}
-	_, err = kubeRun(ctx, "kubectl", append(base, "annotate", "node", nodeName, BlobMountIdentityAnnotation+"="+id, "--resource-version="+node.Metadata.ResourceVersion)...)
+	_, err = kubeRun(ctx, "kubectl", append(base, "annotate", "node", nodeName, BlobMountIdentityAnnotation+"="+uuid, "--resource-version="+node.Metadata.ResourceVersion)...)
 	return err
+}
+
+// The marker is installer-owned and immutable across ordinary retries.
+// It is removed only by an explicit storage retirement and recreated after
+// the exact mount has been verified again.
+func ensureBlobFilesystemMarker(mountPath, uuid string) error {
+	path := filepath.Join(mountPath, blobMountMarker)
+	expected := uuid + "\n"
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		if err := lifecycle.WriteFileAtomic(path, []byte(expected), 0o444); err != nil {
+			return err
+		}
+		info, err = os.Lstat(path)
+	}
+	if err != nil {
+		return err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o444 || !ok || int(owner.Uid) != os.Geteuid() {
+		return errors.New("distributed blob filesystem marker is not an installer-owned read-only file")
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || string(body) != expected {
+		return errors.New("distributed blob filesystem marker differs from the retained UUID")
+	}
+	return nil
 }
 
 func prepareBlobMountIdentities(ctx context.Context, run cli.Runner, kubeconfig string, inventory clustertopology.Inventory) error {
@@ -83,11 +121,11 @@ func prepareBlobMountIdentities(ctx context.Context, run cli.Runner, kubeconfig 
 		if json.Unmarshal([]byte(out), &node) != nil || node.Metadata.Name != member.Name || node.Metadata.UID == "" {
 			return errors.New("cannot identify enrolled blob storage node")
 		}
-		id := node.Metadata.Annotations[BlobMountIdentityAnnotation]
-		if !validFilesystemID(id) || seen[id] {
-			return fmt.Errorf("node %s has no distinct verified blob filesystem; complete signed node staging first", member.Name)
+		uuid := node.Metadata.Annotations[BlobMountIdentityAnnotation]
+		if !blobFilesystemUUIDPattern.MatchString(uuid) || seen[uuid] {
+			return fmt.Errorf("node %s has no distinct verified blob filesystem UUID; complete signed node staging first", member.Name)
 		}
-		data[member.Name], seen[id] = id, true
+		data[member.Name], seen[uuid] = uuid, true
 	}
 	ns := productconfig.InfrastructureNamespace
 	out, err := run(ctx, "kubectl", append(base, "-n", ns, "get", "configmap", BlobMountIdentityConfigMap, "--ignore-not-found", "-o", "json")...)
