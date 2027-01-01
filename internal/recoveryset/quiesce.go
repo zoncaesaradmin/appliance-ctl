@@ -148,25 +148,9 @@ func QuiesceApplications(ctx context.Context, run cli.Runner, kubeconfig string,
 	}
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
-		output, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "get", "pods", "-A", "-o", "json")
+		remaining, err := activeApplicationPod(ctx, run, kubeconfig, writerNamespaces)
 		if err != nil {
 			return err
-		}
-		var list struct {
-			Items []struct {
-				Metadata struct{ Namespace, Name string }
-				Status   struct{ Phase string }
-			}
-		}
-		if err := json.Unmarshal([]byte(output), &list); err != nil {
-			return err
-		}
-		remaining := ""
-		for _, pod := range list.Items {
-			if (appNamespace(pod.Metadata.Namespace) || writerNamespaces[pod.Metadata.Namespace]) && pod.Status.Phase != "Succeeded" && pod.Status.Phase != "Failed" {
-				remaining = pod.Metadata.Namespace + "/" + pod.Metadata.Name
-				break
-			}
 		}
 		if remaining == "" {
 			return nil
@@ -180,6 +164,54 @@ func QuiesceApplications(ctx context.Context, run cli.Runner, kubeconfig string,
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// VerifyApplicationFence checks the existing portable backup fence without
+// mutating the cluster. A planned reset may only proceed with no active writers.
+func VerifyApplicationFence(ctx context.Context, run cli.Runner, kubeconfig string) error {
+	scales, err := CaptureApplicationScales(ctx, run, kubeconfig, true)
+	if err != nil {
+		return err
+	}
+	namespaces := map[string]bool{}
+	for _, scale := range scales {
+		if scale.Replicas != 0 {
+			return fmt.Errorf("planned reset found active deployment %s/%s", scale.Namespace, scale.Name)
+		}
+		namespaces[scale.Namespace] = true
+	}
+	active, err := activeApplicationPod(ctx, run, kubeconfig, namespaces)
+	if err != nil {
+		return err
+	}
+	if active != "" {
+		return fmt.Errorf("planned reset found active pod %s", active)
+	}
+	return nil
+}
+
+func activeApplicationPod(ctx context.Context, run cli.Runner, kubeconfig string, writerNamespaces map[string]bool) (string, error) {
+	output, err := run(ctx, "kubectl", "--kubeconfig", kubeconfig, "get", "pods", "-A", "-o", "json")
+	if err != nil {
+		return "", err
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct{ Namespace, Name string }
+			Status   struct{ Phase string }
+		}
+	}
+	if err := json.Unmarshal([]byte(output), &list); err != nil {
+		return "", err
+	}
+	remaining := ""
+	for _, pod := range list.Items {
+		if (appNamespace(pod.Metadata.Namespace) || writerNamespaces[pod.Metadata.Namespace]) && pod.Status.Phase != "Succeeded" && pod.Status.Phase != "Failed" {
+			remaining = pod.Metadata.Namespace + "/" + pod.Metadata.Name
+			break
+		}
+	}
+	return remaining, nil
 }
 
 func ResumeApplications(ctx context.Context, run cli.Runner, kubeconfig string, scales []DeploymentScale) error {

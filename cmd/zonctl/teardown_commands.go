@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/backup"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cloudflared"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/evidence"
@@ -113,6 +115,26 @@ func recoverySetProtectsHost(recovered, installed *state.InstalledState, staged 
 	return false
 }
 
+// plannedResetFence permits a factory reset while the backup writer fence is
+// held only for the verified portable set that created that fence.
+func plannedResetFence(stateDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(stateDir, portableCutoverJournal))
+	if os.IsNotExist(err) {
+		return "", ensureNoRecoveryJournal(stateDir, "ha-backup.json")
+	}
+	if err != nil {
+		return "", err
+	}
+	var id string
+	if json.Unmarshal(data, &id) != nil || id == "" {
+		return "", fmt.Errorf("invalid planned reset fence")
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "ha-backup.json")); err != nil {
+		return "", fmt.Errorf("planned reset writer fence is missing: %w", err)
+	}
+	return id, nil
+}
+
 func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, result commandResult) commandResult {
 	if opts.confirm == "" {
 		return finish(result, "failed", 1, "factory-reset: --confirm <token> is required", nil)
@@ -127,7 +149,7 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 	if err := requireLegacySingleHostLifecycle(opts, installed, "factory-reset"); err != nil {
 		return finish(result, "failed", 1, err.Error(), nil)
 	}
-	if err := ensureNoRecoveryJournal(opts.stateDir, "ha-migration.json", "ha-backup.json", "ha-restore.json"); err != nil {
+	if err := ensureNoRecoveryJournal(opts.stateDir, "ha-migration.json", "ha-restore.json"); err != nil {
 		return finish(result, "failed", 1, "factory-reset: "+err.Error(), nil)
 	}
 
@@ -136,6 +158,10 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 		return finish(result, "failed", 1, "factory-reset: "+err.Error(), nil)
 	}
 	clustered := (staged != nil && staged.InfrastructurePolicy != "") || (installed != nil && installed.Deployment.InfrastructurePolicy() != "")
+	cutoverID, err := plannedResetFence(opts.stateDir)
+	if err != nil {
+		return finish(result, "failed", 1, "factory-reset: "+err.Error(), nil)
+	}
 	var portableDirs []string
 	var fullRecovery bool
 	backupVerified := false
@@ -181,6 +207,9 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 		if err != nil || recovered == nil || set.PlatformVersion != recovered.InstalledVersion || !recoverySetProtectsHost(recovered, installed, staged, fullRecovery) {
 			return finish(result, "failed", 1, "factory-reset: recovery set does not protect this appliance or enrolled server", nil)
 		}
+		if cutoverID != "" && (!fullRecovery || set.ID != cutoverID) {
+			return finish(result, "failed", 1, "factory-reset: planned reset requires the same fenced portable recovery set", nil)
+		}
 		if fullRecovery {
 			if _, err := recoveryset.LoadRuntime(root, set, recovered); err != nil {
 				return finish(result, "failed", 1, "factory-reset: portable runtime verification: "+err.Error(), nil)
@@ -194,6 +223,9 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 			}
 		}
 		backupVerified = true
+	}
+	if cutoverID != "" && !backupVerified {
+		return finish(result, "failed", 1, "factory-reset: planned reset requires the verified fenced recovery set", nil)
 	}
 	if clustered && !fullRecovery {
 		return finish(result, "failed", 1, "factory-reset: clustered infrastructure requires coordinated recovery and volume retirement using a verified portable recovery set", nil)
@@ -214,6 +246,11 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 	}
 
 	if opts.dryRun {
+		if cutoverID != "" {
+			if err := recoveryset.VerifyApplicationFence(ctx, cli.Exec, defaultKubeconfigPath); err != nil {
+				return finish(result, "failed", 1, "factory-reset: "+err.Error(), nil)
+			}
+		}
 		result.Confirmation = &confirmation{Mode: "non-interactive", AcknowledgedDataLoss: true, Token: opts.confirm}
 		data, _ := json.Marshal(map[string]any{"dataLossAcknowledged": true, "backupVerified": backupVerified})
 		return finish(result, "succeeded", 0, "factory-reset: recovery inputs verified (dry run)", data)

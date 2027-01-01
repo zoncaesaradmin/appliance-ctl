@@ -82,8 +82,10 @@ func ensureNoRecoveryJournal(stateDir string, names ...string) error {
 // beginLogicalBackup fences all application writers so the database and
 // provider archives describe the same point in time. The replica receipt
 // remains recoverable if the backup process is interrupted.
+const portableCutoverJournal = "portable-cutover.json"
+
 func resumePendingLogicalBackup(ctx context.Context, opts cliOptions) error {
-	if err := ensureNoRecoveryJournal(opts.stateDir, "ha-migration.json", "ha-restore.json"); err != nil {
+	if err := ensureNoRecoveryJournal(opts.stateDir, "ha-migration.json", "ha-restore.json", portableCutoverJournal); err != nil {
 		return err
 	}
 	path := filepath.Join(opts.stateDir, "ha-backup.json")

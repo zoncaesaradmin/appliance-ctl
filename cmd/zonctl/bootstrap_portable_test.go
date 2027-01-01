@@ -142,6 +142,18 @@ func TestPortableBootstrapAcceptsVerifiedSingleAndClusteredProviders(t *testing.
 			if err != nil || string(bytes) != "logical business rows" {
 				t.Fatal("logical artifact not recovered")
 			}
+			// The clean-reinstall dry run uses the same restore resolver.
+			// A required, enabled asset must be present before reset.
+			resolved.ApplicationIdentityEnabled = true
+			if _, err := resolveBootstrapRecoveryInputs(opts, resolved); err == nil || !strings.Contains(err.Error(), "application identity keys") {
+				t.Fatalf("missing enabled identity asset: %v", err)
+			}
+			resolved.ApplicationIdentityEnabled = false
+			resolved.ReleaseID = "different-signed-release"
+			if _, err := resolveBootstrapRecoveryInputs(opts, resolved); err == nil || !strings.Contains(err.Error(), "original signed release ID") {
+				t.Fatalf("different release accepted: %v", err)
+			}
+
 		})
 	}
 }

@@ -103,7 +103,7 @@ func runClusterFinalize(ctx context.Context, opts cliOptions, txnID string, logg
 	if strings.TrimSpace(opts.bundleDir) == "" || strings.TrimSpace(opts.clusterInventoryPath) == "" {
 		return finish(result, "failed", 2, "cluster-finalize: --bundle-dir and --cluster-inventory are required", nil)
 	}
-	if opts.dryRun {
+	if opts.dryRun && opts.bootstrapMode != string(install.BootstrapRestoreRecoverySet) {
 		return finish(result, "succeeded", 0, "cluster-finalize: verified static inputs; no product deployment in dry-run", nil)
 	}
 	profile := productconfig.SelectApplianceProfile(opts.applianceProfile, "")
@@ -137,6 +137,9 @@ func runClusterFinalize(ctx context.Context, opts cliOptions, txnID string, logg
 	}
 	if recoveryInputs.cleanup != nil {
 		defer recoveryInputs.cleanup()
+	}
+	if opts.dryRun {
+		return finish(result, "succeeded", 0, "cluster-finalize: verified recovery set against the signed restore bundle; no product deployment in dry-run", nil)
 	}
 	if recoveryInputs.channelRuntimePath != "" {
 		opts.channelIntegrationRuntimeFile = recoveryInputs.channelRuntimePath

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,5 +149,15 @@ func TestClusterFinalizeResultAcceptsAPIEndpointList(t *testing.T) {
 	}
 	if err := manifest.Validate(manifest.KindCommandResult, raw); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClusterFinalizeRecoveryDryRunRequiresVerifiedBundle(t *testing.T) {
+	// Fresh finalization dry-runs keep their static semantics. Recovery dry-runs
+	// must resolve the signed source and recovery inputs before reporting success.
+	opts := cliOptions{dryRun: true, bundleDir: filepath.Join(t.TempDir(), "missing-bundle"), clusterInventoryPath: "inventory.json", bootstrapMode: "restore-recovery-set", confirm: "restore-recovery-set"}
+	result := runClusterFinalize(context.Background(), opts, "dry-run", slog.Default(), commandResult{})
+	if result.Status == "succeeded" || result.ExitCode == 0 {
+		t.Fatal("restore dry run accepted an unverified signed bundle")
 	}
 }

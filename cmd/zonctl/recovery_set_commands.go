@@ -278,6 +278,9 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 			return finish(result, "failed", 1, "backup: "+err.Error(), nil)
 		}
 		defer func() {
+			if opts.keepWritersFenced && out.Status == "succeeded" {
+				return // The verified set owns the durable writer fence until reset.
+			}
 			resumeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			if err := recoveryset.ResumeApplications(resumeCtx, cli.Exec, defaultKubeconfigPath, scales); err != nil {
@@ -382,6 +385,11 @@ func runPostgresRecoveryBackup(ctx context.Context, opts cliOptions, installed *
 		}
 	} else if err := recoveryset.Save(root, manifest); err != nil {
 		return finish(result, "failed", 1, "backup: "+err.Error(), nil)
+	}
+	if opts.keepWritersFenced {
+		if err := writeRecoveryJournal(filepath.Join(opts.stateDir, portableCutoverJournal), id); err != nil {
+			return finish(result, "failed", 1, "backup: persist planned reset fence: "+err.Error(), nil)
+		}
 	}
 	data, _ := json.Marshal(map[string]string{"recoverySetId": id, "path": destination, "databaseChecksum": database.SHA256, "configurationRevisionId": revisionID})
 	logger.Info("PostgreSQL recovery set complete", "recoverySetId", id, "path", destination)

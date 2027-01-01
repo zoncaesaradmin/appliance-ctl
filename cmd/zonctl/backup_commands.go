@@ -61,6 +61,9 @@ func usesPostgresControlPlane(installed *state.InstalledState, nodeName string) 
 const postgresLegacyRestoreUnsupported = "legacy K3s-directory restore cannot restore PostgreSQL; use a clean install with --bootstrap-mode restore-recovery-set and --recovery-set"
 
 func runBackup(ctx context.Context, opts cliOptions, logger *slog.Logger, result commandResult) commandResult {
+	if opts.keepWritersFenced && !opts.portableRecovery {
+		return finish(result, "failed", 1, "backup: --keep-writers-fenced requires --portable-recovery", nil)
+	}
 	installed, err := state.Load(installedStatePath(opts.stateDir))
 	if err != nil {
 		logger.Error("failed to load installed-state", "error", err)

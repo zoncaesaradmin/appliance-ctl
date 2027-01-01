@@ -60,3 +60,34 @@ func TestResumeApplicationsAttemptsAllDeployments(t *testing.T) {
 		t.Fatalf("resume did not attempt all deployments: %v, %v", commands, err)
 	}
 }
+
+func TestVerifyApplicationFenceRequiresZeroReplicasAndNoWriters(t *testing.T) {
+	for _, tc := range []struct {
+		name, replicas, pods string
+		wantErr              bool
+	}{
+		{"fenced", "0", `{"items":[]}`, false},
+		{"resumed", "1", `{"items":[]}`, true},
+		{"pod still running", "0", `{"items":[{"metadata":{"name":"writer","namespace":"ace-control","ownerReferences":[{"kind":"ReplicaSet"}]},"status":{"phase":"Running"}}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(_ context.Context, _ string, args ...string) (string, error) {
+				command := strings.Join(args, " ")
+				switch {
+				case strings.Contains(command, "get hpa,cronjobs,statefulsets,daemonsets,jobs"):
+					return `{"items":[]}`, nil
+				case strings.Contains(command, "get deployments"):
+					return `{"items":[{"metadata":{"name":"controlplane","namespace":"ace-control","annotations":{"meta.helm.sh/release-name":"appliance","meta.helm.sh/release-namespace":"ace-control"}},"spec":{"replicas":` + tc.replicas + `}}]}`, nil
+				case strings.Contains(command, "get pods"):
+					return tc.pods, nil
+				default:
+					t.Fatalf("unexpected or mutating command: %s", command)
+					return "", nil
+				}
+			}
+			if err := VerifyApplicationFence(context.Background(), run, "fixture"); (err != nil) != tc.wantErr {
+				t.Fatalf("VerifyApplicationFence: %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}

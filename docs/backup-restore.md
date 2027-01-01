@@ -59,6 +59,14 @@ original server token. Application configuration is included in the database.
 For an additional independent configuration archive, supply `--configuration-endpoint` and `--configuration-token-file` as in
 configuration export above.
 
+For a planned reset, add `--keep-writers-fenced` to the portable backup.
+After successful verification the writer fence remains journaled and only the
+matching portable recovery set can authorize a factory reset. Failed backups
+resume their recorded replica counts. The release runner's
+`--clean-reinstall-preserve-data` workflow manages this option, independent
+copies, per-server dry runs and signed restore automatically. Ordinary backups
+resume application writers after capture.
+
 Keep a copy of the enrolled source inventory JSON (the release runner generates
 `/tmp/appliance-embedded-etcd-inventory-<version>.json` on the bootstrap host).
 Store the entire recovery-set directory, original signed release packs and

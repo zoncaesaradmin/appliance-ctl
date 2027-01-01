@@ -108,6 +108,7 @@ type cliOptions struct {
 	preparedConfigurationArchive  string
 	recoveryDataOnly              bool
 	portableRecovery              bool
+	keepWritersFenced             bool
 	channelIntegrationRuntimeFile string
 	cloudflareTunnelTokenFile     string
 	authServiceOTPDeliveryMode    string
@@ -261,6 +262,7 @@ func run(args []string) int {
 	preparedConfigurationArchive := fs.String("prepared-configuration-archive", "", "internal: sealed configuration archive supplied by the host-agent backup operation")
 	recoveryDataOnly := fs.Bool("recovery-data-only", false, "internal: create a clean-reinstall recovery set without the separate configuration archive")
 	portableRecovery := fs.Bool("portable-recovery", false, "create an encrypted full-appliance recovery set for fresh inventory recovery; requires --configuration-archive-key-file")
+	keepWritersFenced := fs.Bool("keep-writers-fenced", false, "portable backup for planned reset: keep applications stopped after a verified backup")
 	channelIntegrationRuntimeFile := fs.String("channel-integration-runtime-file", "", "protected JSON runtime descriptor for the channel-integrations capability")
 	cloudflareTunnelTokenFile := fs.String("cloudflare-tunnel-token-file", "", "protected Cloudflare Tunnel token file for local LAN installs; omit for cloud installs")
 	deploymentConfig := fs.String("deployment-config", "", "non-secret deployment policy as JSON; omit to preserve current defaults")
@@ -344,6 +346,7 @@ func run(args []string) int {
 		preparedConfigurationArchive:  *preparedConfigurationArchive,
 		recoveryDataOnly:              *recoveryDataOnly,
 		portableRecovery:              *portableRecovery,
+		keepWritersFenced:             *keepWritersFenced,
 		channelIntegrationRuntimeFile: *channelIntegrationRuntimeFile,
 		cloudflareTunnelTokenFile:     *cloudflareTunnelTokenFile,
 		authServiceOTPDeliveryMode:    *authServiceOTPDeliveryMode,
