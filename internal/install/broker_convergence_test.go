@@ -12,6 +12,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/clustertopology"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/deploymentconfig"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/images"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/recoveryset"
 )
 
 func TestBrokerReleaseSelectsSignedRecoveryImage(t *testing.T) {
@@ -71,7 +72,7 @@ func TestBrokerReplicationGateRejectsReadyButStaleMember(t *testing.T) {
 			ready := !stale
 			return fmt.Sprintf(`{"server_id":"test","meta_cluster":{"leader":"message-broker-0","cluster_size":3,"replicas":[{"name":"message-broker-1","current":%t},{"name":"message-broker-2","current":true}]}}`, ready), nil
 		}
-		err := brokerReplicationCurrent(context.Background(), run, "kubeconfig", 3)
+		err := recoveryset.BrokerReplicationCurrent(context.Background(), run, "kubeconfig", 3)
 		if (err != nil) != stale {
 			t.Fatalf("stale=%t err=%v", stale, err)
 		}
@@ -79,7 +80,23 @@ func TestBrokerReplicationGateRejectsReadyButStaleMember(t *testing.T) {
 			t.Fatalf("checked %d requests instead of all replicas", calls)
 		}
 	}
-	if err := brokerReplicationCurrent(context.Background(), nil, "kubeconfig", 1); err != nil {
+	if err := recoveryset.BrokerReplicationCurrent(context.Background(), nil, "kubeconfig", 1); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBrokerReplicationGateRejectsUnhealthyMonitor(t *testing.T) {
+	run := func(_ context.Context, _ string, args ...string) (string, error) {
+		if args[5] == "message-broker-1" && strings.HasSuffix(args[len(args)-1], "/healthz") {
+			return "", fmt.Errorf("HTTP 503: monitor goroutine not running")
+		}
+		if strings.HasSuffix(args[len(args)-1], "/healthz") {
+			return `{"status":"ok"}`, nil
+		}
+		return `{"server_id":"test","meta_cluster":{"leader":"message-broker-0","cluster_size":3,"replicas":[{"name":"message-broker-1","current":true},{"name":"message-broker-2","current":true}]}}`, nil
+	}
+	err := recoveryset.BrokerReplicationCurrent(t.Context(), run, "kubeconfig", 3)
+	if err == nil || !strings.Contains(err.Error(), "JetStream full health on message-broker-1") {
+		t.Fatalf("expected the restored broker health gate to reject HTTP 503, got %v", err)
 	}
 }

@@ -166,6 +166,7 @@ func (k KubernetesInfrastructure) Restore(ctx context.Context, root string, blob
 		if err := k.withMessaging(ctx, func(nc *nats.Conn) error { return RestoreMessaging(ctx, nc, root, replicas) }); err != nil {
 			return err
 		}
+		return WaitBrokerReplicationCurrent(ctx, cli.Exec, k.Kubeconfig, replicas)
 	}
 	return nil
 }
@@ -199,6 +200,7 @@ func (k KubernetesInfrastructure) Replace(ctx context.Context, root string, mani
 		}); err != nil {
 			return err
 		}
+		return WaitBrokerReplicationCurrent(ctx, cli.Exec, k.Kubeconfig, replicas)
 	}
 	return nil
 }

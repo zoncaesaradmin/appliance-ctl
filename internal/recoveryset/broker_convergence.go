@@ -1,9 +1,10 @@
-package install
+package recoveryset
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/cli"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
@@ -24,10 +25,10 @@ type brokerAsset struct {
 	Consumers []brokerAsset `json:"consumer_detail"`
 }
 
-// brokerReplicationCurrent is a read-only gate before another server can be
-// restarted. The pinned Alpine broker contains BusyBox wget, letting zonctl
+// BrokerReplicationCurrent verifies full health and authoritative group
+// replication after recovery and before another server can be restarted. The pinned Alpine broker contains BusyBox wget, letting zonctl
 // read its monitor on loopback without opening the monitor to other workloads.
-func brokerReplicationCurrent(ctx context.Context, run cli.Runner, kubeconfig string, replicas int) error {
+func BrokerReplicationCurrent(ctx context.Context, run cli.Runner, kubeconfig string, replicas int) error {
 	if replicas <= 1 {
 		return nil
 	}
@@ -121,4 +122,25 @@ func brokerReplicationCurrent(ctx context.Context, run cli.Runner, kubeconfig st
 		}
 	}
 	return nil
+}
+
+// WaitBrokerReplicationCurrent waits for clustered broker readiness and full
+// stream/consumer health. A restored snapshot must pass this gate before
+// callers can resume application writers or commit recovery completion.
+func WaitBrokerReplicationCurrent(ctx context.Context, run cli.Runner, kubeconfig string, replicas int) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	for {
+		attempt, stop := context.WithTimeout(ctx, 15*time.Second)
+		err := BrokerReplicationCurrent(attempt, run, kubeconfig, replicas)
+		stop()
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("JetStream inventory did not converge: %w", err)
+		case <-time.After(2 * time.Second):
+		}
+	}
 }

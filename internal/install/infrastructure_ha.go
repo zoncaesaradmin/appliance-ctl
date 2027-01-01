@@ -18,6 +18,7 @@ import (
 	"github.com/zoncaesaradmin/appliance-ctl/internal/hostdirs"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/k3s"
 	"github.com/zoncaesaradmin/appliance-ctl/internal/productconfig"
+	"github.com/zoncaesaradmin/appliance-ctl/internal/recoveryset"
 )
 
 // PrepareInfrastructureStorage provisions one retained volume on each enrolled
@@ -168,7 +169,7 @@ func WaitBrokerProvider(ctx context.Context, run cli.Runner, kubeconfig string, 
 	if err != nil || !config.UsesClusteredMessaging() {
 		return check, err
 	}
-	err = waitRecoveryPolicyReady(ctx, func(ctx context.Context) error { return brokerReplicationCurrent(ctx, run, kubeconfig, replicas) })
+	err = recoveryset.WaitBrokerReplicationCurrent(ctx, run, kubeconfig, replicas)
 	if err != nil {
 		check.Status = evidence.StatusFail
 		check.Message = err.Error()

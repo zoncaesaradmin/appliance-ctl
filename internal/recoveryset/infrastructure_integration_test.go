@@ -61,6 +61,90 @@ func startLocal(t *testing.T, binary string, env []string, args ...string) *exec
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	return cmd
 }
+func waitNativeBrokerHealth(t *testing.T, monitors []int) {
+	t.Helper()
+	client := &http.Client{Timeout: 2 * time.Second}
+	run := func(ctx context.Context, _ string, args ...string) (string, error) {
+		var index int
+		if _, err := fmt.Sscanf(args[5], "message-broker-%d", &index); err != nil || index < 0 || index >= len(monitors) {
+			return "", fmt.Errorf("invalid broker monitor request")
+		}
+		path := strings.TrimPrefix(args[len(args)-1], "http://127.0.0.1:8222")
+		request, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://127.0.0.1:%d%s", monitors[index], path), nil)
+		if err != nil {
+			return "", err
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			return "", err
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			return "", err
+		}
+		if response.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("HTTP %d: %s", response.StatusCode, body)
+		}
+		return string(body), nil
+	}
+	waitLocal(t, func() error {
+		return BrokerReplicationCurrent(t.Context(), run, "fixture", len(monitors))
+	})
+}
+
+type nativeBrokerCluster struct {
+	members  [3]*exec.Cmd
+	configs  [3]string
+	monitors [3]int
+	conn     *nats.Conn
+}
+
+func startNativeBrokerCluster(t *testing.T, binary, root string) *nativeBrokerCluster {
+	t.Helper()
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var clients, routes, monitors [3]int
+	cluster := &nativeBrokerCluster{}
+	for i := range clients {
+		clients[i], routes[i], monitors[i] = localPort(t), localPort(t), localPort(t)
+	}
+	var routeURLs []string
+	for _, p := range routes {
+		routeURLs = append(routeURLs, fmt.Sprintf("nats://127.0.0.1:%d", p))
+	}
+	for i := range clients {
+		config := fmt.Sprintf("server_name: message-broker-%d\nport: %d\nhttp: 127.0.0.1:%d\njetstream {store_dir: %q}\ncluster {name: test, listen: 127.0.0.1:%d, routes: [%s]}\n", i, clients[i], monitors[i], filepath.Join(root, fmt.Sprintf("node%d", i)), routes[i], strings.Join(routeURLs, ","))
+		path := filepath.Join(root, fmt.Sprintf("node%d.conf", i))
+		if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cluster.configs[i] = path
+		cluster.members[i] = startLocal(t, binary, nil, "-c", path)
+	}
+	var target *nats.Conn
+	waitLocal(t, func() error {
+		var err error
+		var endpoints []string
+		for _, port := range clients {
+			endpoints = append(endpoints, fmt.Sprintf("nats://127.0.0.1:%d", port))
+		}
+		target, err = nats.Connect(strings.Join(endpoints, ","), nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond))
+		return err
+	})
+	t.Cleanup(target.Close)
+	targetJS, err := target.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitLocal(t, func() error { _, err := targetJS.AccountInfo(); return err })
+	waitNativeBrokerHealth(t, monitors[:])
+	cluster.monitors = monitors
+	cluster.conn = target
+	return cluster
+}
+
 func TestNativeJetStreamMigration(t *testing.T) {
 	binary := os.Getenv("ZON_TEST_NATS_SERVER")
 	if binary == "" {
@@ -68,8 +152,12 @@ func TestNativeJetStreamMigration(t *testing.T) {
 	}
 	ctx := context.Background()
 	root := t.TempDir()
+	sourceBinary := os.Getenv("ZON_TEST_NATS_SOURCE_SERVER")
+	if sourceBinary == "" {
+		sourceBinary = binary
+	}
 	oldPort := localPort(t)
-	startLocal(t, binary, nil, "-a", "127.0.0.1", "-p", fmt.Sprint(oldPort), "-js", "-sd", filepath.Join(root, "old"))
+	startLocal(t, sourceBinary, nil, "-a", "127.0.0.1", "-p", fmt.Sprint(oldPort), "-js", "-sd", filepath.Join(root, "old"))
 	var old *nats.Conn
 	waitLocal(t, func() error {
 		var err error
@@ -133,44 +221,18 @@ func TestNativeJetStreamMigration(t *testing.T) {
 	if err != nil || singletonConsumer.AckFloor.Stream != 1 {
 		t.Fatalf("singleton durable state: %+v, %v", singletonConsumer, err)
 	}
-	var clients, routes [3]int
-	var natsMembers [3]*exec.Cmd
-	var natsConfigs [3]string
-	for i := range clients {
-		clients[i], routes[i] = localPort(t), localPort(t)
-	}
-	var routeURLs []string
-	for _, p := range routes {
-		routeURLs = append(routeURLs, fmt.Sprintf("nats://127.0.0.1:%d", p))
-	}
-	for i := range clients {
-		config := fmt.Sprintf("server_name: node%d\nport: %d\njetstream {store_dir: %q}\ncluster {name: test, listen: 127.0.0.1:%d, routes: [%s]}\n", i, clients[i], filepath.Join(root, fmt.Sprintf("node%d", i)), routes[i], strings.Join(routeURLs, ","))
-		path := filepath.Join(root, fmt.Sprintf("node%d.conf", i))
-		if err := os.WriteFile(path, []byte(config), 0600); err != nil {
-			t.Fatal(err)
-		}
-		natsConfigs[i] = path
-		natsMembers[i] = startLocal(t, binary, nil, "-c", path)
-	}
-	var target *nats.Conn
-	waitLocal(t, func() error {
-		var err error
-		var endpoints []string
-		for _, port := range clients {
-			endpoints = append(endpoints, fmt.Sprintf("nats://127.0.0.1:%d", port))
-		}
-		target, err = nats.Connect(strings.Join(endpoints, ","), nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond))
-		return err
-	})
-	defer target.Close()
+	cluster := startNativeBrokerCluster(t, binary, root)
+	target := cluster.conn
 	targetJS, err := target.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitLocal(t, func() error { _, err := targetJS.AccountInfo(); return err })
 	if err := RestoreMessaging(ctx, target, backup, 3); err != nil {
 		t.Fatal(err)
 	}
+	// Native restore can report current Raft peers while the broker health
+	// endpoint rejects the restored stream. Check each member before any restart.
+	waitNativeBrokerHealth(t, cluster.monitors[:])
 	if err := RestoreMessaging(ctx, target, backup, 3); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -202,24 +264,24 @@ func TestNativeJetStreamMigration(t *testing.T) {
 	if check.Cluster == nil {
 		t.Fatal("missing stream cluster")
 	}
-	if _, err := fmt.Sscanf(check.Cluster.Leader, "node%d", &leader); err != nil || leader < 0 || leader >= len(natsMembers) {
+	if _, err := fmt.Sscanf(check.Cluster.Leader, "message-broker-%d", &leader); err != nil || leader < 0 || leader >= len(cluster.members) {
 		t.Fatalf("invalid leader %s", check.Cluster.Leader)
 	}
 	expected := []string{}
-	for i := 0; i < len(natsMembers); i++ {
-		member := (leader + i) % len(natsMembers)
+	for i := 0; i < len(cluster.members); i++ {
+		member := (leader + i) % len(cluster.members)
 		t.Logf("NATS member %d stopped", member)
-		if err := natsMembers[member].Process.Kill(); err != nil {
+		if err := cluster.members[member].Process.Kill(); err != nil {
 			t.Fatal(err)
 		}
-		_ = natsMembers[member].Wait()
+		_ = cluster.members[member].Wait()
 		value := fmt.Sprintf("acknowledged-while-member-%d-offline", member)
 		waitLocal(t, func() error {
 			info, err := targetJS.StreamInfo("recovery_failover")
 			if err != nil {
 				return err
 			}
-			if info.Cluster == nil || info.Cluster.Leader == "" || info.Cluster.Leader == fmt.Sprintf("node%d", member) {
+			if info.Cluster == nil || info.Cluster.Leader == "" || info.Cluster.Leader == fmt.Sprintf("message-broker-%d", member) {
 				return fmt.Errorf("stream has not elected a surviving leader")
 			}
 			_, err = targetJS.Publish("recovery.member.write", []byte(value), nats.MsgId(value))
@@ -232,7 +294,7 @@ func TestNativeJetStreamMigration(t *testing.T) {
 				t.Fatalf("acknowledged message %d lost: %v", index+1, err)
 			}
 		}
-		natsMembers[member] = startLocal(t, binary, nil, "-c", natsConfigs[member])
+		cluster.members[member] = startLocal(t, binary, nil, "-c", cluster.configs[member])
 		waitLocal(t, func() error {
 			info, err := targetJS.StreamInfo("recovery_failover")
 			if err != nil {
@@ -248,6 +310,7 @@ func TestNativeJetStreamMigration(t *testing.T) {
 			}
 			return nil
 		})
+		waitNativeBrokerHealth(t, cluster.monitors[:])
 		t.Logf("NATS member %d rejoined; %d acknowledged messages present", member, len(expected))
 	}
 	// Export from the three-server provider and recover the same durable state
@@ -256,6 +319,17 @@ func TestNativeJetStreamMigration(t *testing.T) {
 	if err := os.Mkdir(reverse, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// Wait for the complete stream inventory after the final leader election.
+	waitLocal(t, func() error {
+		names, err := streamNames(ctx, target, "$JS.API.STREAM.NAMES", "streams")
+		if err != nil {
+			return err
+		}
+		if len(names) != 2 {
+			return fmt.Errorf("stream inventory is incomplete: %v", names)
+		}
+		return nil
+	})
 	if _, err := ExportMessaging(ctx, target, reverse); err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +351,129 @@ func TestNativeJetStreamMigration(t *testing.T) {
 		message, err := js.GetMsg("recovery_failover", uint64(index+1))
 		if err != nil || string(message.Data) != value {
 			t.Fatalf("reverse recovery lost acknowledged failover message %d: %v", index+1, err)
+		}
+	}
+}
+
+// Qualify the provider image transition on retained data, and the portable
+// restore of an existing three-member provider (including an explicitly
+// replicated durable consumer and the application's key/value stream).
+func TestNativeJetStreamVersionRollout(t *testing.T) {
+	binary := os.Getenv("ZON_TEST_NATS_SERVER")
+	previous := os.Getenv("ZON_TEST_NATS_SOURCE_SERVER")
+	if binary == "" || previous == "" {
+		t.Skip("set ZON_TEST_NATS_SERVER and ZON_TEST_NATS_SOURCE_SERVER to the candidate and previous binaries")
+	}
+	ctx := t.Context()
+	source := startNativeBrokerCluster(t, previous, filepath.Join(t.TempDir(), "source"))
+	js, err := source.conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = js.AddStream(&nats.StreamConfig{Name: "identity", Subjects: []string{"event.identity.>"}, Storage: nats.FileStorage, Replicas: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"consumed", "pending"} {
+		if _, err := js.Publish("event.identity.test", []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = js.AddConsumer("identity", &nats.ConsumerConfig{Durable: "workers", FilterSubject: "event.identity.test", AckPolicy: nats.AckExplicitPolicy, Replicas: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("event.identity.test", "workers", nats.Bind("identity", "workers"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := sub.Fetch(1, nats.MaxWait(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := messages[0].AckSync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.Unsubscribe(); err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "channel-delivery", Storage: nats.FileStorage, Replicas: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put("delivery", []byte("recorded")); err != nil {
+		t.Fatal(err)
+	}
+	waitNativeBrokerHealth(t, source.monitors[:])
+	backup := t.TempDir()
+	if _, err := ExportMessaging(ctx, source.conn, backup); err != nil {
+		t.Fatal(err)
+	}
+	var manifest messagingManifest
+	if err := loadLogicalManifest(backup, MessagingManifestPath, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Streams) != 2 {
+		t.Fatalf("expected two recovered streams, found %d", len(manifest.Streams))
+	}
+	check := func(cluster *nativeBrokerCluster) {
+		t.Helper()
+		waitNativeBrokerHealth(t, cluster.monitors[:])
+		client, err := cluster.conn.JetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stream := range manifest.Streams {
+			if err := verifyRestoredStream(ctx, client, stream, 3); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for seq, value := range []string{"consumed", "pending"} {
+			msg, err := client.GetMsg("identity", uint64(seq+1))
+			if err != nil || string(msg.Data) != value {
+				t.Fatalf("retained identity message %d lost: %v", seq+1, err)
+			}
+		}
+		bucket, err := client.KeyValue("channel-delivery")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := bucket.Get("delivery")
+		if err != nil || string(entry.Value()) != "recorded" {
+			t.Fatalf("retained key/value record lost: %v", err)
+		}
+	}
+	destination := startNativeBrokerCluster(t, binary, filepath.Join(t.TempDir(), "destination"))
+	if err := RestoreMessaging(ctx, destination.conn, backup, 3); err != nil {
+		t.Fatal(err)
+	}
+	check(destination)
+	if err := RestoreMessaging(ctx, destination.conn, backup, 3); err != nil {
+		t.Fatal(err)
+	}
+	check(destination)
+	// Restart each destination member without discarding its store. Multiple
+	// recent server releases pass health immediately after restore but lose
+	// the restored stream after metadata leadership moves.
+	for i := range destination.members {
+		if err := destination.members[i].Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = destination.members[i].Wait()
+		destination.members[i] = startLocal(t, binary, nil, "-c", destination.configs[i])
+		check(destination)
+	}
+	// Upgrade and roll back the previously installed provider one member at a
+	// time, retaining the on-disk state and checking full health at each step.
+	for _, version := range []string{binary, previous} {
+		for i := range source.members {
+			if err := source.members[i].Process.Signal(os.Interrupt); err != nil {
+				t.Fatal(err)
+			}
+			_ = source.members[i].Wait()
+			source.members[i] = startLocal(t, version, nil, "-c", source.configs[i])
+			check(source)
+			t.Logf("version rollout member %d healthy using %s", i, filepath.Base(filepath.Dir(version)))
 		}
 	}
 }

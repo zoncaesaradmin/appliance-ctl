@@ -264,7 +264,7 @@ func currentProvidersReady(ctx context.Context, run cli.Runner, kubeconfig strin
 			return fmt.Errorf("stateful provider %s has not converged", provider.Metadata.Name)
 		}
 		if provider.Metadata.Name == "message-broker" {
-			if err := brokerReplicationCurrent(ctx, run, kubeconfig, provider.Spec.Replicas); err != nil {
+			if err := recoveryset.BrokerReplicationCurrent(ctx, run, kubeconfig, provider.Spec.Replicas); err != nil {
 				return err
 			}
 		}
