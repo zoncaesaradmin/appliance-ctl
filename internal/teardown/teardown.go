@@ -159,11 +159,11 @@ func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPa
 		return nil, fmt.Errorf("teardown: factory-reset requires a recent verified backup or an explicit data-loss override")
 	}
 
-	// Only the caller's verified portable recovery contract authorizes
-	// wiping the contents of separate provider mounts. Keep their root and
-	// filesystem so the signed profile can bind the same storage again.
+	// The caller selects retired provider paths from either a verified
+	// portable recovery contract or an explicitly authorized standalone
+	// data-discard reset. Keep the root and filesystem for the next install.
 	for _, dir := range portableDataDirs {
-		if !recentBackupVerified || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == string(filepath.Separator) {
+		if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == string(filepath.Separator) {
 			return nil, fmt.Errorf("teardown: invalid portable recovery retirement path")
 		}
 		info, err := os.Lstat(dir)
@@ -192,7 +192,13 @@ func FactoryReset(ctx context.Context, ops k3s.Ops, unitName, stateDir, binaryPa
 				return checks, fmt.Errorf("teardown: retire recovered volume %s: %w", dir, err)
 			}
 		}
-		checks = append(checks, evidence.Check{ID: "teardown-retire-recovered-" + filepath.Base(dir), Category: "backup-restore", Status: evidence.StatusPass, Message: "verified recovery storage retired: " + dir, Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
+		id := "teardown-retire-recovered-" + filepath.Base(dir)
+		message := "verified recovery storage retired: " + dir
+		if !recentBackupVerified {
+			id = "teardown-retire-discarded-" + filepath.Base(dir)
+			message = "explicitly discarded retained storage: " + dir
+		}
+		checks = append(checks, evidence.Check{ID: id, Category: "backup-restore", Status: evidence.StatusPass, Message: message, Timestamp: time.Now().UTC(), Idempotent: true, SecretsRedacted: true})
 	}
 
 	if err := os.RemoveAll(dataDir); err != nil {

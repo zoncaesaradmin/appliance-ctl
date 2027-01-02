@@ -346,6 +346,27 @@ func TestFactoryReset_WipesDataWithExplicitOverride(t *testing.T) {
 	}
 }
 
+func TestFactoryReset_RetiresExplicitlyDiscardedVolumes(t *testing.T) {
+	f := setupInstalledFiles(t)
+	fake := &fakeK3s{}
+	retained := t.TempDir()
+	data := filepath.Join(retained, "provider-data")
+	if err := os.WriteFile(data, []byte("old provider data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := teardown.FactoryReset(context.Background(), fake.ops(), "k3s.service", f.stateDir, f.binaryPath, f.configPath, f.registriesPath, f.unitPath, f.kubectlSymlinkPath, filepath.Join(f.stateDir, "cni", "networks", "cbr0"), []string{"cni0", "flannel.1"}, f.dataDir, f.controlPlaneDatabaseDir, f.metadataBundlesDir, f.inferenceModelsDir, f.zonctlRealPath, f.zonctlLauncherPath, false, true, retained)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(retained)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("retired directory root must survive empty: %v %v", entries, err)
+	}
+	if _, err := os.Stat(f.workspaceFilePath); err != nil {
+		t.Fatal("workspace data should remain")
+	}
+}
+
 func TestFactoryReset_RemovesZonctlBinaries(t *testing.T) {
 	f := setupInstalledFiles(t)
 	fake := &fakeK3s{}

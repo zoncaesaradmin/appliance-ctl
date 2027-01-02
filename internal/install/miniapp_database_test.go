@@ -54,7 +54,7 @@ func TestMiniAppDatabaseProvisioning(t *testing.T) {
 	}
 	for _, cnpg := range []bool{false, true} {
 		sourceCNPG = cnpg
-		if err := ProvisionMiniAppDatabases(t.Context(), run, input, "fixture", miniapp.Catalog{Apps: []miniapp.App{app, other}}, cnpg); err != nil {
+		if err := ProvisionMiniAppDatabases(context.Background(), run, input, "fixture", miniapp.Catalog{Apps: []miniapp.App{app, other}}, cnpg); err != nil {
 			t.Fatal(err)
 		}
 	}

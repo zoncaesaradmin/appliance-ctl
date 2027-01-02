@@ -35,7 +35,7 @@ func TestEnsureTraefikServiceLBRecyclesFormerPodCIDR(t *testing.T) {
 			return "", nil
 		}
 	}
-	if err := helm.EnsureTraefikServiceLB(t.Context(), run, "/tmp/kubeconfig", []string{"node-a"}); err != nil || !deleted {
+	if err := helm.EnsureTraefikServiceLB(context.Background(), run, "/tmp/kubeconfig", []string{"node-a"}); err != nil || !deleted {
 		t.Fatalf("stale ServiceLB was not repaired: deleted=%t err=%v", deleted, err)
 	}
 }

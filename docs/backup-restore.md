@@ -178,6 +178,14 @@ the same command without `--dry-run` on each enrolled server. The portable reset
 retires the verified provider data while retaining prepared storage mountpoints.
 Use the normal fresh inventory recovery workflow to restore the saved data.
 
+For a completed single-server embedded-etcd appliance with standalone retained
+providers, the explicit `--confirm clean-reinstall-discard-data
+--acknowledge-data-loss --force-data-loss` reset also supports retiring the local
+provider contents. The reset checks the installed and staged receipts and
+directory ownership before stopping the appliance. Retired storage mount roots
+remain available for fresh installation. Replicated providers and multi-server
+retained deployments still require the verified portable recovery workflow.
+
 ## Legacy and in-place data recovery
 
 The existing logical backup and `--recovery-data-only` workflows retain

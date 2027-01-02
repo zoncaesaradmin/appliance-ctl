@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/zoncaesaradmin/appliance-ctl/internal/backup"
@@ -135,6 +136,48 @@ func plannedResetFence(stateDir string) (string, error) {
 	return id, nil
 }
 
+// standaloneDiscardDirs permits explicit data-loss retirement only for a
+// completed, single-server standalone infrastructure receipt. Replicated
+// providers or a prepared-only receipt still require coordinated recovery.
+func standaloneDiscardDirs(installed *state.InstalledState, staged *clustertopology.BootstrapState) ([]hostdirs.OwnedDir, bool) {
+	if installed == nil || installed.Cluster == nil || installed.Deployment == nil {
+		return nil, false
+	}
+	c, d := installed.Cluster, installed.Deployment
+	if c.DeploymentTopology != state.DeploymentTopologyEmbeddedEtcdV1 || len(c.Nodes) != 1 || c.ControlPlaneNode == "" || c.Nodes[0].Name != c.ControlPlaneNode || d.UsesHAAvailability() || d.InfrastructurePolicy() == "" {
+		return nil, false
+	}
+	if (d.Messaging != nil && d.Messaging.Mode != "standalone") || (d.BlobStorage != nil && d.BlobStorage.Mode != "standalone") {
+		return nil, false
+	}
+	if staged != nil && (staged.Phase != clustertopology.PhaseFinalized || staged.ClusterID != c.ID || staged.LocalNode != c.ControlPlaneNode || staged.InfrastructurePolicy != d.InfrastructurePolicy()) {
+		return nil, false
+	}
+	dirs := hostdirs.RetainedProviderDirs(d.UsesCNPG(), d.UsesRetainedMessaging(), d.UsesRetainedBlob())
+	dirs = append(dirs, hostdirs.OwnedDir{Path: hostdirs.BlobStorageDir, UID: hostdirs.BlobStorageDirOwnerUID, GID: hostdirs.ApplianceSharedFSGID})
+	dirs = append(dirs, hostdirs.GeoSnapshotDirs(true)...)
+	return dirs, true
+}
+
+func validateDiscardDirectory(dir hostdirs.OwnedDir) error {
+	info, err := os.Lstat(dir.Path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(dir.Path)
+	if err != nil || !info.IsDir() || resolved != dir.Path {
+		return fmt.Errorf("factory-reset: retained storage path is not a canonical directory: %s", dir.Path)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(stat.Uid) != dir.UID || int(stat.Gid) != dir.GID {
+		return fmt.Errorf("factory-reset: unexpected retained storage ownership at %s (expected %d:%d)", dir.Path, dir.UID, dir.GID)
+	}
+	return nil
+}
+
 func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, result commandResult) commandResult {
 	if opts.confirm == "" {
 		return finish(result, "failed", 1, "factory-reset: --confirm <token> is required", nil)
@@ -227,8 +270,19 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 	if cutoverID != "" && !backupVerified {
 		return finish(result, "failed", 1, "factory-reset: planned reset requires the verified fenced recovery set", nil)
 	}
+	standaloneDiscard := false
 	if clustered && !fullRecovery {
-		return finish(result, "failed", 1, "factory-reset: clustered infrastructure requires coordinated recovery and volume retirement using a verified portable recovery set", nil)
+		dirs, eligible := standaloneDiscardDirs(installed, staged)
+		if !eligible || !opts.forceDataLoss || opts.confirm != "clean-reinstall-discard-data" || opts.recoverySetPath != "" {
+			return finish(result, "failed", 1, "factory-reset: clustered infrastructure requires coordinated recovery and volume retirement using a verified portable recovery set", nil)
+		}
+		for _, dir := range dirs {
+			if err := validateDiscardDirectory(dir); err != nil {
+				return finish(result, "failed", 1, err.Error(), nil)
+			}
+			portableDirs = append(portableDirs, dir.Path)
+		}
+		standaloneDiscard = true
 	}
 	if opts.backupID != "" {
 		if usesPostgresControlPlane(installed, opts.nodeName) {
@@ -259,6 +313,11 @@ func runFactoryReset(ctx context.Context, opts cliOptions, logger *slog.Logger, 
 	databaseDir := hostdirs.ControlPlaneDatabaseDataDir
 	if (installed != nil && installed.Deployment.UsesCNPG()) || (staged != nil && staged.CNPGStorageSize != "") {
 		databaseDir = hostdirs.CNPGDatabaseDataDir
+		if standaloneDiscard {
+			// The retained CNPG directory is emptied with the other volume paths,
+			// preserving its root (which may be a separate mount).
+			databaseDir = ""
+		}
 	}
 	checks, err := teardown.FactoryReset(ctx, ops, defaultK3sUnitName, opts.stateDir, defaultK3sBinaryDestPath, defaultK3sConfigPath, defaultK3sRegistriesPath, defaultK3sUnitPath, defaultKubectlSymlinkPath, defaultK3sCNINetworkDir, append([]string(nil), defaultK3sCNIInterfaces...), defaultK3sDataDir, databaseDir, hostdirs.MetadataBundlesDir, hostdirs.InferenceModelsDir, defaultZonctlRealPath, defaultZonctlLauncherPath, backupVerified, opts.forceDataLoss, portableDirs...)
 

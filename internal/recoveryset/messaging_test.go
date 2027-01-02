@@ -10,7 +10,7 @@ import (
 )
 
 func TestReadJetStreamInfoRetriesLostResponse(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
 	attempts := 0
 	got, err := readJetStreamInfo(ctx, func(requestCtx context.Context) (string, error) {
@@ -31,7 +31,7 @@ func TestReadJetStreamInfoRetriesLostResponse(t *testing.T) {
 
 func TestReadJetStreamInfoStopsOnPermanentError(t *testing.T) {
 	attempts := 0
-	_, err := readJetStreamInfo(t.Context(), func(context.Context) (string, error) {
+	_, err := readJetStreamInfo(context.Background(), func(context.Context) (string, error) {
 		attempts++
 		return "", nats.ErrStreamNotFound
 	})
@@ -42,7 +42,7 @@ func TestReadJetStreamInfoStopsOnPermanentError(t *testing.T) {
 
 func TestReadJetStreamInfoLimitsRetryAttempts(t *testing.T) {
 	attempts := 0
-	_, err := readJetStreamInfo(t.Context(), func(context.Context) (string, error) {
+	_, err := readJetStreamInfo(context.Background(), func(context.Context) (string, error) {
 		attempts++
 		return "", nats.ErrNoResponders
 	})
@@ -52,7 +52,7 @@ func TestReadJetStreamInfoLimitsRetryAttempts(t *testing.T) {
 }
 
 func TestReadJetStreamInfoHonorsOverallDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	attempts := 0
 	_, err := readJetStreamInfo(ctx, func(requestCtx context.Context) (string, error) {

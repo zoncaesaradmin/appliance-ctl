@@ -95,7 +95,7 @@ func TestBrokerReplicationGateRejectsUnhealthyMonitor(t *testing.T) {
 		}
 		return `{"server_id":"test","meta_cluster":{"leader":"message-broker-0","cluster_size":3,"replicas":[{"name":"message-broker-1","current":true},{"name":"message-broker-2","current":true}]}}`, nil
 	}
-	err := recoveryset.BrokerReplicationCurrent(t.Context(), run, "kubeconfig", 3)
+	err := recoveryset.BrokerReplicationCurrent(context.Background(), run, "kubeconfig", 3)
 	if err == nil || !strings.Contains(err.Error(), "JetStream full health on message-broker-1") {
 		t.Fatalf("expected the restored broker health gate to reject HTTP 503, got %v", err)
 	}

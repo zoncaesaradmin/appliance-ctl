@@ -89,7 +89,7 @@ func waitNativeBrokerHealth(t *testing.T, monitors []int) {
 		return string(body), nil
 	}
 	waitLocal(t, func() error {
-		return BrokerReplicationCurrent(t.Context(), run, "fixture", len(monitors))
+		return BrokerReplicationCurrent(context.Background(), run, "fixture", len(monitors))
 	})
 }
 
@@ -364,7 +364,7 @@ func TestNativeJetStreamVersionRollout(t *testing.T) {
 	if binary == "" || previous == "" {
 		t.Skip("set ZON_TEST_NATS_SERVER and ZON_TEST_NATS_SOURCE_SERVER to the candidate and previous binaries")
 	}
-	ctx := t.Context()
+	ctx := context.Background()
 	source := startNativeBrokerCluster(t, previous, filepath.Join(t.TempDir(), "source"))
 	js, err := source.conn.JetStream()
 	if err != nil {

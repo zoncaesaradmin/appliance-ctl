@@ -116,7 +116,7 @@ func TestManagedMiniAppDiagnostics(t *testing.T) {
 		}
 		return applicationLogFileInfo{uid: 12003, gid: 12003, mode: os.ModeDir | os.ModeSetgid | 0755}, nil
 	}
-	checks := miniAppChecks(t.Context(), run, "fixture", []state.MiniAppComponent{app}, 2, stat)
+	checks := miniAppChecks(context.Background(), run, "fixture", []state.MiniAppComponent{app}, 2, stat)
 	if len(checks) != 4 {
 		t.Fatalf("unexpected managed app checks: %+v", checks)
 	}
